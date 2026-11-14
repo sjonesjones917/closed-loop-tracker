@@ -131,8 +131,33 @@ assert.equal(receiptValidationCases.filter(row=>row.result==='FAIL').length,0,'C
  assert.equal(await target.removeProject(looseId),true);assert.equal(await target.readProject(looseId),null);
  await target.importPackage(looseArchive);assert.ok(await target.readProject(looseId));
  assert.equal(await target.removeProject(looseId),true);assert.equal(await target.readProject(looseId),null,'DELETE_REIMPORTED_PROJECT_ORACLE: removing an imported project without an expected revision must remove it.');
+ // A removed project restored from its retained History is another saved
+ // project at a later revision. With the project controls' options and no
+ // command identity, the earlier removal repeated with the revision it was
+ // confirmed against is not that command any more: it is refused and the
+ // restored project stays. A removal confirmed against the restored revision
+ // removes it once, and only its own repeat returns that result.
+ const receiptKeys=async jobId=>Object.keys((await target.historyList(jobId)).commandReceipts||{}).sort();
+ let kept=await stored('RESTORED-UNNAMED-REMOVAL');const keptId=kept.job.JOB_ID;
+ const controls=revision=>({expectedProjectRevision:revision,replacementSelectedProjectId:first.job.JOB_ID,suppressRetainedProject:false}),earlier=controls(kept.revision);
+ assert.equal(await target.removeProject(keptId,earlier),true);assert.equal(await target.readProject(keptId),null);
+ const earlierReceipts=await receiptKeys(keptId);assert.equal(earlierReceipts.length,1);
+ kept=(await target.restoreCheckpoint(keptId,(await target.historyList(keptId)).activeId)).project;
+ assert.ok(kept.revision>earlier.expectedProjectRevision);assert.deepEqual(await target.readProject(keptId),kept);
+ const restoredHistory=await target.historyList(keptId);assert.equal(restoredHistory.removed,false);
+ await assert.rejects(target.removeProject(keptId,earlier),error=>error.code==='STALE_PROJECT_REVISION'&&error.message==='Project changed before deletion.','DELETE_RESTORED_PROJECT_ORACLE: a removal repeated with the revision it had before the project was restored must be refused as stale; the earlier removal is not a removal of the restored project.');
+ assert.deepEqual(await target.readProject(keptId),kept,'DELETE_RESTORED_PROJECT_ORACLE: a refused earlier removal must leave the restored project unchanged.');
+ assert.deepEqual(await target.historyList(keptId),restoredHistory);assert.deepEqual(await receiptKeys(keptId),earlierReceipts);
+ const current=controls(kept.revision);
+ assert.equal(await target.removeProject(keptId,current),true);assert.equal(await target.readProject(keptId),null,'DELETE_RESTORED_PROJECT_ORACLE: removing a restored project with its current revision must remove it.');
+ const removedAgain=await target.historyList(keptId),currentReceipts=await receiptKeys(keptId),added=currentReceipts.filter(key=>!earlierReceipts.includes(key));
+ assert.equal(removedAgain.removed,true);assert.equal(removedAgain.generation,restoredHistory.generation+1,'DELETE_RESTORED_PROJECT_ORACLE: the removal of the restored project is one new effect.');
+ assert.deepEqual([currentReceipts.length,added.length],[2,1],'DELETE_RESTORED_PROJECT_ORACLE: the removal of the restored project records its own receipt beside the earlier one.');
+ assert.deepEqual(await target.metaGet(added[0]),removedAgain.commandReceipts[added[0]]);
+ assert.equal(await target.removeProject(keptId,current),true,'DELETE_UNNAMED_RETRY_ORACLE: repeating the removal of the restored project while it is still removed returns the original result.');
+ assert.deepEqual(await target.historyList(keptId),removedAgain,'DELETE_UNNAMED_RETRY_ORACLE: that repeat has no further effect.');assert.equal(await target.readProject(keptId),null);
  assert.deepEqual(await target.readProject(first.job.JOB_ID),first);assert.deepEqual(await target.readProject(second.job.JOB_ID),second);
- note('Removing a project imported again after an earlier removal removes it; repeating that removal is one retry with one effect');
- verificationObservations.push({checkId:'delete.reimported-project-new-command',requirementRefs:[2423,3183,4726].map(line=>spec+':'+line),boundary:'Actual removeProject without a caller command identity across actual complete-backup imports of the removed project',expected:'Each stored project is removed by its own removal; an exact repeat returns the original result with one effect; a repeat with different consequences is rejected.',observed:{revisions,removals:4,exactRetry:true,conflictingRetry:'IDEMPOTENCY_PAYLOAD_CONFLICT',unversionedRemovals:2,independentProjectsUnchanged:true},passed:true});
+ note('Removing a project imported again after an earlier removal removes it; repeating that removal is one retry with one effect');note('An earlier unnamed removal cannot remove a project restored from History; removing the restored revision is one new removal');
+ verificationObservations.push({checkId:'delete.reimported-project-new-command',requirementRefs:[2423,3183,4726].map(line=>spec+':'+line),boundary:'Actual removeProject without a caller command identity across actual complete-backup imports and an actual History restore of the removed project',expected:'Each stored project is removed by its own removal; an exact repeat returns the original result with one effect; a repeat with different consequences is rejected; after a restore from retained History the earlier removal is refused as stale and a removal of the restored revision removes it once.',observed:{revisions,removals:4,exactRetry:true,conflictingRetry:'IDEMPOTENCY_PAYLOAD_CONFLICT',unversionedRemovals:2,restoredRemoval:{revisions:[earlier.expectedProjectRevision,kept.revision],earlierRevisionRepeat:'STALE_PROJECT_REVISION',removals:2,receipts:currentReceipts.length,exactRetry:true},independentProjectsUnchanged:true},passed:true});
 }
 console.log(JSON.stringify({synthetic:true,environment:'Production persistence in Node VM with lifecycle transaction adapter',actualBrowser:false,cases,commandReceiptClosure,receiptValidationCases,verificationObservations,negativeCasePopulation,inMemoryFault:mutation||null,productionFilesModified:false},null,2));

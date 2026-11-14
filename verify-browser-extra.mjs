@@ -358,6 +358,26 @@ async function main(){
   await evalValue(cdp,`(()=>{const d=document.querySelector('#project-management');if(!d)return false;d.open=true;const cards=Array.from(d.querySelectorAll('details.record-card'));const storage=cards.find(x=>x.textContent.includes('Storage & integrity'));if(storage)storage.open=true;return true;})()`);await click(cdp,'#verify-stored-files');await waitExpr(cdp,`document.querySelector('#app-live-status')?.textContent?.includes('stored artifact bytes verified')`);
   await evalValue(cdp,`(()=>{const d=document.querySelector('#project-management');if(!d)return false;d.open=true;const z=document.querySelector('#project-danger-zone');if(!z)return false;z.open=true;return true;})()`);await fill(cdp,'#delete-project-confirmation',copiedJob);await waitExpr(cdp,`document.querySelector('#delete-project')&&!document.querySelector('#delete-project').disabled`);await click(cdp,'#delete-project');await waitExpr(cdp,`closedLoopProjectStore.readAll().then(all=>!all.some(p=>p.job?.JOB_ID===${JSON.stringify(copiedJob)}))`,12000);assert(!(await evalValue(cdp,`closedLoopProjectStore.listArtifacts(${JSON.stringify(copiedJob)}).then(x=>x.length)`)),'Deleted project left artifact Blob rows behind.');
 
+  // Real IndexedDB replay of a removal that an earlier removal's receipt once
+  // answered: the project controls' three options, no command identity, and
+  // the same backup imported after each removal. Every removal must remove
+  // the stored project. The replacement is the project the controls selected.
+  await waitForIdle(cdp);
+  const reimportedRemoval=await evalValue(cdp,`(async()=>{
+    const store=closedLoopProjectStore,jobId='REIMPORTED-REMOVAL-BROWSER',replacement=await store.metaGet('selectedProject'),removals=[];
+    if(!replacement||replacement===jobId||!(await store.readProject(replacement)))throw new Error('A stored replacement project must be selected before the removal replay.');
+    await store.writeProject(closedLoopCore.createBlankState(jobId),{expectedProjectRevision:0,createOnly:true,selectProject:false});
+    const backup=await store.exportPackage(jobId);
+    for(const importAgain of [true,true,false]){
+      const stored=await store.readProject(jobId),removed=await store.removeProject(jobId,{expectedProjectRevision:Number(stored.revision),replacementSelectedProjectId:replacement,suppressRetainedProject:false});
+      removals.push({revision:stored.revision,removed,storedAfter:Boolean(await store.readProject(jobId))});
+      if(importAgain)await store.importPackage(backup);
+    }
+    return {removals,listed:(await store.readAll()).some(project=>project.job?.JOB_ID===jobId),replacementSelected:await store.metaGet('selectedProject')===replacement};
+  })()`);
+  assert(reimportedRemoval.removals.length===3&&reimportedRemoval.removals.every(row=>row.removed===true&&row.storedAfter===false)&&reimportedRemoval.listed===false&&reimportedRemoval.replacementSelected===true,'REIMPORTED_PROJECT_REMOVAL_ORACLE: every removal of a project imported again after an earlier removal must return true and remove it from browser storage: '+JSON.stringify(reimportedRemoval));
+  console.log(JSON.stringify({reimportedProjectRemoval:reimportedRemoval,actualIndexedDb:true,callerCommandIdentity:false}));
+
   await selectProjectByJobId(cdp,currentConfirmationProject.jobId);
   finishScenario("project-lifecycle-functional",{executions:1});
   console.log('extra:closed-connection-stage-package-save');
