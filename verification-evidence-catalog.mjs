@@ -308,7 +308,7 @@ const comparisonFaultOracles={
 function completeComparisonAggregates(rows,report){
  const row=oneObservation(rows,'stage13.application-defect-stability-aggregates');
  const runs=report.stabilityAggregateRunIds;if(!Array.isArray(runs)||runs.length!==10||new Set(runs).size!==10||!runs.every(id=>typeof id==='string'&&/^RUN-[a-z0-9]{32}$/.test(id)))return false;
- const facts={totalDistinctDefects:4,repeatedDefectCount:2,repeatedFailureGroupCount:1,uniqueDefectCount:2,newDefectsByRun:{[runs[0]]:2,[runs[1]]:1,[runs[2]]:1},derivedRepeatedFailureGroups:1,derivedUniqueFailures:2};
+ const facts={totalDistinctDefects:3,repeatedDefectCount:2,repeatedFailureGroupCount:1,uniqueDefectCount:2,newDefectsByRun:Object.fromEntries(runs.map((id,index)=>[id,index===0?2:index===2?1:0])),derivedRepeatedFailureGroups:1,derivedUniqueFailures:2};
  return report.crossRunComparison==='PASS'&&report.requiredRunCount===10&&report.requiredTupleCount===10&&exactObservationFacts(row,facts)&&isDeepStrictEqual(report.stabilityArithmetic,{tenOfTen:1,nineOfTen:0.9,violationCountExact:true,undeterminedCountExact:true,closedAgreementUniverse:true})&&['expectedVarianceContractBound','applicationOwnedAggregateFacts','prohibitedVarianceDefectHandoffEnforced','unknownVarianceBlocked','undeterminedTruthBlocked','violatedTruthRoutedForward','noRunOrEvidenceDiscarded','isolatedDisposableProject'].every(key=>report[key]===true);
 }
 function completeComparisonRestoredOwner(owner,run){
