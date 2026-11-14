@@ -163,7 +163,7 @@ assert.equal(exportedRevisitedSearch.fields.SCOPE.sourceSetVersion,revisitedSear
 assert.equal(revisitedSearchFinding.fields.SCOPE.researchVersion,null,'The Stage 02 review carried a Stage 03 research identity into its review-stage binding.');
 
 const expectedStage2PromptEngineVersion=r.prompts.versionFor(2,'COMPLETE');
-assert.equal(expectedStage2PromptEngineVersion,'closed-loop-prompt-engine/source-applicability-20261011','The governing Stage 02 source-applicability prompt epoch changed without updating this independent control.');
+assert.equal(expectedStage2PromptEngineVersion,'closed-loop-prompt-engine/source-authority/1','The governing Stage 02 source-applicability prompt epoch changed without updating this independent control.');
 let stage2=stage01AcceptanceFixture(runtime,'JOB-STAGE02-BROWSER-SELECTOR');
 stage2=await r.store.writeProject(stage2,{createOnly:true,expectedProjectRevision:0,incrementRevision:false});
 const stage2Draft=r.copy(stage2),stage2Prompt=r.prompts.reserveAndBuildPromptRecord(stage2Draft,2,{operation:'COMPLETE'}).prompt;
