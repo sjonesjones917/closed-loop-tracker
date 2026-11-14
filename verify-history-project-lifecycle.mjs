@@ -7,7 +7,8 @@ const mutation=process.argv.find(value=>value.startsWith('--fault='))?.slice(8),
  'skip-file-inventory':{id:'IGNORE-CHANGED-FILE-INVENTORY',file:'project-store.js',before:'||state.entries.find(entry=>entry.id===state.activeId)?.artifactManifestSha256!==historyArtifactsSha256(files)',after:''},
  'skip-receipt-validation':{id:'ACKNOWLEDGE_INVALID_DELETE_RECEIPT',file:'project-store.js',before:"const shape=globalThis.closedLoopWorkflowSchema.validateCommandReceiptShape('DELETE_PROJECT',receipt);",after:"return true;const shape=globalThis.closedLoopWorkflowSchema.validateCommandReceiptShape('DELETE_PROJECT',receipt);"},
  'skip-transaction-receipt-validation':{id:'ACKNOWLEDGE_INVALID_CONCURRENT_DELETE_RECEIPT',file:'project-store.js',before:'if(retry){validateDeleteReceipt(receiptKey,retry.value,jobId);',after:'if(retry){'},
- 'skip-restored-receipt-validation':{id:'USE_INVALID_RECOVERY_COMMAND_RECEIPT',file:'project-store.js',before:'validateHistoryCommandReceipts(state.commandReceipts,state.jobId);',after:''}
+ 'skip-restored-receipt-validation':{id:'USE_INVALID_RECOVERY_COMMAND_RECEIPT',file:'project-store.js',before:'validateHistoryCommandReceipts(state.commandReceipts,state.jobId);',after:''},
+ 'derive-key-without-project':{id:'DELETE_KEY_WITHOUT_PROJECT_IDENTITY',file:'project-store.js',before:'hash.sha256Value({jobId,expected:expected??null,projectSha256:(stored?stored.projectSha256:removedHistory?.removed?removedHistory.activeProjectSha256:null)??null})',after:'hash.sha256Value({jobId,expected:expected??null})'}
 };if(mutation&&!faults[mutation])throw new Error('Unknown deliberate mutation');
 const sourceOverrides=Object.fromEntries([['PROJECT_STORE_SOURCE','project-store.js'],['WORKFLOW_SCHEMA_SOURCE','workflow-schema.js']].filter(([variable])=>process.env[variable]).map(([variable,file])=>[file,fs.readFileSync(process.env[variable],'utf8')]));
 const createRuntime=()=>projectStoreRuntime({fault:faults[mutation],sourceOverrides});
@@ -103,4 +104,35 @@ for(const operation of ['RESTORE','EXPORT'])for(const [fault,mutate] of receiptF
 const commandReceiptClosure=receiptValidationCases.every(row=>row.result==='PASS')?'PASS':'FAIL';
 if(commandReceiptClosure==='PASS')note('Every invalid deletion receipt rejects at retry, transaction and backup boundaries; restoring valid receipts preserves exact retry and recovery');
 assert.equal(receiptValidationCases.filter(row=>row.result==='FAIL').length,0,'COMMAND_RECEIPT_VALIDATION_ORACLE: every malformed deletion receipt must fail closed in retry, concurrent transaction and backup restore.');
+// A caller that names no command (the project controls name none) removes
+// one exact saved project. A removed project that is imported
+// again is another saved project under the same JOB_ID and, from its second
+// import, the same revision: its removal is a new command and must remove it.
+// Only a repeat while that project is still removed is a retry of that command.
+{
+ const {store:target,core:targetCore,engine:targetEngine}=createRuntime();
+ const stored=async id=>{const value=targetCore.createBlankState(id);targetEngine.ensureShape(value);targetEngine.recalculate(value);return target.writeProject(value,{expectedProjectRevision:0});};
+ const first=await stored('REIMPORT-REPLACEMENT-A'),second=await stored('REIMPORT-REPLACEMENT-B');let subject=await stored('REIMPORTED-PROJECT');
+ const id=subject.job.JOB_ID,archive=await target.exportPackage(id),revisions=[subject.revision];
+ // The same three options the project controls pass; no command identity.
+ const removal=replacement=>({expectedProjectRevision:subject.revision,replacementSelectedProjectId:replacement.job.JOB_ID,suppressRetainedProject:false});
+ const removeStored=async replacement=>{assert.equal(await target.removeProject(id,removal(replacement)),true);assert.equal(await target.readProject(id),null,'DELETE_REIMPORTED_PROJECT_ORACLE: removing a project that was imported again after an earlier removal must remove it; an earlier removal of the same JOB_ID and revision is not this command.');assert.equal((await target.historyList(id)).removed,true);};
+ const importAgain=async()=>{await target.importPackage(archive);subject=await target.readProject(id);assert.ok(subject,'The removed project must be stored again after its backup is imported.');revisions.push(subject.revision);};
+ await removeStored(first);await importAgain();await removeStored(first);await importAgain();await removeStored(first);
+ const removedOnce=await target.historyList(id);
+ assert.equal(await target.removeProject(id,removal(first)),true,'DELETE_UNNAMED_RETRY_ORACLE: repeating the removal of the project it removed returns the original result.');
+ assert.deepEqual(await target.historyList(id),removedOnce,'DELETE_UNNAMED_RETRY_ORACLE: an exact retry has no second effect.');
+ await assert.rejects(target.removeProject(id,removal(second)),error=>error.code==='IDEMPOTENCY_PAYLOAD_CONFLICT'&&error.message==='The deletion retry has different consequences.','DELETE_UNNAMED_RETRY_ORACLE: a retry with different consequences keeps its refusal.');
+ assert.equal(await target.readProject(id),null);assert.deepEqual(await target.historyList(id),removedOnce);
+ await importAgain();await removeStored(second);
+ // Without an expected revision the earlier identity recurred at the first
+ // import, whatever revision the import assigns.
+ const loose=await stored('REIMPORTED-UNVERSIONED'),looseId=loose.job.JOB_ID,looseArchive=await target.exportPackage(looseId);
+ assert.equal(await target.removeProject(looseId),true);assert.equal(await target.readProject(looseId),null);
+ await target.importPackage(looseArchive);assert.ok(await target.readProject(looseId));
+ assert.equal(await target.removeProject(looseId),true);assert.equal(await target.readProject(looseId),null,'DELETE_REIMPORTED_PROJECT_ORACLE: removing an imported project without an expected revision must remove it.');
+ assert.deepEqual(await target.readProject(first.job.JOB_ID),first);assert.deepEqual(await target.readProject(second.job.JOB_ID),second);
+ note('Removing a project imported again after an earlier removal removes it; repeating that removal is one retry with one effect');
+ verificationObservations.push({checkId:'delete.reimported-project-new-command',requirementRefs:[2423,3183,4726].map(line=>spec+':'+line),boundary:'Actual removeProject without a caller command identity across actual complete-backup imports of the removed project',expected:'Each stored project is removed by its own removal; an exact repeat returns the original result with one effect; a repeat with different consequences is rejected.',observed:{revisions,removals:4,exactRetry:true,conflictingRetry:'IDEMPOTENCY_PAYLOAD_CONFLICT',unversionedRemovals:2,independentProjectsUnchanged:true},passed:true});
+}
 console.log(JSON.stringify({synthetic:true,environment:'Production persistence in Node VM with lifecycle transaction adapter',actualBrowser:false,cases,commandReceiptClosure,receiptValidationCases,verificationObservations,negativeCasePopulation,inMemoryFault:mutation||null,productionFilesModified:false},null,2));
