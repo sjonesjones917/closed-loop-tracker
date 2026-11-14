@@ -366,7 +366,7 @@ console.log(JSON.stringify({caseId:'COMPARISON-ITERATION-POLICY',result:'PASS',s
 const ingestion=globalThis.closedLoopResponseIngestion,prompts=globalThis.closedLoopPromptEngine;
 function prepareObservation(project,{stage,operation,collection,rows,label,scope={},expectValid=true,additionalRecords={}}){
  const context=engine.preparePromptContext(project,stage,{operation,scope}),prompt=prompts.buildPromptRecord(stage,project,context.options);project.projectData.generatedPrompts.push(prompt);
- const envelope={schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:project.job.JOB_ID,stage,operation,promptIdentity:{instructionId:prompt.instructionId,bodySha256:prompt.bodySha256,contractSha256:prompt.contractSha256,contextSignature:prompt.contextSignature},scope:prompt.scope,responseType:'DATA_PROPOSAL',humanInputRequests:[],stageData:{},records:{[collection]:rows,...additionalRecords},evidence:[evidence(label)],unresolved:[],warnings:[],attachments:[]};
+ const envelope={schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:project.job.JOB_ID,stage,operation,promptIdentity:{instructionId:prompt.instructionId,bodySha256:prompt.bodySha256,contractSha256:prompt.contractSha256,contextSignature:prompt.contextSignature},scope:prompt.scope,responseType:'DATA_PROPOSAL',humanAuthorityCandidates:[],humanInputRequests:[],stageData:{},records:{[collection]:rows,...additionalRecords},evidence:[evidence(label)],unresolved:[],warnings:[],attachments:[]};
  const prepared=ingestion.prepare(project,{stage,text:JSON.stringify(envelope),promptRecord:prompt});
  if(expectValid)assert(prepared.validation.valid,'ACCEPTANCE_FIXTURE_VALID_ORACLE: '+JSON.stringify(prepared.validation.issues));return prepared;
 }

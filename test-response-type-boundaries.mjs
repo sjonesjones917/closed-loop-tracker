@@ -360,3 +360,12 @@ const actual=actualReport;assert.equal(admit(actual),true);for(const key of Obje
  const defaultSource=fs.readFileSync(new URL('./verify-ingestion.mjs',import.meta.url),'utf8'),call='console.log(JSON.stringify(await verifyExternalNativeReceiptAdmission()));';assert.equal(defaultSource.split(call).length,2,'EXTERNAL_NATIVE_DEFAULT_DISCOVERY_ORACLE');cases.push('normal-ingestion-default-discovery');
  return {passed:true,cases,caseCount:33,syntheticConsumerFixtures:true,actualOwnerReportAlsoChecked:true,eligibleReceiptCreated:false,fullClauseProof:false,defaultDiscovered:true};
 }
+
+export async function verifyRequiredHumanAuthorityMember({sourceOverrides={},faultControl=true}={}){
+ const f=await fixture('COMPLETE',{sourceOverrides}),base=envelope(f.r,f.p,f.prompt,capture(f.prompt));
+ const check=async(value,valid)=>{const out=await admit(f,value);assert.equal(out.validation.valid,valid,'REQUIRED_HUMAN_AUTHORITY_MEMBER_ORACLE');assert.equal(Boolean(out.proposal),valid);if(!valid)assert.ok(out.validation.issues.some(row=>row.path==='/humanAuthorityCandidates'&&['INVALID_ARRAY','PROHIBITED_NULL','WRONG_VALUE_TYPE'].includes(row.code)));return out;};
+ await check(base,true);
+ for(const value of [undefined,null,{}]){const e=structuredClone(base);if(value===undefined)delete e.humanAuthorityCandidates;else e.humanAuthorityCandidates=value;await check(e,false);}
+ if(faultControl){const source=sourceOverrides['response-ingestion.js']||fs.readFileSync('response-ingestion.js','utf8'),anchor="for(const key of ['humanInputRequests','humanAuthorityCandidates','evidence','unresolved','warnings','attachments']){";assert.equal(source.split(anchor).length,2);const old=source.replace(anchor,anchor+"if(key==='humanAuthorityCandidates'&&envelope[key]===undefined)continue;");await assert.rejects(()=>verifyRequiredHumanAuthorityMember({sourceOverrides:{...sourceOverrides,'response-ingestion.js':old},faultControl:false}),/REQUIRED_HUMAN_AUTHORITY_MEMBER_ORACLE/);}
+ return {requiredHumanAuthorityMember:'PASS',missingNullObjectRejected:true,emptyArrayAccepted:true,oldExceptionDetected:faultControl};
+}

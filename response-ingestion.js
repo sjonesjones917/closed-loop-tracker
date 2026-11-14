@@ -515,7 +515,7 @@ function validateEnvelopeWithDiagnostics(project,envelope,{stage,promptRecord,ra
 
   if(!object(envelope.stageData))issues.push(issue('INVALID_STAGE_DATA','/stageData','stageData must be an object.'));
   if(!object(envelope.records))issues.push(issue('INVALID_RECORDS','/records','records must be an object.'));
-  for(const key of ['humanInputRequests','humanAuthorityCandidates','evidence','unresolved','warnings','attachments']){if(key==='humanAuthorityCandidates'&&envelope[key]===undefined)continue;if(!Array.isArray(envelope[key]))issues.push(issue('INVALID_ARRAY',`/${key}`,`${key} must be an array.`));}
+  for(const key of ['humanInputRequests','humanAuthorityCandidates','evidence','unresolved','warnings','attachments']){if(!Array.isArray(envelope[key]))issues.push(issue('INVALID_ARRAY',`/${key}`,`${key} must be an array.`));}
 
   const seenTemporaryKeys=new Map();
   const registerTemp=(key,path,type)=>{
