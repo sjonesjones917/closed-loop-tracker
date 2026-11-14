@@ -203,6 +203,12 @@ assert(repeatedRequest.test(repeatedMutantPrompt.prompt),'Deliberate repeated-in
 const completeRecords=obligations.items.map((item,index)=>({tempKey:`requirement-${index+1}`,fields:{USER_INPUT_RELATIONSHIP:item.obligationId}}));
 assert(engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords},evidence:[]}}).complete,'Complete Stage 04 obligation accounting did not close.');
 assert(!engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords.slice(0,-1)},evidence:[]}}).complete,'Stage 04 accepted a result that forgot a captured obligation.');
+const obligationId=obligations.items[0].obligationId;
+const disposition=(value,reason)=>({kind:'OBLIGATION_DISPOSITION',content:JSON.stringify({obligationId,disposition:value,...(reason===undefined?{}:{reason})})});
+for(const evidence of [[disposition('retained nonnormative context')],[disposition('blocked','A separate part remains blocked.')],[disposition('retained nonnormative context'),disposition('blocked','A separate part remains blocked.')]])assert(engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords},evidence}}).complete,'OBLIGATION_MULTIPLE_PATHS_ORACLE: independently traceable mappings and dispositions must coexist.');
+for(const evidence of [[disposition('blocked')],[disposition('inapplicable','')],[disposition('retained nonnormative context',7)],[disposition('retained nonnormative context'),disposition('retained nonnormative context')]])assert(!engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords},evidence}}).complete,'OBLIGATION_INVALID_PATH_ORACLE: missing required reasons, wrong types and duplicate dispositions remain rejected.');
+assert(engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords.slice(1)},evidence:[disposition('retained nonnormative context')]}}).complete,'OBLIGATION_CONTEXT_REASON_ORACLE: context alone does not require a reason.');
+
 
 console.log(JSON.stringify({
   oneTimeIntentCapture:true,

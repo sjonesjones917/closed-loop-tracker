@@ -219,10 +219,10 @@ const STAGE01_CAPTURE_CONTRACT=Object.freeze({
   statementFields:Object.freeze({statementKey:intakeType('STRING'),text:intakeType('STRING'),statementClass:intakeType('STRING',true,{enumValues:INTAKE_STATEMENT_CLASSES}),sourceLocation:intakeType('STRING',false)})
 });
 const OBLIGATION_DISPOSITIONS=Object.freeze(['retained nonnormative context','inapplicable','blocked']);
-const OBLIGATION_DISPOSITION_CONTRACT=Object.freeze({normalization:'NONE',fields:Object.freeze({obligationId:responseRequiredString,disposition:Object.freeze({...responseRequiredString,enumValues:OBLIGATION_DISPOSITIONS}),reason:responseRequiredString})});
+const OBLIGATION_DISPOSITION_CONTRACT=Object.freeze({normalization:'NONE',reasonRequiredDispositions:Object.freeze(['inapplicable','blocked']),fields:Object.freeze({obligationId:responseRequiredString,disposition:Object.freeze({...responseRequiredString,enumValues:OBLIGATION_DISPOSITIONS}),reason:Object.freeze({...responseRequiredString,required:false})})});
 function obligationDispositionShapeIssues(value){
   if(!value||typeof value!=='object'||Array.isArray(value))return [{path:'',message:'Expected OBJECT.'}];
-  return Object.entries(OBLIGATION_DISPOSITION_CONTRACT.fields).filter(([key])=>typeof value[key]!=='string').map(([key,definition])=>({path:'/'+key,message:'Expected '+definition.valueType+' (required).'}));
+  return Object.entries(OBLIGATION_DISPOSITION_CONTRACT.fields).filter(([key])=>typeof value[key]!=='string'&&!(key==='reason'&&value[key]===undefined&&value.disposition==='retained nonnormative context')).map(([key,definition])=>({path:'/'+key,message:'Expected '+definition.valueType+' (required).'}));
 }
 function obligationDispositionExample(){return {obligationId:'...',disposition:OBLIGATION_DISPOSITIONS.join('|'),reason:'...'};}
 const REPRESENTATION_OBSERVATION_CONTRACT=Object.freeze({identityComparison:'EXACT_STRING_SETS',fields:Object.freeze({...Object.fromEntries(['requiredPageOrViewIds','inspectedPageOrViewIds','requiredPackagedFileIds','openedOrTestedPackagedFileIds','requiredTransformationIds','inspectedTransformationIds'].map(name=>[name,Object.freeze({valueType:'STRING_ARRAY',required:true,nullable:false,emptyArrayAllowed:true,nonemptyItems:true})])),observation:responseRequiredString})});
