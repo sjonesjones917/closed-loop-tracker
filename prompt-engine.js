@@ -834,7 +834,7 @@ function blindReviewAliasEntries(stage,state,operation,scope,batchPlan){
   const entries=[],add=(kind,canonicalId,prefix)=>{const id=clean(canonicalId);if(!id||entries.some(x=>x.canonicalId===id))return;entries.push({kind,canonicalId:id,alias:`${prefix}-${hash.sha256Value({stage,operation,canonicalId:id,contextId:scope?.contextId||null}).slice(0,12).toUpperCase()}`});};
   const explicitIdentityNeeded=(()=>{if(!(stage===12||((stage===17||stage===19)&&operation==='VERIFY')))return false;const runId=clean(scope?.runId),triples=safe(batchPlan?.triples).filter(x=>!runId||String(x.runId)===runId),testIds=new Set(triples.map(x=>String(x.testId))),reqIds=new Set(triples.map(x=>String(x.requirementId)));const tests=safe(state?.projectData?.tests).filter(x=>testIds.has(recordId(x,'tests'))),reqs=safe(state?.projectData?.requirements).filter(x=>reqIds.has(recordId(x,'requirements'))),text=show([...tests.map(recordFields),...reqs.map(recordFields)]);return /\bRUN_ID\b|\bRUN ID\b|RUN IDENTITY|EXACT RUN ID/i.test(text);})();
   if((stage===12||((stage===17||stage===19)&&operation==='VERIFY'))&&scope?.runId&&!explicitIdentityNeeded)add('RUN_ID',scope.runId,'REVIEW-SAMPLE');
-  if(stage===13)for(const run of safe(state?.projectData?.runs).filter(x=>x?.active!==false&&!x?.invalidatedBy))add('RUN_ID',recordId(run,'runs'),'REVIEW-SAMPLE');
+  if(stage===13||[17,19].includes(stage)&&operation==='COMPARE')for(const run of safe(state?.projectData?.runs).filter(x=>x?.active!==false&&!x?.invalidatedBy))add('RUN_ID',recordId(run,'runs'),'REVIEW-SAMPLE');
   if((stage===23||stage===24)&&scope?.productId)add('PRODUCT_ID',scope.productId,'REVIEW-PRODUCT');
   return entries;
 }

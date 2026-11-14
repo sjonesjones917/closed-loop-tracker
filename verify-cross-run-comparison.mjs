@@ -23,7 +23,7 @@ if(process.argv.includes('--projection-recovery-only')){const {verifyStage13Proj
 // The complete package journey has a distinct checked producer. Its default
 // receipt must exist before this bounded comparison owner starts. Focused
 // mutation/restoration populations never consume or replace that prerequisite.
-const focusedComparisonInvocation=comparisonMatrixOnly||process.argv.slice(2).some(argument=>argument.startsWith('--comparison-fault=')||['--comparison-control','--stability-aggregate-control','--scheduled-iteration-controls','--materiality-only','--variance-prerequisite-only','--ten-run-population-only'].includes(argument));
+const focusedComparisonInvocation=comparisonMatrixOnly||process.argv.slice(2).some(argument=>argument.startsWith('--comparison-fault=')||['--blind-alias-control','--comparison-control','--stability-aggregate-control','--scheduled-iteration-controls','--materiality-only','--variance-prerequisite-only','--ten-run-population-only'].includes(argument));
 let packageProofModule,packageProof;
 if(!focusedComparisonInvocation){
  packageProofModule=await import('./comparison-materiality-package-proof.mjs');
@@ -90,6 +90,7 @@ function comparisonModuleSource(file){
   if(source.split(injectedComparisonFault.from).length-1!==(injectedComparisonFault.expectedMatches||1))throw new Error('FAULT_ANCHOR_ORACLE: exact single fault location required.');
   source=source.replace(injectedComparisonFault.from,injectedComparisonFault.to);
  }
+ if(file==='prompt-engine.js'){const anchor='globalThis.closedLoopPromptEngine=Object.freeze({';assertSourceAnchor(source,anchor);source=source.replace(anchor,'globalThis.__comparisonBlindAliases=blindReviewAliasEntries;\n'+anchor);}
  if(file==='workflow-engine.js'){const anchor='globalThis.closedLoopWorkflowEngine=Object.freeze({';assertSourceAnchor(source,anchor);source=source.replace(anchor,'globalThis.__comparisonFixtureOwners=Object.freeze({acceptedOperationSet,confirmationDetermination});\n'+anchor);}
  return source;
 }
@@ -105,6 +106,14 @@ const hash=globalThis.closedLoopHash;
 const engine=globalThis.closedLoopWorkflowEngine;
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 assert(typeof engine.evaluateCrossRunComparison==='function','PRODUCTION_COMPARISON_BINDING_ORACLE: actual production modules do not expose the comparison authority.');
+for(const stage of [13,17,19]){
+ const state={projectData:{runs:[{id:'RUN-FIRST',fields:{RUN_ID:'RUN-FIRST'}},{id:'RUN-SECOND',fields:{RUN_ID:'RUN-SECOND'}},{id:'RUN-OLD',fields:{RUN_ID:'RUN-OLD'},active:false},{id:'RUN-INVALID',fields:{RUN_ID:'RUN-INVALID'},invalidatedBy:'CHANGE-OLD'}]}},scope={contextId:'CONTEXT-COMPARISON'};
+ const aliases=globalThis.__comparisonBlindAliases(stage,state,'COMPARE',scope,null);
+ assert(aliases.length===2&&aliases.every(row=>row.kind==='RUN_ID'&&row.alias.startsWith('REVIEW-SAMPLE-')),'CROSS_RUN_BLIND_ALIAS_ORACLE: Stage '+stage);
+ assert(hash.stableStringify(aliases)===hash.stableStringify(globalThis.__comparisonBlindAliases(stage,state,'COMPARE',scope,null)),'CROSS_RUN_BLIND_ALIAS_STABILITY_ORACLE');
+ if(stage!==13)assert(globalThis.__comparisonBlindAliases(stage,state,'EXECUTE_RUN',scope,null).length===0,'CROSS_RUN_ALIAS_OPERATION_BOUNDARY_ORACLE');
+}
+if(process.argv.includes('--blind-alias-control')){console.log(JSON.stringify({crossRunBlindAliases:'PASS',stages:[13,17,19]}));process.exit(0);}
 const sha='b'.repeat(64);
 function record(collection,stage,fields,id,scope){const definition=schema.RECORD_SCHEMAS[collection],all={...fields,[definition.idField]:id},value={id,stage,active:true,scope:{...scope},fields:all,...all};engine.refreshRecordHashes(value,collection);return value;}
 // Both admitted requirements remain in the closed stability universe. The
