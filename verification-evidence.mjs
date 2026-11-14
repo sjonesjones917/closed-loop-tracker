@@ -514,8 +514,14 @@ export async function readReleaseExecutedEvidence(file,{siteDirectory,directory=
   let mobile=null,mobileResult=null;
   if(nonempty(targetJson)||nonempty(evidenceJson)){
     requireEvidence(process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&nonempty(submitter)&&submitter===process.env.GITHUB_ACTOR,'physical proof requires the authenticated workflow submission actor');
-    const expected=await deployedExpected();
-    requireEvidence(expected.deploymentManifestDigest===manifest.manifestDigest.digest&&expected.buildIdentity===manifest.buildIdentity&&isDeepStrictEqual(expected.runtimeResources,manifest.runtimeResources),'physical submission deployed bytes differ from verified site');
+    const {deploymentManifest:deployed,...expected}=await deployedExpected(),deployedUnsigned={...deployed},verifiedUnsigned={...manifest};delete deployedUnsigned.manifestDigest;delete verifiedUnsigned.manifestDigest;
+    // The deployed manifest names the run that deployed it and the verified site
+    // names the run evaluating this submission, so their digests differ by
+    // construction. Only that one member may differ: the deployed manifest must
+    // state exactly its own SHA-256 digest, and that digest must also be the
+    // digest of the verified manifest restated under the deploying run's identity.
+    const manifestDigestOf=value=>{try{return globalThis.closedLoopHash.sha256Value(value);}catch{return null;}},deployingRun=deployed?.workflowRunIdentity;
+    requireEvidence(typeof deployingRun==='string'&&/^[1-9]\d*$/.test(deployingRun)&&isDeepStrictEqual(deployed.manifestDigest,{hashAlgorithm:'SHA-256',digest:manifestDigestOf(deployedUnsigned)})&&expected.deploymentManifestDigest===manifestDigestOf({...verifiedUnsigned,workflowRunIdentity:deployingRun})&&expected.buildIdentity===manifest.buildIdentity&&isDeepStrictEqual(expected.runtimeResources,manifest.runtimeResources),'physical submission deployed bytes differ from verified site');
     const submission={targetJson,evidenceJson,expected,usedChallenges,submitter};mobileResult=evaluateMobileAcceptanceSubmission(submission);if(mobileResult.mobileAcceptanceResult==='ACCEPTED'){mobile=submission;mobileObservations(mobile,fingerprint);}
   }
   const output=aggregateExecutedEvidence(receipts,fingerprint,{mobile});if(mobileResult)output.externalMobileResult=mobileResult;output.evidenceSha256=sha(output);

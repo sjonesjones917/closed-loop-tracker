@@ -143,6 +143,7 @@ export async function deployedExpected(){
     buildIdentity:manifest.buildIdentity,
     runtimeResources:manifest.runtimeResources,
     deploymentManifestDigest:digest,
+    deploymentManifest:manifest,
     origin:MOBILE_ACCEPTANCE_ORIGIN,
     basePath:MOBILE_ACCEPTANCE_BASE_PATH,
     verificationTime:new Date().toISOString()
