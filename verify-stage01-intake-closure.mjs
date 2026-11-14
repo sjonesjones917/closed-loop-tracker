@@ -13,6 +13,16 @@ for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js
 const core=globalThis.closedLoopCore,schema=globalThis.closedLoopWorkflowSchema,engine=globalThis.closedLoopWorkflowEngine,prompts=globalThis.closedLoopPromptEngine,ingestion=globalThis.closedLoopResponseIngestion,hash=globalThis.closedLoopHash;
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 
+// Exercise the actual proposal renderer with nested capture statements.
+const appSource=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');
+const proposalOwner=appSource.slice(appSource.indexOf('function proposalMarkup('),appSource.indexOf('\nfunction stageConfirmationMarkup('));
+for(const counts of [[4,6],[0],[]]){
+  const proposal={changes:[],envelope:{stageData:{INPUT_SET_CONTENTS:JSON.stringify({units:counts.map(count=>({extractedStatements:Array.from({length:count},(_,index)=>({text:'Statement '+index}))}))})}}};
+  const context=createVerifierRuntime({pendingProposal:()=>proposal,replacementConfirmationMarkup:()=>'',ingestion:{classifyHumanAuthorityCandidates:()=>[]},current:{},safe:value=>Array.isArray(value)?value:[],proposalVersionCurrent:()=>true,engine,field:(name,value)=>name+': '+value+';',details:()=>'',esc:String,proposalActionLabel:()=> 'Accept'});
+  const markup=createVerifierRuntime.loadScript(context,proposalOwner+';proposalMarkup(1);');
+  assert(markup.includes('Intent statements captured: '+counts.reduce((sum,count)=>sum+count,0)+';'),'INTAKE_STATEMENT_COUNT_ORACLE: nested statements must determine the displayed count.');
+}
+
 const p=core.createBlankState('JOB-STAGE01-CLOSURE');
 Object.assign(p.job,{JOB_TITLE:'Intake closure',JOB_OWNER:'Operator',EXACT_USER_OBJECTIVE_VERBATIM:'Build the exact requested product.',SUPPLIED_MATERIALS_INVENTORY:'intent.txt',REQUIRED_OUTPUT_FORMAT:'Exact requested artifacts',PROHIBITED_ACTIONS:'Do not discard supplied intent.',EXPLICIT_USER_REQUIREMENTS:'Capture every supplied requirement exactly.',CURRENT_INPUT_VERSION:'INPUT-v001'});
 engine.ensureShape(p);
