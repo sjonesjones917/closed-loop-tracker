@@ -1,0 +1,810 @@
+[
+  {
+    "id": "m14",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The storage and archive workers use project-store.js, import the engine stack, and are permitted by the same-origin worker CSP. This is a literal deviation from the test-worker-only restriction. These are executions of the same source owners, not proof of a second independent canonical store or engine.",
+    "specificationText": [
+      "L895: \"The Test IR requirement authorizes only the narrow additional runtime components needed for deterministic test execution.\"",
+      "L930: \"test-worker.js is loaded only as the same-origin worker entry used by test-runtime.js.\"",
+      "L939: \"It may permit only the same-origin worker required for test-worker.js.\""
+    ],
+    "codeEvidence": [
+      "index.html:7 (base): `worker-src 'self'`",
+      "project-store.js:13 (base): `if(STORE_WORKER){const query=globalThis.location.search;importScripts(...['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'].map(file=>file+query));}`",
+      "project-store.js:407 (base): `url.searchParams.set('storeWorker','1');url.searchParams.set('storeContext',STORE_CONTEXT_ID);const worker=new Worker(url.href)`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain this deviation. Removing the worker permissions would break the existing storage path; moving its work to the UI risks responsiveness, and placing storage commands in the test execution worker would broaden that worker's authority. Those are larger runtime changes than an entry-point correction. No worker restriction is loosened and no human confirmation is added. This decision is not a claim of specification compliance.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed.",
+      "The adapter worker-URL probe observed no constructed worker URLs; it is inconclusive and is not substituted for the requested browser experiment. Worker construction is established by source inspection only."
+    ]
+  },
+  {
+    "id": "m15",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The live registry has 2,163 entries: 1,035 null writableOperation entries and 392 REGISTERED_STAGE_OPERATION labels. The 65 durable-family declarations have no gate-use property. JOB.JOB_TITLE and STAGE.1.JOB_TITLE differ as reported, but they have distinct paths; that alone does not prove one field was registered twice. The real gaps are incomplete operation-specific declarations and missing gate-use metadata.",
+    "specificationText": [
+      "L1121: \"workflow-schema.js MUST expose one closed FIELD_REGISTRY covering every job field, stage field, canonical-record field, nested durable-object field, relationship, prompt field, package field, result field, receipt field, and terminal field. Every field appears exactly once and declares:\"",
+      "L1127: \"- requiredness by stage and operation;\"",
+      "L1128: \"- writable operation;\"",
+      "L1129: \"- canonical, proposal, derived-summary, immutable-reference, or audit-only status;\"",
+      "L1136: \"An unregistered field, multiply classified field, ambiguous producer, undeclared default, or operation writing outside its declared set is invalid.\"",
+      "L1256: \"Every durable object required by this specification is either a top-level canonical family listed in Section 38 or a closed nested object registered under exactly one such family. The DURABLE_OBJECT_REGISTRY declares identity, parent family if nested, producer partitions, lifecycle policy, scope, relationships, hash inclusion set, migration behavior, and gate use. No release-bearing search contract, challenge, semantic review, human decision, disclosure authorization, proof obligation, observation, entailment review, expected-variance contract, environment manifest, capability record, backup record, materiality review, derivation record, operation reservation, delivery candidate, delivery record, or delivery-attempt record may exist only as an untyped stageData blob.\""
+    ],
+    "codeEvidence": [
+      "workflow-schema.js:1914 (base): `writableOperation:definition.producer===P.HUMAN?'SAVE_HUMAN_INPUT':definition.producer===P.HUMAN_DECISION?'RECORD_HUMAN_DECISION':null`",
+      "workflow-schema.js:1915 (base): `writableOperation:fieldDefinition.producer===P.AGENT?'REGISTERED_STAGE_OPERATION'`",
+      "workflow-schema.js:1919 (base): `const DURABLE_OBJECT_REGISTRY=Object.freeze(Object.fromEntries(Object.entries(RS).map(([family,definition])=>[family,Object.freeze({family,idField:definition.idField`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the current enforcement and record the declaration gap. Null is also legitimate for derived/non-writable fields, so replacing all nulls would invent permissions. A sound correction needs field-by-field agreement between the operation registry, ownership partitions and every gate consumer. Blanket declarations or an invented gate-use flag would make the registry look complete without establishing authority. The distinct job/proposal paths should not be collapsed into a second source of truth.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-audit.mjs",
+        "exitCode": 0,
+        "seconds": 0.298
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m16",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The obsolete workbook helpers and global exports remain, including a JSON.stringify revision digest and a separate downstream invalidation routine. No direct core/closedLoopCore call to these seven helpers was found in the other runtime scripts. The stage13 file is a compatibility assertion rather than a deployed repair implementation; its remaining presence is not evidence that it currently replaces a gate.",
+    "specificationText": [
+      "L888: \"- no redundant parser family;\"",
+      "L904: \"- Stage identities, names, roles, declared completion conditions → workbook.js\"",
+      "L906: \"- Canonical serialization and SHA-256 → hash.js\"",
+      "L933: \"One-time repair files must be removed after their behavior is integrated and regression-proven.\"",
+      "L934: \"Active diagnostics, migrations, acceptance tests, deployment verification, and live-verification infrastructure must remain.\""
+    ],
+    "codeEvidence": [
+      "workbook.js:711 (base): `const sha256Bytes=async v=>bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256',v instanceof ArrayBuffer?v:new Uint8Array(v).buffer)));`",
+      "workbook.js:750 (base): `async function immutableRevision(revisions,payload,meta={}){const hash=await sha256Text(JSON.stringify(payload));`",
+      "workbook.js:751 (base): `function invalidateDownstream(state,n,changeId){`",
+      "workflow-stage13-closure.js:3 (base): `// Compatibility entry point for existing consumers. Comparison policy belongs`"
+    ],
+    "reachableInNormalUse": "NO",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain these unused compatibility surfaces in this packet. Their ownership placement is wrong, but no current runtime path was shown to call the weaker helpers. Removing exports or changing old revision hashes has compatibility risk without a demonstrated current reliability gain. Do not route new callers to them. The nondeployed assertion is not sufficient evidence to classify the file as a completed one-time repair that can safely be deleted.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-audit.mjs",
+        "exitCode": 0,
+        "seconds": 0.298
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m17",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Direct legacy migration is nondeterministic: two migrations of the same 30-stage input produced different preservedAt values and different canonical hashes, and both returned /3. Migration is split across workbook, schema, app seed conversion and store orchestration. The schema wrapper does apply legacy non-gating treatment; it is inaccurate to infer that every legacy store import escapes profile handling merely from the workbook helper.",
+    "specificationText": [
+      "L977: \"Required deterministic migration:\"",
+      "L978: \"human-project/30\"",
+      "L979: \"→ closed-loop-project/2\"",
+      "L980: \"→ closed-loop-project/3\"",
+      "L982: \"A direct legacy-to-/3 migration is permitted only when it produces the same canonical result and audit history.\"",
+      "L912: \"- Revisions, actual artifact bytes, migration, integrity, import/export, artifact download, execution packages → project-store.js\""
+    ],
+    "codeEvidence": [
+      "workbook.js:764 (base): `migrated.schema=PROJECT_SCHEMA;migrated.workflow=WORKFLOW_ID;migrated.stageCount=STAGE_COUNT;`",
+      "workbook.js:770 (base): `migrated.projectData.migrationArchives.push({kind:'MIGRATION_SOURCE',schema:'human-project/30',preservedAt:new Date().toISOString(),payload:original});`",
+      "workflow-schema.js:1636 (base): `return markLegacyNonGating(migrated,original);`",
+      "project-store.js:6409 (base): `migrateProjectToCurrent:project=>schema.migrateProjectToCurrent(project)`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the migration path and its original source preservation. Removing the wall-clock field alone would not establish the required two-step canonical/audit equivalence, and inventing a preservation timestamp from an unrelated source date would misstate evidence. Moving migration owners or inserting an intermediate schema can change historical proof eligibility and archived bytes. That risk to opening existing projects outweighs an isolated cosmetic determinism change without a complete equivalence oracle. No stored project is migrated by this work.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-audit.mjs",
+        "exitCode": 0,
+        "seconds": 0.298
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m18",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The four reported command/action strings have zero occurrences in the nine runtime modules. Their user-facing behaviors have existing functions, including exportPromptFile, recordHumanInputVersion and recordHumanInspectionEvidence. The vocabulary discrepancy is real, but searching identifiers does not establish that these actions are absent; the specification does not prescribe JavaScript function names.",
+    "specificationText": [
+      "L1209: \"- HUMAN_DECISION commands are CAPTURE_DELIVERY_INTENT; application confirmation of a newly reported human-origin answer; and RECORD_HUMAN_DECISION, one global application-validated command bound to exactly one registered purpose and target per invocation. The closed RECORD_HUMAN_DECISION purpose enum is INTENT_CONFIRMATION, CANDIDATE_COMPONENT_SELECTION, BASELINE_AUTHORIZATION, DISCLOSURE_AUTHORIZATION, EXTERNAL_ACTION_RISK_AUTHORIZATION, CONTROLLED_EXCEPTION, REGRESSION_RETIREMENT_AUTHORIZATION, BACKUP_POLICY_SELECTION, TRADEOFF_OR_SCOPE_DECISION, VISUAL_BASELINE_AUTHORIZATION, and HUMAN_AUTHORITY_CORRECTION. Each purpose writes only the humanDecisions record and the human-decision-owned fields FIELD_REGISTRY declares for that purpose and target. HUMAN commands are SAVE_HUMAN_INPUT, which creates and edits User Job Input and saves Section 18 fallback answers with their declared consequences, and RECORD_HUMAN_OBSERVATION, which records human-owned observation and evidence records for human-inspection routes. These commands write only their declared HUMAN or HUMAN_DECISION fields and records, accept no agent-owned canonical fields, and accept no external response envelope.\"",
+      "L1210: \"- EXPORT_PROMPT_FILE, EXPORT_EXECUTION_PACKAGE, SELECT_RESPONSE_JSON_FILE, SELECT_RETURNED_FILES, EXPORT_OR_SHARE_AUTHORIZED_ARTIFACTS, and RECORD_DELIVERY_EVIDENCE are operator actions. They create only the application receipts and human or external evidence explicitly declared by their contracts.\""
+    ],
+    "codeEvidence": [
+      "app-core.js:1335 (base): `async function exportPromptFile(continuation=null){return exportHandoffMember('instruction.txt','instruction',{mobileEvent:'PROMPT_FILE_EXPORTED_OR_SHARED',continuation});}`",
+      "workflow-engine.js:2181 (base): `function recordHumanInputVersion(project,changedFields,operator='HUMAN_OPERATOR'){`",
+      "workflow-engine.js:2844 (base): `addHistory(project,'HUMAN_INSPECTION_OBSERVATION_RECORDED'`",
+      "workflow-engine.js:2697 (base): `function recordRegisteredHumanDecision(project,{stage=project.activeStage,purpose,targetFamily,targetId,value,operatorLabel='HUMAN_OPERATOR',identityAssurance='SELF_ASSERTED',dedicated=false}={}){`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the existing behavioral entry points and historical action names. Renaming symbols or adding a mapping table would not itself establish the closed command permissions or receipt semantics. Retrofitting old history labels could change hashes without adding evidence that a human acted. No new human step or agent-settable human-authority field is warranted by an identifier-count finding.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-manifest-audit.mjs",
+        "exitCode": 0,
+        "seconds": 2.974
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m19",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The UI interpolates escaped untrusted scalar values into HTML strings and uses innerHTML. This deviates from the required text/attribute API implementation. The inspected escape helper replaces all five HTML-sensitive characters, but this review did not prove every interpolation safe or demonstrate an exploit.",
+    "specificationText": [
+      "L958: \"app-core.js renders untrusted values only through safe text and attribute APIs, applies the closed URL policy, exposes file-first actions, performs human confirmation without retyping, and presents actual-iPhone operator actions.\""
+    ],
+    "codeEvidence": [
+      "app-core.js:5 (base): `esc=v=>String(v??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]))`",
+      "app-core.js:786 (base): `row.innerHTML=text?`<strong>Include required artifact(s) when needed.</strong> ${esc(text)}`:'';`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the current rendering boundary in this packet. Converting the many markup-producing paths is a broad DOM rewrite with focus, form-value and phone-layout risk; replacing one site would not fix the stated finding. No concrete unescaped sink was established. This accepts the literal API deviation, not a security assurance, and does not remove existing escaping or CSP protections.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m20",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The base explicitly skipped the array check when humanAuthorityCandidates was absent. The new code requires it just like the other response arrays; [] remains valid. A real staged response produced a proposal on the old code and is now rejected. Conforming test-envelope literals were corrected to include the mandatory empty array while their existing assertions were preserved.",
+    "specificationText": [
+      "L1385: \"Every authoritative external final response is one UTF-8 JSON file whose top-level object conforms to closed-loop-stage-response/3 and contains exactly:\"",
+      "L1399: \"- humanAuthorityCandidates;\""
+    ],
+    "codeEvidence": [
+      "response-ingestion.js:518 (base): `if(key==='humanAuthorityCandidates'&&envelope[key]===undefined)continue;`",
+      "response-ingestion.js:518 (base): `if(!Array.isArray(envelope[key]))issues.push(issue('INVALID_ARRAY',`/${key}`,`${key} must be an array.`));`"
+    ],
+    "reachableInNormalUse": "ONLY_IF_AGENT_MISBEHAVES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Rejecting the superseded envelope shape at the existing boundary prevents incomplete current-contract responses without adding human work.",
+    "commit": "bbd9f55714dc9081ab2baf95627697bc86ddc06c",
+    "filesChanged": [
+      "operator-journey-fixtures.mjs",
+      "response-ingestion.js",
+      "stage19-fixture.mjs",
+      "test-accepted-external-response-metrics.mjs",
+      "test-fixtures.mjs",
+      "test-ingestion-context-reference.mjs",
+      "test-manifest-current-work-recovery-browser.mjs",
+      "test-operational-journal-copy.mjs",
+      "test-operational-response-metrics.mjs",
+      "test-release-semantic-fixture.mjs",
+      "test-response-staging-recovery.mjs",
+      "test-response-type-boundaries.mjs",
+      "test-schema-policy-runtime.mjs",
+      "test-schema-reference-admission.mjs",
+      "test-scope-rejection-preservation.mjs",
+      "test-stage29-investigation.mjs",
+      "test-validation-record-backup.mjs",
+      "test-verifier-context-relations.mjs",
+      "verify-acceptance-active-work.mjs",
+      "verify-browser-extra.mjs",
+      "verify-browser.mjs",
+      "verify-clarification-continuation.mjs",
+      "verify-complete.mjs",
+      "verify-cross-run-comparison.mjs",
+      "verify-due-stage-timing.mjs",
+      "verify-external-result-determination.mjs",
+      "verify-full-cycle.mjs",
+      "verify-history-contracts.mjs",
+      "verify-history-proof-reuse.mjs",
+      "verify-independent-preflight.mjs",
+      "verify-ingestion.mjs",
+      "verify-operational-persistence.mjs",
+      "verify-operator-counterpart.mjs",
+      "verify-production-instruction.mjs",
+      "verify-proposal-acceptance-memory.mjs",
+      "verify-reconciliation-confirmation.mjs",
+      "verify-response-contract-profile.mjs",
+      "verify-response-retry-persistence.mjs",
+      "verify-returned-file-allocation.mjs",
+      "verify-returned-slot-authority.mjs",
+      "verify-shared-contract-faults.mjs",
+      "verify-stage01-agent-contract-alignment.mjs",
+      "verify-stage01-intake-closure.mjs",
+      "verify-zero-loss-accounting.mjs"
+    ],
+    "regression": {
+      "verifier": "test-response-type-boundaries.mjs::verifyRequiredHumanAuthorityMember; invoked by verify-ingestion.mjs",
+      "oracle": "REQUIRED_HUMAN_AUTHORITY_MEMBER_ORACLE",
+      "shownToFailOnOldCodeBy": "Ran the new assertion before the runtime patch: missing member was admitted (true !== false). Permanent fault control restores the original exemption and detects the same failure."
+    },
+    "testsConverted": [
+      {
+        "verifier": "operator-journey-fixtures.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "stage19-fixture.mjs",
+        "change": "2 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-accepted-external-response-metrics.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-fixtures.mjs",
+        "change": "5 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-ingestion-context-reference.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-manifest-current-work-recovery-browser.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-operational-journal-copy.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-operational-response-metrics.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-release-semantic-fixture.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-response-staging-recovery.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-schema-policy-runtime.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-schema-reference-admission.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-scope-rejection-preservation.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-stage29-investigation.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-validation-record-backup.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "test-verifier-context-relations.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-acceptance-active-work.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-browser-extra.mjs",
+        "change": "2 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-browser.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-clarification-continuation.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-complete.mjs",
+        "change": "4 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-cross-run-comparison.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-due-stage-timing.mjs",
+        "change": "5 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-external-result-determination.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-full-cycle.mjs",
+        "change": "2 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-history-contracts.mjs",
+        "change": "2 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-history-proof-reuse.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-independent-preflight.mjs",
+        "change": "2 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-ingestion.mjs",
+        "change": "19 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-operational-persistence.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-operator-counterpart.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-production-instruction.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-proposal-acceptance-memory.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-reconciliation-confirmation.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-response-contract-profile.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-response-retry-persistence.mjs",
+        "change": "4 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-returned-file-allocation.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-returned-slot-authority.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-shared-contract-faults.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-stage01-agent-contract-alignment.mjs",
+        "change": "4 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-stage01-intake-closure.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      },
+      {
+        "verifier": "verify-zero-loss-accounting.mjs",
+        "change": "1 existing envelope literal(s) now explicitly include humanAuthorityCandidates:[]; existing test assertions retained."
+      }
+    ],
+    "refusalChanges": [
+      "Missing /humanAuthorityCandidates now yields INVALID_ARRAY with message humanAuthorityCandidates must be an array. at the existing array-check position. Existing null/object refusal order was not changed."
+    ],
+    "storedResultsChanged": "No migration or saved-record rewrite. A previously pending response lacking humanAuthorityCandidates now fails acceptance revalidation instead of remaining admissible. Already accepted payload bytes are not rewritten. Historical project opening and complete backup-byte equivalence were not broadly reverified.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node --input-type=module -e \"import('./test-response-type-boundaries.mjs').then(async m=>{console.log(await m.verifyRequiredHumanAuthorityMember());console.log(await m.verifyFallbackValueEdges());console.log(await m.verifyNestedResponseTypeSafety())})\"",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node verify-response-contract-profile.mjs",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node --check for all 48 changed .js/.mjs files, including the four pin-only files",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": 1,
+        "seconds": null
+      },
+      {
+        "command": "node --input-type=module -e \"import('./test-response-type-boundaries.mjs').then(async m=>console.log(await m.verifyResponseTypeBoundaries()))\"",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed.",
+      "Full ingestion completion: the run stopped in a required historical fixture read. The exact 15,899,849-byte deferred-definition compatibility fixture could not be materialized through the repository reader; a follow-up attempt also failed. No fixture was fabricated and no check, timeout or limit was weakened.",
+      "The packet-prohibited long suites were not run. Tests in those suites received only the explicit mandatory envelope fixture member where missing.",
+      "Byte-identical full backup comparison for a historical project was not run. No backup serializer or stored project migration was changed.",
+      "Durations recorded as null were not measured; successful focused checks ran under v24.22.1."
+    ]
+  },
+  {
+    "id": "m21",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The base accepts year 0000, treats more whitespace characters as blank than the fallback contract permits, and omits allowedValues item-type checking for non-choice controls. The fix uses explicit Gregorian year/month/day arithmetic, the exact six-character blank set, and string-array validation for all eight controls. It preserves scalar text and allows unused string allowedValues for non-choice controls.",
+    "specificationText": [
+      "L1639: \"humanInputRequests is a required, non-null ordered array, empty allowed. Each item is a closed object with exactly these required properties: temporaryKey, question, whyRequired, affectedStageFields, affectedRecords, answerType, allowedValues; its only optional property is blocking. No item property is nullable. All strings preserve their supplied scalar values; nonblank means containing at least one character outside U+0009–U+000D and U+0020.\"",
+      "L1642: \"- question and whyRequired are nonblank strings.\"",
+      "L1645: \"- allowedValues is an ordered array of strings. CHOICE and MULTI_CHOICE require one or more unique nonblank strings, compared exactly. For other controls the array may be empty; its values have no answer-validation effect.\"",
+      "L1650: \"For SAVE_HUMAN_INPUT, an absent/null/empty-string answer, or an empty MULTI_CHOICE array, is unanswered; a blocking request rejects it. A nonmissing TEXT or LONG_TEXT answer is a nonblank string; BOOLEAN is Boolean; NUMBER is either a JSON safe integer other than negative zero, or a string rational:N/D where N is a nonzero signed base-10 integer with no plus or leading zeros, D is a positive base-10 integer with no leading zeros, and gcd(abs(N),D)=1. D=1 is permitted only when N is outside the JSON safe-integer range. Zero is represented only by JSON integer 0. Other strings and typed objects are rejected; saving preserves this canonical representation; CHOICE is one exact allowed string; MULTI_CHOICE is an ordered duplicate-free array of exact allowed strings; DATE is a valid Gregorian calendar date in four-digit YYYY-MM-DD form with year 0001–9999, validated without time-zone conversion; FILE_REFERENCE is one current canonical artifact ID in the same project. Optional unanswered requests confer no factual assertion. Successful saving has precisely the existing §18 invalidation and replacement consequences.\""
+    ],
+    "codeEvidence": [
+      "response-ingestion.js:172 (base): `const parsed=new Date(`${value}T00:00:00Z`);if(Number.isNaN(parsed.getTime())||parsed.toISOString().slice(0,10)!==value)`",
+      "response-ingestion.js:743 (base): `if(!String(request[name]??'').trim())`",
+      "response-ingestion.js:390 (base): `(key!=='allowedValues'||['CHOICE','MULTI_CHOICE'].includes(value?.answerType))`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "This is a bounded correction to the owning validator: it rejects impossible contract dates and malformed arrays while admitting text the specification explicitly permits. It adds no question or confirmation and makes no change to human/agent ownership.",
+    "commit": "575d4e2df3f5051a73cbff3923d0d7cba915418a",
+    "filesChanged": [
+      "response-ingestion.js",
+      "test-response-type-boundaries.mjs",
+      "verify-ingestion.mjs"
+    ],
+    "regression": {
+      "verifier": "test-response-type-boundaries.mjs::verifyFallbackValueEdges; invoked by verify-ingestion.mjs",
+      "oracle": "FALLBACK_DATE_BOUND_ORACLE, FALLBACK_SCALAR_NONBLANK_ORACLE, FALLBACK_QUESTION_NONBLANK_ORACLE, FALLBACK_ALLOWED_VALUES_STRING_ORACLE, FALLBACK_CHOICE_NONBLANK_ORACLE",
+      "shownToFailOnOldCodeBy": "Ran the new assertion before the runtime patch: 0000-01-01 failed Missing expected exception. Seven permanent fault controls individually restore each original rule and detect rejection/admission assertion failures."
+    },
+    "testsConverted": [],
+    "refusalChanges": [
+      "Year 0000 is now rejected with the existing INVALID_HUMAN_ANSWER code and A real ISO YYYY-MM-DD calendar date is required. message.",
+      "Non-ASCII whitespace-only fallback text/question/choice strings now pass the specified nonblank test. ASCII-only blank strings remain rejected.",
+      "Non-string allowedValues items on non-choice controls now fail with WRONG_VALUE_TYPE at /humanInputRequests/0/allowedValues through the existing early nested-type guard. This intentionally precedes downstream semantic errors for such malformed arrays."
+    ],
+    "storedResultsChanged": "No migration or saved-answer rewrite. On revalidation, pending fallback proposals with non-string allowedValues on non-choice controls become invalid; conforming non-ASCII whitespace content becomes admissible. Newly saved DATE answers cannot use year 0000. Already saved human answers are not retroactively edited.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node --input-type=module -e \"import('./test-response-type-boundaries.mjs').then(async m=>{console.log(await m.verifyRequiredHumanAuthorityMember());console.log(await m.verifyFallbackValueEdges());console.log(await m.verifyNestedResponseTypeSafety())})\"",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node verify-response-contract-profile.mjs",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node --check for all 48 changed .js/.mjs files, including the four pin-only files",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": 1,
+        "seconds": null
+      },
+      {
+        "command": "node --input-type=module -e \"import('./test-response-type-boundaries.mjs').then(async m=>console.log(await m.verifyResponseTypeBoundaries()))\"",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed.",
+      "Full ingestion completion: the run stopped in a required historical fixture read. The exact 15,899,849-byte deferred-definition compatibility fixture could not be materialized through the repository reader; a follow-up attempt also failed. No fixture was fabricated and no check, timeout or limit was weakened.",
+      "The packet-prohibited long suites were not run. Tests in those suites received only the explicit mandatory envelope fixture member where missing.",
+      "Byte-identical full backup comparison for a historical project was not run. No backup serializer or stored project migration was changed.",
+      "Durations recorded as null were not measured; successful focused checks ran under v24.22.1."
+    ]
+  },
+  {
+    "id": "m22",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "All twenty field-level combinations tested across the five cited fields and four malformed date strings produced no ingestion issues. These fields are plain strings. The shared time normalizer exists but is not applied to them. This probe is field-level evidence, not proof that an entire late-stage response would pass every unrelated gate.",
+    "specificationText": [
+      "L1595: \"All machine date-time values use RFC 3339 strings. Instants use UTC with uppercase Z and exactly three fractional-second digits. Date-only values use YYYY-MM-DD and are never coerced to an instant. Leap-second values are rejected. Offset-bearing input may be accepted only at an external boundary and is normalized to UTC while preserving the original value as evidence.\"",
+      "L1597: \"eventSequence, not device time, orders canonical local events. DEVICE_REPORTED time may be recorded as evidence but cannot establish trusted freshness or external chronology, and cannot silently control a freshness requirement that requires trusted external time. A proof obligation requiring trusted time remains UNKNOWN unless the permitted external time basis exists.\""
+    ],
+    "codeEvidence": [
+      "response-ingestion.js:107 (base): `if(t==='STRING'&&typeof value!=='string')issues.push(issue('WRONG_VALUE_TYPE',path,'Expected STRING.'));`",
+      "hash.js:609 (base): `function normalizeDateTime(value){`",
+      "hash.js:617 (base): `if(second===60)throw new TypeError('INVALID_DATE_TIME: leap seconds are rejected.');`"
+    ],
+    "reachableInNormalUse": "ONLY_IF_AGENT_MISBEHAVES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the current fields rather than impose one guessed instant format on heterogeneous source dates and the plural EXECUTION_TIMESTAMPS field. A sound fix must declare which fields are date-only, single instants or structured multiple instants, and how unavailable source dates are represented without invention. It must also preserve offset originals and historical accepted bytes. Merely calling the helper would neither settle those meanings nor establish trusted freshness. This records a real validation gap; free text remains unsuitable as trusted chronology.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-audit.mjs",
+        "exitCode": 0,
+        "seconds": 0.298
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m23",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The application-owned artifact format fields are declared but the ordinary verified-byte artifact constructor does not populate them. There is no general material-polyglot decision in the cited intake path. The broader claim that no parser identity is recorded anywhere is too strong: the deterministic test runtime declares parser operation registry identity, and import source descriptors also record parser identity.",
+    "specificationText": [
+      "L1758: \"File extension and browser MIME type are claims. Format-dependent work records the authorized parser or adapter and detected interpretation. A materially ambiguous polyglot is BLOCKED unless one interpretation is explicitly authorized and every alternate interpretation is harmless under the operation.\"",
+      "L1760: \"Archive intake and export fail closed on traversal, absolute paths, duplicate or colliding paths, symlinks, hard links, device entries, unsupported special files, unsupported or encrypted members outside a registered encrypted contract, unsupported compression, excessive nesting, entry count, per-entry size, total compressed or expanded size, compression ratio, path depth, filename length, Unicode ambiguity, manifest mismatch, unmanifested extra members, missing members, or modified bytes. Expansion occurs only in an isolated bounded parser path and never makes content executable or prompt-visible by itself.\""
+    ],
+    "codeEvidence": [
+      "workflow-schema.js:1668 (base): `DECLARED_MEDIA_TYPE:{owner:'application'},DETECTED_FORMAT:{owner:'application'},PARSER_ADAPTER_IDENTITY:{owner:'application'},PARSE_CONTRACT:{owner:'application'},POLYGLOT_STATUS:{owner:'application'}`",
+      "workflow-engine.js:2784 (base): `const fields={FILENAME:String(filename),TYPE:String(mediaType||'application/octet-stream'),VERSION:'APPLICATION-CONTROLLED',BYTE_SIZE:Number(byteSize),SHA256:String(sha256).toLowerCase(),ROLE:role,STORAGE_REFERENCE:`indexeddb:${artifactId}`,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED',NOTES:JSON.stringify(lineage)};`",
+      "test-runtime.js:879 (base): `parserIdentityFields:Object.freeze(['operation','registryVersion','registrySha256'])`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Do not invent a universal detector, mark arbitrary files safe from signatures alone, or require human approval for all files. Material ambiguity is relative to the authorized operation and its parser interpretations. A complete fix needs that operation-bound parser contract and treatment of alternate interpretations; a filename/MIME sniffer would create false assurance or reject legitimate phone files. Existing byte preservation, archive safety and parser execution controls remain intact.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m24",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The production response handler, exercised with the existing transaction adapter, staged both a five-byte BOM-prefixed response and two invalid UTF-8 bytes. Each retained its digest and bytes, had no rejection receipt, and left rawResponses, responseValidations and responseDispositions empty. Both displayed the incorrect could-not-be-staged message. Reselection messages omit full prior identity. This reproduces the defect without claiming a browser run.",
+    "specificationText": [
+      "L1525: \"- preserve every validation result;\"",
+      "L1526: \"- store either a pending proposal or the fail-closed disposition;\"",
+      "L1537: \"When staging or raw capture fails, canonical state does not change. The application preserves the staged bytes and slot identities when technically possible, identifies exactly what was and was not recorded, and permits retry without opening or pasting the file. When the browser requires reselection, the UI identifies the exact prior filename, size, and digest and classifies reselection as an unavoidable file action rather than repeated semantic resupply. The application never claims an uncaptured response was recorded.\""
+    ],
+    "codeEvidence": [
+      "app-core.js:1390 (base): `throw Object.assign(new Error('The authoritative response JSON file must be UTF-8 without a BOM.'),{code:'RESPONSE_FILE_BOM'})`",
+      "app-core.js:1391 (base): `text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);`",
+      "app-core.js:1416 (base): `'The response could not be staged. Your accepted work and existing proposal are unchanged.'`",
+      "workflow-schema.js:2253 (base): `code:d('ENUM',{enumValues:['OVERSIZED_RESPONSE']})`",
+      "app-core.js:1363 (base): `'The saved selection '+descriptor.filename+' is missing or corrupt. Select the original file again.'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain this known defect rather than force undecodable bytes through a string raw-response record or mislabel them OVERSIZED_RESPONSE, the only registered staging rejection code. The smallest complete fix spans the typed binary-failure disposition, recovery/backup retention and UI identity messages. A message-only patch would leave the required audit gap, while replacement-character decoding would falsify original-byte identity. Original bytes remain retained and accepted work remains unchanged; this is not a claim that the present failure reporting is adequate.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-decode-audit.mjs",
+        "exitCode": 0,
+        "seconds": 3.976
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  },
+  {
+    "id": "m25",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The precondition object has eight keys and lacks explicit response-schema/runtime keys. The proposal itself already stores responseSchemaVersion, and acceptance reparses and revalidates the preserved envelope. A real synthetic acceptance confirmed the manifest entry has rawResponseId, constant rule labels and SATISFIED, with its digest reachable through the raw response rather than copied into the entry. The finding is a partial audit-detail gap, not evidence that a stale schema bypasses acceptance.",
+    "specificationText": [
+      "L1550: \"- current response schema;\"",
+      "L1551: \"- Test IR runtime version where applicable.\"",
+      "L1553: \"Acceptance recomputes every precondition.\"",
+      "L1560: \"- raw-response hash;\"",
+      "L1575: \"- validation rules;\"",
+      "L1576: \"- validation results;\""
+    ],
+    "codeEvidence": [
+      "response-ingestion.js:171 (base): `scopeSha256:hash.sha256Value(envelope.scope||{}),referencedRecordHashes:referencedRecordHashes(project,envelope)`",
+      "response-ingestion.js:1054 (base): `responseSchemaVersion:envelope.schema`",
+      "response-ingestion.js:1177 (base): `if(!rawRecord||hash.rawResponseSha256(rawRecord.completeRawResponse)!==rawRecord.sha256)throw new Error('Raw response bytes changed.');`",
+      "response-ingestion.js:1330 (base): `validationRuleIds:['SCHEMA','IDENTITY','OWNERSHIP','STAGE_SCOPE','VALUE_TYPE','RELATIONSHIP','EVIDENCE','DUPLICATE','PRECONDITION'],validationResults:['SATISFIED']`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain existing acceptance revalidation and raw-record linkage. Adding two unconsumed fields or copying a digest would not correct the per-value validation trace. Producing honest per-entry rule/results evidence requires instrumentation at the actual validation owners and a compatibility policy for pending proposals; inventing more detailed success labels would misrepresent evidence. No new human attestations are introduced and no existing evidence is rewritten.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No; runtime and persisted data for this finding are unchanged.",
+    "checksRun": [
+      {
+        "command": "Read cited specification and runtime source at ef78c7928f6f35ed6ff4be91abe081c35b371235",
+        "exitCode": 0,
+        "seconds": null
+      },
+      {
+        "command": "node assist-results/M2-manifest-audit.mjs",
+        "exitCode": 0,
+        "seconds": 2.974
+      }
+    ],
+    "notRun": [
+      "Node 22 execution: the available runtime is v24.22.1.",
+      "Actual browser/iPhone Safari experiments; no deployment or device acceptance is claimed."
+    ]
+  }
+]
