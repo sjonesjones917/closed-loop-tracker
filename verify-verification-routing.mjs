@@ -6,11 +6,12 @@ import {routingFixture,completedReport} from './test-verification-routing-fixtur
 import {testIrManifestedEnvironment} from './test-test-ir-native-identity.mjs';
 import {testIrAuthorPrerequisite} from './test-test-ir-author-prerequisite.mjs';
 import {isolatedVerifierWorkerClass} from './verifier-runtime.mjs';
-import {scalarFor,recordProposal,canonicalFixtureRecord,reviewApplicabilityFixture,reviewProofFixture,evidence,acceptPrerequisite,stage01AcceptanceFixture,boundedSearchProposal,registerFixtureSourceSearchCapability,stage04AcceptanceFixture} from './test-fixtures.mjs';
+import {deferredReviewedPrerequisiteFixture,deferredDefinitionAdmissionFixture,scalarFor,recordProposal,canonicalFixtureRecord,reviewApplicabilityFixture,reviewProofFixture,evidence,acceptPrerequisite,stage01AcceptanceFixture,boundedSearchProposal,registerFixtureSourceSearchCapability,stage04AcceptanceFixture} from './test-fixtures.mjs';
 
 // Isolated projects, real production routing/runtime/commands and storage owners.
 // The shared transaction and DOM adapters do not claim a live-browser replay.
-const r=projectStoreRuntime({environment:testIrManifestedEnvironment(),storageWorker:false}),t=r.runtime,e=r.engine,h=t.closedLoopHash,rt=t.closedLoopTestRuntime;
+const sourceOverrides=process.argv.includes('--base-native-route')?Object.fromEntries(['workflow-engine.js','response-ingestion.js'].map(file=>[file,fs.readFileSync('../base-'+file,'utf8')])):{};
+const r=projectStoreRuntime({sourceOverrides,environment:testIrManifestedEnvironment(),storageWorker:false}),t=r.runtime,e=r.engine,h=t.closedLoopHash,rt=t.closedLoopTestRuntime;
 Object.assign(t,{engine:e,core:r.core,schema:t.closedLoopWorkflowSchema});
 vm.runInContext([routingFixture,completedReport].map(fn=>fn.toString()).join('\n'),t);
 const checks=[];
@@ -38,6 +39,27 @@ function verifyUnsupportedNativePlanner(){
  assert.equal(e.testExecutionPlan(f.p).items.length,before.items.length);
  return {unsupportedOperationBlocked:true,conformingControls:2,unsupportedPopulationExact:true,synthetic:true,executedNativeTest:false,boundary:'Actual sole production planner over a complete synthetic canonical-value native test; no worker execution, admission journey or physical browser.'};
 }
+function verifyNativeRouteOwnership(){
+ const f=t.routingFixture(),set=(row,fields)=>{for(const [key,value]of Object.entries(fields))row.fields[key]=row[key]=value;e.refreshRecordHashes(row,'tests');};
+ f.p.activeStage=12;for(let stage=1;stage<12;stage++){f.p.stages[stage].status='COMPLETE';f.p.stages[stage].gate={complete:true,blocked:false,reasons:[]};}
+ set(f.test,{VERIFICATION_PHASE:'PREPRODUCT_ITERATION',EARLIEST_EXECUTABLE_STAGE:12,REQUIRED_BY_STAGE:12,PER_RUN_REQUIRED:true,FINAL_PRODUCT_REQUIRED:false});
+ const action=e.operationalNextAction(f.p,12);assert.notEqual(action.actionType,'RUN_APP_TESTS','NATIVE_ROUTE_LEGACY_ACTION_ORACLE');assert.equal(action.actionType,'BLOCKED','NATIVE_ROUTE_LEGACY_BLOCK_ORACLE');assert(action.explanation.includes(f.test.id)&&action.explanation.includes('Stage 06'),'NATIVE_ROUTE_LEGACY_REPAIR_ORACLE');
+ const result=copy({id:'VERIFY-NATIVE-CLAIM',stage:12,active:true,source:'EXTERNAL_RESPONSE',scope:{},fields:{DETERMINATION:'SATISFIED',TEST_ID:f.test.id,REQ_ID:f.test.REQ_ID},evidenceRefs:[]});
+ const evaluated=e.evaluateResultConsistency('verification',result,f.test,f.p);
+ assert(evaluated.reasons.some(reason=>reason.startsWith('Verification independence is neither')),'NATIVE_ROUTE_EXTERNAL_INDEPENDENCE_ORACLE');
+ assert(evaluated.reasons.includes('Execution identity is not established.'),'NATIVE_ROUTE_EXTERNAL_EXECUTION_ORACLE');assert(evaluated.reasons.includes('Execution/reviewer context identity is not established.'),'NATIVE_ROUTE_EXTERNAL_CONTEXT_ORACLE');
+ result.rawResponseId='RAW-NATIVE-CLAIM';assert(e.evaluateResultConsistency('verification',result,f.test,f.p).reasons.some(reason=>reason.startsWith('Verification independence is not established for its retained instruction:')),'NATIVE_ROUTE_EXTERNAL_ISOLATION_ORACLE');
+ const iterationId='ITERATION-NATIVE-CLAIM',runId='RUN-NATIVE-CLAIM',contextId='CONTEXT-NATIVE-PRODUCER',candidateId='CANDIDATE-NATIVE-CLAIM',scope={...e.currentScope(f.p),iterationId,candidateId};
+ f.p.job.CURRENT_ITERATION=iterationId;f.p.job.CURRENT_CANDIDATE_ID=candidateId;
+ f.p.projectData.candidateFreezes.push(copy({id:candidateId,stage:10,active:true,scope:{...scope,iterationId:null},fields:{CANDIDATE_ID:candidateId,STATUS:'FROZEN'}}));
+ f.p.projectData.iterations.push(copy({id:iterationId,stage:10,active:true,scope,fields:{ITERATION_ID:iterationId,CANDIDATE_ID:candidateId}}));
+ f.p.projectData.runs.push(copy({id:runId,stage:11,active:true,scope,fields:{RUN_ID:runId,ITERATION_ID:iterationId,CANDIDATE_ID:candidateId,CONTEXT_ID:contextId}}));
+ result.scope=copy(scope);Object.assign(result.fields,{RUN_ID:runId,VERIFIER_CONTEXT_ID:contextId});f.p.projectData.verification.push(result);
+ const matrix=e.verificationMatrix(f.p,iterationId);assert(matrix.expected.includes([f.test.REQ_ID,runId,f.test.id].join('|')),'NATIVE_ROUTE_MATRIX_EXPECTED_CELL_ORACLE');assert(matrix.invalid.some(row=>row.id===result.id),'NATIVE_ROUTE_MATRIX_INVALID_ORACLE');
+ return {legacyActionBlocked:true,externalClaimsChecked:true,synthetic:true};
+}
+const nativeRouteOwnership=verifyNativeRouteOwnership();
+if(process.argv.includes('--native-route-ownership-only')){console.log(JSON.stringify({nativeRouteOwnership,passed:true}));process.exit(0);}
 const unsupportedNativePlanner=verifyUnsupportedNativePlanner();
 if(process.argv.includes('--unsupported-native-planner-only')){console.log(JSON.stringify({unsupportedNativePlanner,focused:true,passed:true}));process.exit(0);}
 
@@ -345,13 +367,27 @@ await check('Canonical-value bindings survive response validation and commit',as
  const priorClock=t.Date,{p}=await testIrAuthorPrerequisite(r),schema=t.closedLoopWorkflowSchema;
  try{
   const pr=r.prompts.reserveAndBuildPromptRecord(p,6,{operation:'COMPLETE'}).prompt,entry=e.canonicalTestBindingCatalog(p)['JOB.JOB_ID'];
-  const envelope={schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:6,operation:'COMPLETE',promptIdentity:{instructionId:pr.instructionId,bodySha256:pr.bodySha256,contractSha256:pr.contractSha256,contextSignature:pr.contextSignature},scope:pr.scope,packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce,responseType:'DATA_PROPOSAL',humanInputRequests:[],humanAuthorityCandidates:[],stageData:{},records:{tests:[recordProposal(schema,'tests',{tempKey:'canonical',overrides:{EXECUTION_MODE:'APPLICATION_DETERMINISTIC',REQUIRED_CAPABILITY:'CLOSED_LOOP_TEST_IR',EXECUTABLE_KIND:'TEST_IR',EXECUTABLE_SPEC_VERSION:'closed-loop-test-spec/1',EXECUTABLE_INPUT_BINDINGS:{JOB:{kind:'CANONICAL_VALUE',canonicalKey:'JOB.JOB_ID',valueSha256:entry.valueSha256}},EXECUTABLE_SPEC:{version:'closed-loop-test-spec/1',steps:[{op:'LOAD_ARTIFACT',binding:'JOB'},{op:'ASSERT_EQ',value:p.job.JOB_ID}]},ARTIFACT_REQUIREMENTS:'NONE'}})]},evidence:[evidence('canonical-input-fixture')],unresolved:[],warnings:[],attachments:[]};
+  const envelope={schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:6,operation:'COMPLETE',promptIdentity:{instructionId:pr.instructionId,bodySha256:pr.bodySha256,contractSha256:pr.contractSha256,contextSignature:pr.contextSignature},scope:pr.scope,packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce,responseType:'DATA_PROPOSAL',humanInputRequests:[],humanAuthorityCandidates:[],stageData:{},records:{tests:[recordProposal(schema,'tests',{tempKey:'canonical',overrides:{TEST_TYPE:'DETERMINISTIC',VERIFICATION_PHASE:'FINAL_PRODUCT_DETERMINISTIC',EARLIEST_EXECUTABLE_STAGE:22,REQUIRED_BY_STAGE:22,PER_RUN_REQUIRED:false,FINAL_PRODUCT_REQUIRED:true,EXECUTION_MODE:'APPLICATION_DETERMINISTIC',REQUIRED_CAPABILITY:'CLOSED_LOOP_TEST_IR',EXECUTABLE_KIND:'TEST_IR',EXECUTABLE_SPEC_VERSION:'closed-loop-test-spec/1',EXECUTABLE_INPUT_BINDINGS:{JOB:{kind:'CANONICAL_VALUE',canonicalKey:'JOB.JOB_ID',valueSha256:entry.valueSha256}},EXECUTABLE_SPEC:{version:'closed-loop-test-spec/1',steps:[{op:'LOAD_ARTIFACT',binding:'JOB'},{op:'ASSERT_EQ',value:p.job.JOB_ID}]},ARTIFACT_REQUIREMENTS:'NONE'}})]},evidence:[evidence('canonical-input-fixture')],unresolved:[],warnings:[],attachments:[]};
   const options={stage:6,promptRecord:pr,transport:copy({authority:'AUTHORITATIVE_RESPONSE_FILE',packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce})},prepared=r.ingestion.prepare(p,{...options,text:JSON.stringify(envelope)});
   assert.equal(prepared.validation.valid,true,JSON.stringify(prepared.validation.issues));
+  for(const changes of [{PER_RUN_REQUIRED:true,FINAL_PRODUCT_REQUIRED:false,VERIFICATION_PHASE:'PREPRODUCT_ITERATION',EARLIEST_EXECUTABLE_STAGE:12,REQUIRED_BY_STAGE:12},{TEST_TYPE:'MEANING',VERIFICATION_PHASE:'FINAL_PRODUCT_MEANING',EARLIEST_EXECUTABLE_STAGE:23,REQUIRED_BY_STAGE:23}]){
+    const invalid=copy(envelope);Object.assign(invalid.records.tests[0].fields,changes);const rejection=r.ingestion.prepare(p,{...options,text:JSON.stringify(invalid)});
+    assert.equal(rejection.validation.valid,false,'NATIVE_ROUTE_ADMISSION_ORACLE');assert(rejection.validation.issues.some(issue=>issue.code==='UNSUPPORTED_NATIVE_TEST_ROUTE'&&issue.path==='/records/tests/0/fields/EXECUTION_MODE'),'NATIVE_ROUTE_ADMISSION_REASON_ORACLE');
+  }
+
   const committed=r.ingestion.commit(prepared.project,prepared.proposal.proposalId,{operator:'SYNTHETIC_IMPORT_OPERATOR',replacementConfirmation:r.ingestion.acceptanceImpact(prepared.project,prepared.proposal.proposalId)}),test=committed.project.projectData.tests.at(-1),binding=e.recordValue(test,'EXECUTABLE_INPUT_BINDINGS').JOB;
   envelope.records.externalCapabilities=[{tempKey:'forged',fields:{CAPABILITY_CLAIM:'CAD_TOOL',AUTHORIZED:true,PERMISSIONS_READY:true,INPUTS_TRANSFERABLE:true,ROUTE_USABLE:true,EVIDENCE_OBTAINABLE:true},relationships:{},evidenceRefs:[]}];
   const forged=r.ingestion.prepare(p,{...options,text:JSON.stringify(envelope)});
   assert.equal(binding.kind,'CANONICAL_VALUE');assert.equal(binding.valueSha256,entry.valueSha256);assert.equal(forged.validation.valid,false);assert(forged.validation.issues.some(issue=>issue.path.includes('externalCapabilities')));
  }finally{t.Date=priorClock;}
+});
+await check('Scheduled native failure tests retain application-owned execution',async()=>{
+ const scoped=projectStoreRuntime({environment:testIrManifestedEnvironment(),storageWorker:false}),owner=scoped.engine,prefix=deferredReviewedPrerequisiteFixture(scoped,'nativeStage7'),instant=prefix.archivedFixtureClockUtc||'2026-10-05T10:59:30.000Z';
+ scoped.runtime.Date=class extends Date{constructor(...args){super(...(args.length?args:[instant]));}static now(){return Date.parse(instant);}};
+ const seed=owner.recordsForCurrentScope(prefix.project,'tests').find(row=>row.temporaryKey==='compat-due-native-failureTests'),fixtureArtifactId=owner.recordValue(seed,'EXECUTABLE_INPUT_BINDINGS').FIXTURE.artifactId;
+ const {p,subject}=await deferredDefinitionAdmissionFixture(scoped,{prefix,family:'failureTests',testKey:'compat-due-native-failureTests',fixtureArtifactId}),stage=8,operation='EXECUTE_FAILURE_TEST',item=owner.currentDeferredExecution(p,stage,operation),file=await scoped.store.getArtifact(fixtureArtifactId,{jobId:p.job.JOB_ID});
+ scoped.runtime.Worker=isolatedVerifierWorkerClass();assert(item.native&&item.executableNow,'NATIVE_ROUTE_DEFERRED_PLAN_ORACLE');
+ const receipt=await owner.executeDeferredNative(p,{stage,operation,subjectId:subject.id,bindingSha256:item.bindingSha256,artifactPayload:{FIXTURE:{artifactId:fixtureArtifactId,sha256:file.sha256,bytes:new Uint8Array(await file.blob.arrayBuffer())}}});
+ assert.equal(receipt.source,'APPLICATION_TEST_RUNTIME','NATIVE_ROUTE_DEFERRED_AUTHORITY_ORACLE');assert.equal(owner.recordValue(receipt,'RESULT'),'SATISFIED','NATIVE_ROUTE_DEFERRED_RESULT_ORACLE');assert(owner.deferredExecutionPlan(p,stage,{operation}).items.find(row=>row.subjectId===subject.id).completed,'NATIVE_ROUTE_DEFERRED_COMPLETION_ORACLE');
 });
 console.log(JSON.stringify({verificationRouting:'PASS',unsupportedNativePlanner,focusedNativeProductControls:nativeProductControlsOnly,verificationObservations:[...verificationObservations,...nativeProductObservations],checks:checks.length,results:checks,actualStorageAdapter:true,actualStorageWorker:false,basis:'ISOLATED_PRODUCTION_ROUTING_RUNTIME_UI_COMMANDS_AND_STORAGE_ADAPTER'}));
