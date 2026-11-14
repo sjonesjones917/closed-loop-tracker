@@ -9,8 +9,10 @@ import vm from 'node:vm';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {deferredDefinitionRestorationFixture} from './test-fixtures.mjs';
-import {appMarkup} from './test-app-markup.mjs';
+import {appMarkup,verifyBackupCustodyMarkup} from './test-app-markup.mjs';
 const {createBrowserReadiness}=await import(process.env.OPERATOR_DRIVER_MODULE||'./operator-browser-driver.mjs');
+
+await verifyBackupCustodyMarkup();
 
 // Execute the real UI bindings with a deliberately delayed storage boundary.
 // The oracle is the operator contract: one action, immediate duplicate lockout,

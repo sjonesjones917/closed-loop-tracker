@@ -96,3 +96,22 @@ export function assertWorkflowPresentation(observation,{instruction,caseId='work
  assert.equal(separateControlCount,0,'STAGE_HANDOFF_NO_SEPARATE_ARTIFACT_CONTROLS: '+caseId+' retains a superseded per-artifact handoff control.');
  return {caseId,result:'PASS',...(stageExplanation?{stageExplanation}:{}),previewCharacters:preview.length,instructionOccurrences:occurrences,handoffControlCount,separateControlCount,authoritativeInstructionCompared:instruction!==undefined};
 }
+
+export async function verifyBackupCustodyMarkup({source=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8')}={}){
+ const {projectStoreRuntime}=await import('./test-project-store-runtime.mjs');
+ const r=projectStoreRuntime(),p=r.core.createBlankState('JOB-BACKUP-LABEL');r.engine.ensureShape(p);
+ const saved=await r.store.writeProject(p,{expectedProjectRevision:null});
+ // Hold the export clock fixed: separate exports otherwise carry different exportedAt values.
+ createVerifierRuntime.loadScript(r.runtime,`{const NativeDate=Date,instant=Date.now();globalThis.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[instant]));}static now(){return instant;}};}`);
+ const first=await r.store.exportPackage(saved.job.JOB_ID),record=await r.store.metaGet('lastVerifiedExport:'+saved.job.JOB_ID);
+ assert.ok(record?.at);r.runtime.__backupProject=saved;r.runtime.__backupAt=record.at;
+ const before=JSON.stringify(saved),end=source.indexOf("$('#project-picker').onchange");assert.ok(end>0);
+ createVerifierRuntime.loadScript(r.runtime,source.slice(0,end)+`core=globalThis.closedLoopCore;schema=globalThis.closedLoopWorkflowSchema;engine=globalThis.closedLoopWorkflowEngine;current=__backupProject;projects=[current];projectStorage.lastBackup=__backupAt;let html=projectManagementMarkup();for(const [id]of detailViews){const body={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null,replaceChildren(){this.innerHTML='';}},node={dataset:{detailId:id},querySelector:()=>body};renderDetail(node);html+=body.innerHTML;if(detailViews.size>64)throw new Error('Backup properties detail bound exceeded.');}globalThis.backupPropertiesHtml=html;})();`,{filename:'app-core.js:backup-properties'});
+ const html=r.runtime.backupPropertiesHtml;
+ assert.doesNotMatch(html,/LAST[_ ]COMPLETE[_ ]BACKUP/i,'BACKUP_GENERATION_NOT_COMPLETION_ORACLE');
+ assert.match(html,/LAST[_ ]BACKUP[_ ]PACKAGE[_ ]GENERATED/i,'BACKUP_GENERATION_LABEL_ORACLE');
+ assert.ok(html.includes(record.at));assert.ok(html.includes('Not confirmed by the application'),'BACKUP_EXTERNAL_COPY_UNKNOWN_ORACLE');assert.equal(JSON.stringify(saved),before);
+ const second=await r.store.exportPackage(saved.job.JOB_ID);assert.deepEqual(Buffer.from(await second.arrayBuffer()),Buffer.from(await first.arrayBuffer()),'BACKUP_RENDER_BYTE_IDENTITY_ORACLE');
+ return {passed:true,actualDownload:false,byteIdentical:true};
+}
+if(process.argv.includes('--backup-custody'))console.log(JSON.stringify(await verifyBackupCustodyMarkup()));
