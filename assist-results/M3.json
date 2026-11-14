@@ -1,0 +1,457 @@
+[
+  {
+    "id": "m26",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Malformed CSV/XML, unsupported XML content and resolved wrong-type data used the default EXECUTION_FAILED disposition. The same codes and messages now carry UNDETERMINED through one published error-code list. Resource failures retain EXECUTION_FAILED. The regression executes eight invalid-data cases and a collection-limit control.",
+    "specificationText": [
+      "L2019: \"- Execution starts but exceeds a runtime limit \u2192 EXECUTION_FAILED\"",
+      "L2020: \"- Execution finishes but cannot establish the proposition \u2192 UNDETERMINED\"",
+      "L2086: \"Once started, invalid/unrepresentable data, no-match selection, empty required aggregate, numeric overflow or unsupported precision yields UNDETERMINED; runtime limit/platform/worker failure yields EXECUTION_FAILED.\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (base): `constructor(code,message,disposition=STATUS.EXECUTION_FAILED)`",
+      "test-runtime.js (base): `fail('MALFORMED_CSV','CSV has an unterminated quoted field.')`",
+      "test-runtime.js (base): `if(inputIssues.length)fail('INVALID_INPUT_TYPE',inputIssues.join(' '))`",
+      "test-runtime.js (branch): `constructor(code,message,disposition=UNDETERMINED_ERROR_CODES.includes(code)?STATUS.UNDETERMINED:STATUS.EXECUTION_FAILED)`",
+      "test-runtime.js (branch): `undeterminedErrorCodes:[...UNDETERMINED_ERROR_CODES]`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Correct diagnostic categories direct correction to invalid deliverable data without creating a passing result or adding a human attestation. Changed error semantics receive a new operation identity; affected earlier definitions are not silently migrated. Registry identity updates are isolated in the final pins commit.",
+    "commit": "0ce284305fad3aca5a6dca3e84ebb8bf55c6ba5f",
+    "filesChanged": [
+      "test-runtime.js",
+      "test-test-ir-numeric-contract.mjs",
+      "verify-test-runtime-integrity.mjs",
+      "verify-test-runtime-v3.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-test-runtime-v3.mjs, verify-test-runtime-integrity.mjs",
+      "oracle": "INVALID_DATA_DISPOSITION_ORACLE; INVALID_DATA_RESOURCE_CONTROL_ORACLE; INVALID_DATA_STALE_REGISTRY_ORACLE",
+      "shownToFailOnOldCodeBy": "The verifier replaces the constructor default with the exact base expression, then requires INVALID_DATA_DISPOSITION_ORACLE to fail. Resource-limit control remains EXECUTION_FAILED."
+    },
+    "testsConverted": [
+      "test-test-ir-numeric-contract.mjs: the exact published excludedOperations assertion includes the newly affected operations and excludedNonliteralInputs.SORT; existing successful literal-array prior SORT controls remain unchanged.",
+      "verify-test-runtime-integrity.mjs: the registry check still hashes every unchanged historical descriptor, then independently hashes the current selector/operation descriptors and rejects historical operation identities. It no longer asserts that the current runtime must equal a historical digest."
+    ],
+    "refusalChanges": [
+      "For MALFORMED_CSV, MALFORMED_XML, UNSAFE_XML, UNSUPPORTED_XML_ENTITY, UNSUPPORTED_XML_DECLARATION and INVALID_INPUT_TYPE, only disposition changes from EXECUTION_FAILED to UNDETERMINED; code, message and validation order remain unchanged.",
+      "Affected older definitions now fail the existing registry/currentness refusals before execution."
+    ],
+    "storedResultsChanged": "No stored project is migrated or rewritten. Definitions carrying the base operation digest aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d are stale under the new digest 4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f; explicit old DAG admission fails and accepted legacy forms no longer match their stored normalized hash. Existing native receipts under a different runtime build are noncurrent at the existing identity checks. Retained prior-registry definitions containing changed parsers, COUNT, aggregates, UNIQUE, containment or set assertions are also stale; dynamic SORT is stale, but explicitly typed literal-array STRING/BOOLEAN/INTEGER SORT retains the tested prior compatibility. Stored payloads remain readable. A synthetic base-state adapter reopen and fixed-clock export comparison passed with identical test records and backup bytes; no physical browser claim. New malformed-data executions change executionDisposition, while their determination remains UNDETERMINED.",
+    "checksRun": [
+      {
+        "command": "node verify-test-runtime-v3.mjs",
+        "exitCode": 0,
+        "seconds": 56.589
+      },
+      {
+        "command": "node verify-test-runtime-integrity.mjs",
+        "exitCode": 0,
+        "seconds": 0.868
+      },
+      {
+        "command": "node --check test-runtime.js",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "node --check test-test-ir-numeric-contract.mjs",
+        "exitCode": 0,
+        "seconds": 0.041
+      },
+      {
+        "command": "node --check verify-test-runtime-integrity.mjs",
+        "exitCode": 0,
+        "seconds": 0.048
+      },
+      {
+        "command": "node --check verify-test-runtime-v3.mjs",
+        "exitCode": 0,
+        "seconds": 0.061
+      },
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/storage_check.mjs",
+        "exitCode": 0,
+        "seconds": 1.715
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  },
+  {
+    "id": "m27",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The base static type table permits only XML_NODE even though SELECT_JSON_PATH returns VALUE. It now also permits VALUE to reach the existing provenance check. A parsed element extracted explicitly from an element array executes correctly; direct arrays and JSON lookalikes still fail XML_NODE_REQUIRED.",
+    "specificationText": [
+      "L2080: \"SELECT_XML requires a parsed node value from PARSE_XML or a node selected from that parsed value in the same execution; a lookalike authored JSON object does not acquire XML-node provenance.\"",
+      "L2080: \"Its input is one node, not an implicitly unwrapped array; extraction from an element-result array is explicit through SELECT_JSON_PATH.\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (base): `SELECT_XML:Object.freeze({value:Object.freeze(['XML_NODE'])})`",
+      "test-runtime.js (branch): `SELECT_XML:Object.freeze({value:Object.freeze(['XML_NODE','VALUE'])})`",
+      "test-runtime.js (branch): `if(!parsedXmlNodes.has(rootNode))fail('XML_NODE_REQUIRED','SELECT_XML requires a node produced by PARSE_XML.');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Admit the specification-required chain without fabricating provenance or asking the operator to rewrite an absolute selector. XML selector and operation identities change in the final pins commit.",
+    "commit": "b165796cdf04e488a7a7fa1fed91c9b7489d03ed",
+    "filesChanged": [
+      "test-runtime.js",
+      "verify-test-runtime-dag.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-test-runtime-dag.mjs",
+      "oracle": "XML_EXTRACTED_NODE_ADMISSION_ORACLE; XML_EXTRACTED_NODE_EXECUTION_ORACLE; XML_ARRAY_NOT_UNWRAPPED_ORACLE; XML_LOOKALIKE_PROVENANCE_ORACLE",
+      "shownToFailOnOldCodeBy": "A fault row restores the exact base XML_NODE-only input type and requires the admission oracle to fail."
+    },
+    "testsConverted": [],
+    "refusalChanges": [
+      "Static SELECT_XML type errors now name XML_NODE or VALUE instead of XML_NODE. Previously rejected VALUE references reach the existing runtime provenance refusal, with its existing code and message, unless they contain a genuine parsed node."
+    ],
+    "storedResultsChanged": "No stored project is migrated or rewritten. Definitions carrying the base operation digest aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d are stale under the new digest 4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f; explicit old DAG admission fails and accepted legacy forms no longer match their stored normalized hash. Existing native receipts under a different runtime build are noncurrent at the existing identity checks. Retained prior-registry definitions containing changed parsers, COUNT, aggregates, UNIQUE, containment or set assertions are also stale; dynamic SORT is stale, but explicitly typed literal-array STRING/BOOLEAN/INTEGER SORT retains the tested prior compatibility. Stored payloads remain readable. A synthetic base-state adapter reopen and fixed-clock export comparison passed with identical test records and backup bytes; no physical browser claim. The newly admitted extraction chain can now establish SATISFIED or VIOLATED after reauthoring under the current identity.",
+    "checksRun": [
+      {
+        "command": "node verify-test-runtime-dag.mjs",
+        "exitCode": 0,
+        "seconds": 0.417
+      },
+      {
+        "command": "node --check test-runtime.js",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "node --check verify-test-runtime-dag.mjs",
+        "exitCode": 0,
+        "seconds": 0.062
+      },
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/storage_check.mjs",
+        "exitCode": 0,
+        "seconds": 1.715
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  },
+  {
+    "id": "m28",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Array own properties length and numeric-string keys were exposed by child selectors. Artifact transport objects also exposed filename and byteSize through both direct bindings and LOAD_ARTIFACT. Child lookup now excludes arrays, and the execution boundary rejects artifact transport objects and byte values. Canonical objects containing similarly named fields remain valid.",
+    "specificationText": [
+      "L2072: \"Child access addresses object members, index access addresses arrays, and wildcard addresses object values or array elements.\"",
+      "L2072: \"Missing branches contribute no match; if a segment has no matches, the result is UNDETERMINED.\"",
+      "L2083: \"selectors require a string path and the defined structured value.\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (base): `if(node!==null&&typeof node==='object'&&hasOwn(node,part.key))next.push(node[part.key]);`",
+      "test-runtime.js (branch): `if(node!==null&&typeof node==='object'&&!Array.isArray(node)&&hasOwn(node,part.key))next.push(node[part.key]);`",
+      "test-runtime.js (branch): `if(Object.values(artifacts).includes(inputs.value)||bytesOf(inputs.value))fail('INVALID_INPUT_TYPE','SELECT_JSON_PATH requires canonical structured data.');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Prevent a mistaken path or undeclared transport input from producing apparently valid proof. The change uses the existing selector and typed-error path, with no additional interpretation layer. JSON selector and operation identities change in the final pins commit.",
+    "commit": "97d8d55311d67a4d80b3287030092ffe600777db",
+    "filesChanged": [
+      "test-runtime.js",
+      "verify-test-runtime-v3.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-test-runtime-v3.mjs, verify-test-runtime-integrity.mjs",
+      "oracle": "JSON_ARRAY_CHILD_ORACLE; JSON_ARTIFACT_TRANSPORT_ORACLE; JSON_CANONICAL_METADATA_CONTROL_ORACLE; JSON_BYTES_DOMAIN_ORACLE",
+      "shownToFailOnOldCodeBy": "Two independent fault rows restore base child access and remove the transport guard; each must fail its corresponding oracle."
+    },
+    "testsConverted": [],
+    "refusalChanges": [
+      "Array child paths now raise existing JSON_PATH_MISSING/UNDETERMINED with the existing selector message.",
+      "Artifact transport or byte selection now raises INVALID_INPUT_TYPE/UNDETERMINED with message SELECT_JSON_PATH requires canonical structured data."
+    ],
+    "storedResultsChanged": "No stored project is migrated or rewritten. Definitions carrying the base operation digest aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d are stale under the new digest 4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f; explicit old DAG admission fails and accepted legacy forms no longer match their stored normalized hash. Existing native receipts under a different runtime build are noncurrent at the existing identity checks. Retained prior-registry definitions containing changed parsers, COUNT, aggregates, UNIQUE, containment or set assertions are also stale; dynamic SORT is stale, but explicitly typed literal-array STRING/BOOLEAN/INTEGER SORT retains the tested prior compatibility. Stored payloads remain readable. A synthetic base-state adapter reopen and fixed-clock export comparison passed with identical test records and backup bytes; no physical browser claim. Re-executions that formerly asserted on array properties or artifact metadata now stop inconclusively rather than produce a determination from those values.",
+    "checksRun": [
+      {
+        "command": "node verify-test-runtime-v3.mjs",
+        "exitCode": 0,
+        "seconds": 56.589
+      },
+      {
+        "command": "node verify-test-runtime-integrity.mjs",
+        "exitCode": 0,
+        "seconds": 0.868
+      },
+      {
+        "command": "node --check test-runtime.js",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "node --check verify-test-runtime-v3.mjs",
+        "exitCode": 0,
+        "seconds": 0.061
+      },
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/storage_check.mjs",
+        "exitCode": 0,
+        "seconds": 1.715
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  },
+  {
+    "id": "m29",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The two literal limit tables are equal in the executed comparison. The regex quantifier cap is outside LIMITS. The decompressed-byte condition after the smaller text-byte condition is unreachable in DECODE_UTF8, although validateResourceEnvelope independently enforces the decompressed-byte limit. This is real decentralization, not current limit drift.",
+    "specificationText": [
+      "L2013: \"The implementation selects explicit constants, centralizes them, documents them, and regression-tests every boundary.\"",
+      "L2014: \"Limits must not be scattered throughout the code.\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (branch): `const MAX_REGEX_UNBOUNDED_QUANTIFIERS=16;`",
+      "test-runtime.js (branch): `maxTextBytes:16*1024*1024,`",
+      "workflow-schema.js (branch): `maxTotalInputBytes:33554432,maxTextBytes:16777216,maxDecompressedBytes:67108864`",
+      "test-worker.js (branch): `importScripts(`hash.js${query}`,`test-runtime.js${query}`);`",
+      "test-runtime.js (branch): `if(bytes.byteLength>LIMITS.maxTextBytes)fail('TEXT_BYTE_LIMIT','UTF-8 input exceeds the registered text-byte limit.');if(bytes.byteLength>LIMITS.maxDecompressedBytes)fail('DECOMPRESSED_BYTE_LIMIT','UTF-8 input exceeds the registered decompressed-byte limit.');`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep current enforcement in this isolated packet. A full single-owner change must preserve the schema-before-runtime page bootstrap and the runtime-only worker bootstrap; moving one constant alone would leave the finding unresolved. The compared values agree, every existing limit boundary verifier passes, and no input currently receives contradictory limits. That boot dependency change has less immediate reliability benefit than its integration risk while the same files are being edited elsewhere. Do not raise limits or reorder refusals to make the shadowed condition reachable.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no; no code change for this finding",
+    "checksRun": [
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/experiments.mjs",
+        "exitCode": 0,
+        "seconds": 0.26
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  },
+  {
+    "id": "m30",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Both reported list patterns are rejected for nested unbounded quantification; (a|a)*b passes validation. The extra restriction is real and removes patterns expressible with the required constructs. The accepted ambiguous pattern was validated only, not executed against an adversarial input.",
+    "specificationText": [
+      "L1963: \"Regex uses a restricted, safe, JavaScript-compatible subset with enforced limits.\"",
+      "L1964: \"Regex cannot become an uncontrolled denial-of-service surface.\"",
+      "L1966: \"The current registry is closed-loop-regex/1. It MUST support at least: literal characters; `.`; character classes with ranges and negation; `\\d`, `\\D`, `\\w`, `\\W`, `\\s`, and `\\S`; anchors `^` and `$`; alternation; capturing and non-capturing groups; and greedy and lazy `*`, `+`, `?`, `{m}`, `{m,}`, and `{m,n}` quantifiers. Backreferences, lookaround assertions, Unicode property escapes, and every construct outside the registered subset are prohibited in version 1.\"",
+      "L2081: \"Enforce the existing centralized pattern/input/work limits; a safety restriction must not silently change a valid match to false.\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (branch): `if(lastGroup?.unbounded)issues.push('Regex nested unbounded quantification is outside the registered safe subset.');`",
+      "test-runtime.js (branch): `if(unbounded>MAX_REGEX_UNBOUNDED_QUANTIFIERS)issues.push('Regex contains too many unbounded quantifiers.');`",
+      "test-runtime.js (branch): `const timer=setTimeout(()=>finish(executionFailure(test,startedAtDeviceTime,new RuntimeError('WORKER_TIMEOUT',`Test IR worker exceeded ${LIMITS.workerTimeoutMs} ms.`))),Number(options.timeoutMs||LIMITS.workerTimeoutMs));`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the safety restrictions. This packet expressly forbids weakening or working around a limit. Removing the guard would broaden resource exposure without demonstrating a bounded matcher; the fact that another exponential pattern passes validation does not prove broadening safe. Building another regex engine is outside the smallest-fix rule. This remains a documented conformance gap, not a claim of full subset support. No additional human step is introduced.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no; no code change for this finding",
+    "checksRun": [
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/experiments.mjs",
+        "exitCode": 0,
+        "seconds": 0.26
+      }
+    ],
+    "notRun": [
+      "Adversarial execution of (a|a)*b; only its admission was tested.",
+      "Browser/phone responsiveness under newly admitted nested patterns, because no patterns were newly admitted."
+    ]
+  },
+  {
+    "id": "m31",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Explicit Test IR roots bind language and operation identities but reject an added selector digest property. Changing only the JSON selector digest in an isolated runtime left an already hashed definition current. Results separately contain used selector/regex/parser identities. Parser identities are operation-registry entries; the missing independent selector/regex binding in the definition is real.",
+    "specificationText": [
+      "L2026: \"Every Test IR specification and every result binds:\"",
+      "L2027: \"- TEST_IR_LANGUAGE_VERSION;\"",
+      "L2028: \"- OPERATION_REGISTRY_VERSION;\"",
+      "L2029: \"- OPERATION_REGISTRY_SHA256;\"",
+      "L2030: \"- JSON_SELECTOR_REGISTRY_VERSION and digest when used;\"",
+      "L2031: \"- XML_SELECTOR_REGISTRY_VERSION and digest when used;\"",
+      "L2032: \"- REGEX_REGISTRY_VERSION and digest when used;\"",
+      "L2033: \"- parser registry identities used by the execution.\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (branch): `const rootKeys=['version','languageVersion','operationRegistryVersion','operationRegistrySha256','steps','result'];`",
+      "test-runtime.js (branch): `try{return root.closedLoopHash.sha256Value(normalizeTestSpec(test))===stored;}catch{return false;}`",
+      "test-runtime.js (branch): `jsonSelectorRegistryVersion:used.has('SELECT_JSON_PATH')?JSON_SELECTOR_REGISTRY_VERSION:null,jsonSelectorRegistrySha256:used.has('SELECT_JSON_PATH')?JSON_SELECTOR_REGISTRY_SHA256:null,`",
+      "test-runtime.js (branch): `parserIdentityBasis:'Parser and UTF-8 decoder semantics are entries in the operation registry. Each actually executed parser/decoder operation retains that registry version and digest; no independent parser is implied.'`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep the stored definition shape here. Requiring new fields changes accepted DAG bytes, normalization, producer contracts, hashes and retained-definition compatibility; silently filling them would relabel accepted definitions without review. The packet forbids stored-project migration. The selector changes in this branch also change the operation digest and receive executable-currentness regressions, so this delivery does not rely on selector-only drift being noticed. Future independent registry updates still require a deliberate definition-contract change; that gap remains unresolved.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no additional stored changes for this finding; the separate semantic fixes change identities as described in their entries",
+    "checksRun": [
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/experiments.mjs",
+        "exitCode": 0,
+        "seconds": 0.26
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  },
+  {
+    "id": "m32",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "COUNT used maxCollectionItems for strings and byte arrays as well as arrays. Its collection-limit condition now applies only to arrays. Tests establish byte/text lengths at 99,999, 100,000, 100,001 and 150,000, UTF-16 length for supplementary characters, and the retained 100,000-element array boundary.",
+    "specificationText": [
+      "L2057: \"COUNT accepts only a string, array or bytes: output is respectively UTF-16 code-unit length, array element count, or byte length.\"",
+      "L2002: \"- total input bytes;\"",
+      "L2007: \"- collection size;\""
+    ],
+    "codeEvidence": [
+      "test-runtime.js (base): `if(value.length>LIMITS.maxCollectionItems)fail('COLLECTION_LIMIT','COUNT input exceeds the registered collection limit.');`",
+      "test-runtime.js (branch): `if(Array.isArray(value)&&value.length>LIMITS.maxCollectionItems)fail('COLLECTION_LIMIT','COUNT input exceeds the registered collection limit.');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Restore ordinary file-length checks without changing any numeric limit. Text decoding retains its byte limit; total artifact input bytes retain their limit; arrays retain COLLECTION_LIMIT. COUNT uses its existing constant-time length access.",
+    "commit": "ac6a175b37d5e8ef1e2484fc4a3c4d1abab23576",
+    "filesChanged": [
+      "test-runtime.js",
+      "verify-test-runtime-limits.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-test-runtime-limits.mjs",
+      "oracle": "COUNT_DOMAIN_ORACLE; COUNT_ARRAY_LIMIT_RETAINED_ORACLE; COUNT_UTF16_ORACLE",
+      "shownToFailOnOldCodeBy": "The verifier removes only Array.isArray(value)&& to restore the exact base check, then requires COUNT_DOMAIN_ORACLE to fail on the first above-100,000 byte case."
+    },
+    "testsConverted": [],
+    "refusalChanges": [
+      "COUNT no longer emits COLLECTION_LIMIT solely because string or byte length exceeds 100,000. Array-limit code and message are unchanged."
+    ],
+    "storedResultsChanged": "No stored project is migrated or rewritten. Definitions carrying the base operation digest aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d are stale under the new digest 4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f; explicit old DAG admission fails and accepted legacy forms no longer match their stored normalized hash. Existing native receipts under a different runtime build are noncurrent at the existing identity checks. Retained prior-registry definitions containing changed parsers, COUNT, aggregates, UNIQUE, containment or set assertions are also stale; dynamic SORT is stale, but explicitly typed literal-array STRING/BOOLEAN/INTEGER SORT retains the tested prior compatibility. Stored payloads remain readable. A synthetic base-state adapter reopen and fixed-clock export comparison passed with identical test records and backup bytes; no physical browser claim. Re-executed valid text/byte length tests above 100,000 can now reach their assertion instead of EXECUTION_FAILED; no saved result is rewritten.",
+    "checksRun": [
+      {
+        "command": "node verify-test-runtime-limits.mjs",
+        "exitCode": 0,
+        "seconds": 2.209
+      },
+      {
+        "command": "node --check test-runtime.js",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "node --check verify-test-runtime-limits.mjs",
+        "exitCode": 0,
+        "seconds": 0.058
+      },
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/storage_check.mjs",
+        "exitCode": 0,
+        "seconds": 1.715
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  },
+  {
+    "id": "m33",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The planner bypassed unresolved native bindings below Stage 22 and skipped missing CURRENT_PRODUCT bindings below Stage 21. Both stage bypasses are removed. Executed fixtures with one verified and one absent artifact block at Stages 6 and 12 through 22 for both NONE and required artifact declarations; removing the absent binding restores readiness.",
+    "specificationText": [
+      "L2238: \"APPLICATION_DETERMINISTIC\"",
+      "L2239: \"+ unsupported operation or missing required bytes\"",
+      "L2240: \"\u2192 BLOCKED\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js (base): `bindingReady=mode!=='APPLICATION_DETERMINISTIC'||activeStage<22||(!bindings.issues.length&&!missingArtifactIds.length&&!unverifiedArtifactIds.length)`",
+      "workflow-engine.js (base): `if(binding?.source==='CURRENT_PRODUCT'&&!currentProductId&&activeStage<21)continue;`",
+      "workflow-engine.js (branch): `bindingReady=mode!=='APPLICATION_DETERMINISTIC'||(!bindings.issues.length&&!missingArtifactIds.length&&!unverifiedArtifactIds.length)`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "The plan should not offer immediate native execution when required bytes cannot resolve. This change preserves capability classification and due-stage scheduling and does not force future product files to exist merely to author a test. The full routing verifier still passes its Stage 06 future-target controls.",
+    "commit": "03e0a208ad53a4ced027ace137117983733d6acb",
+    "filesChanged": [
+      "verify-verification-routing.mjs",
+      "workflow-engine.js"
+    ],
+    "regression": {
+      "verifier": "verify-verification-routing.mjs",
+      "oracle": "NATIVE_BINDING_MISSING_ORACLE; NATIVE_BINDING_RESTORED_CONTROL_ORACLE; NATIVE_FUTURE_BINDING_ORACLE",
+      "shownToFailOnOldCodeBy": "Two independent runtime-source fault rows restore the pre-22 readiness bypass and the pre-21 CURRENT_PRODUCT skip. Each must fail its corresponding readiness oracle."
+    },
+    "testsConverted": [],
+    "refusalChanges": [
+      "Before Stage 22, unresolved native bindings now yield executableNow=false, executionRoute=BLOCKED and operatorAction=BLOCKED with the existing unresolved-binding reason. A missing CURRENT_PRODUCT binding before Stage 21 now contributes its existing resolver issue. No resolver error text or ordering changes."
+    ],
+    "storedResultsChanged": "No migration or persisted record rewrite. For otherwise capability-ready native tests with unresolved declared bindings before Stage 22, recomputed bindingReady/artifactReady/executableNow change from true to false, and operatorAction/executionRoute change from RUN_IN_APP/APPLICATION to BLOCKED. Missing CURRENT_PRODUCT bindings before Stage 21 now appear in bindingIssues. Due-state consumers of that readiness can no longer treat these tests as immediately executable. Stage 06 future-target authoring controls continue to pass. Existing-state adapter reopen and fixed-clock backup-byte comparison passed.",
+    "checksRun": [
+      {
+        "command": "node verify-verification-routing.mjs",
+        "exitCode": 0,
+        "seconds": 18.616
+      },
+      {
+        "command": "node --check verify-verification-routing.mjs",
+        "exitCode": 0,
+        "seconds": 0.055
+      },
+      {
+        "command": "node --check workflow-engine.js",
+        "exitCode": 0,
+        "seconds": 0.06
+      },
+      {
+        "command": "node /workspace/scratch/1ff8b7a34118/storage_check.mjs",
+        "exitCode": 0,
+        "seconds": 1.715
+      }
+    ],
+    "notRun": [
+      "Browser verifiers and physical iPhone Safari acceptance; no deployment or release performed.",
+      "The nine long-running suites excluded by the work packet."
+    ]
+  }
+]
