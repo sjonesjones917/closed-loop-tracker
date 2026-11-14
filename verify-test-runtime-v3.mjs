@@ -318,6 +318,30 @@ await verifyInvalidDataDispositions(runtime);
  await assert.rejects(()=>verifyInvalidDataDispositions(altered.closedLoopTestRuntime),error=>error.code==='ERR_ASSERTION'&&error.message.includes('INVALID_DATA_DISPOSITION_ORACLE'),'INVALID_DATA_OLD_CODE_DETECTION_ORACLE');
 }
 
+async function verifyJsonChildBoundaries(implementation,part='all'){
+ const make=(path,expected,viaLoad=false)=>({version:implementation.SPEC_VERSION,languageVersion:implementation.TEST_IR_LANGUAGE_VERSION,operationRegistryVersion:implementation.OPERATION_REGISTRY_VERSION,operationRegistrySha256:implementation.OPERATION_REGISTRY_SHA256,steps:[...(viaLoad?[{stepId:'S001',op:'LOAD_ARTIFACT',inputs:{binding:{bindingRef:'INPUT'}}}]:[]),{stepId:'S002',op:'SELECT_JSON_PATH',inputs:{value:viaLoad?{stepRef:'S001',output:'artifact'}:{bindingRef:'INPUT'},path:{literal:path}}},{stepId:'S003',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S002',output:'selection'},expected:{literal:expected}}}],result:{stepRef:'S003',output:'assertion'}});
+ const canonical=(spec,value)=>implementation.execute({spec,canonicalBindings:{INPUT:{value}},metadata:{bindings:{INPUT:{kind:'CANONICAL_VALUE',canonicalKey:'INPUT'}}}});
+ if(part==='all'||part==='child'){
+  for(const path of ['$.items.length',"$.items['0']"])await assert.rejects(()=>canonical(make(path,3),{items:[1,2,3]}),error=>error.code==='JSON_PATH_MISSING'&&error.disposition==='UNDETERMINED','JSON_ARRAY_CHILD_ORACLE: '+path);
+  for(const [path,value,expected]of [['$.items[0]',{items:[7]},7],["$.items['0']",{items:{'0':7}},7],['$.items.length',{items:{length:7}},7],['$.items[*]',{items:[7,8]},[7,8]]])assert.equal((await canonical(make(path,expected),value)).determination,'SATISFIED','JSON_CHILD_VALID_CONTROL_ORACLE');
+ }
+ if(part==='all'||part==='transport'){
+  for(const viaLoad of [false,true])for(const path of ['$.filename','$.byteSize','$'])await assert.rejects(()=>implementation.execute({spec:make(path,0,viaLoad),artifacts:{INPUT:{artifactId:'ART-INPUT',filename:'input.bin',byteSize:1,bytes:new Uint8Array([1])}},metadata:{bindings:{INPUT:{kind:'ARTIFACT',artifactId:'ART-INPUT'}}}}),error=>error.code==='INVALID_INPUT_TYPE'&&error.disposition==='UNDETERMINED','JSON_ARTIFACT_TRANSPORT_ORACLE');
+  for(const viaLoad of [false,true])assert.equal((await canonical(make('$.filename','legitimate',viaLoad),{filename:'legitimate',byteSize:7})).determination,'SATISFIED','JSON_CANONICAL_METADATA_CONTROL_ORACLE');
+  const bytes=make('$',0,true);bytes.steps[0]={stepId:'S001',op:'READ_BYTES',inputs:{artifact:{bindingRef:'INPUT'}}};bytes.steps[1].inputs.value.output='bytes';
+  await assert.rejects(()=>implementation.execute({spec:bytes,artifacts:{INPUT:{artifactId:'ART-INPUT',bytes:new Uint8Array([1])}},metadata:{bindings:{INPUT:{kind:'ARTIFACT',artifactId:'ART-INPUT'}}}}),error=>error.code==='INVALID_INPUT_TYPE'&&error.disposition==='UNDETERMINED','JSON_BYTES_DOMAIN_ORACLE');
+ }
+}
+await verifyJsonChildBoundaries(runtime);
+for(const [part,anchor,replacement]of [
+ ['child',"if(node!==null&&typeof node==='object'&&!Array.isArray(node)&&hasOwn(node,part.key))","if(node!==null&&typeof node==='object'&&hasOwn(node,part.key))"],
+ ['transport',"if(Object.values(artifacts).includes(inputs.value)||bytesOf(inputs.value))fail('INVALID_INPUT_TYPE','SELECT_JSON_PATH requires canonical structured data.');",'']
+]){
+ assert.equal(source.split(anchor).length,2,'JSON_CHILD_FAULT_ANCHOR_ORACLE: '+part);
+ const altered=createVerifierRuntime({console,crypto:webcrypto});vm.runInContext(fs.readFileSync('hash.js','utf8'),altered,{filename:'hash.js'});vm.runInContext(source.replace(anchor,replacement),altered,{filename:'test-runtime.js'});
+ await assert.rejects(()=>verifyJsonChildBoundaries(altered.closedLoopTestRuntime,part),error=>error.code==='ERR_ASSERTION'&&/JSON_ARRAY_CHILD_ORACLE|JSON_ARTIFACT_TRANSPORT_ORACLE/.test(error.message),'JSON_CHILD_OLD_CODE_ORACLE: '+part);
+}
+
 if(process.argv.includes('--contract-boundaries-only')){console.log(JSON.stringify({verifyTestRuntimeContractBoundaries:'PASS',literalContractBoundaries:await verifyLiteralRuntimeBoundaries(runtime)}));process.exit(0);}
 if(process.argv.includes('--numeric-only')){console.log(JSON.stringify({verifyTestRuntimeInteger:'PASS',verificationObservations:[await verifyIntegerBoundaryContract(runtime)]}));process.exit(0);}
 
