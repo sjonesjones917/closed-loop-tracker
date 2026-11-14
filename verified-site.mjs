@@ -31,7 +31,7 @@ export const testCheckProofSteps=[
   'Require deferred matrix proof or verified artifact reuse','Download complete deferred matrix receipt','Validate complete deferred matrix receipt',
   'Full cycle and terminal boundary','Complete current non-browser assertion evidence','Stale project navigation and draft preservation',
   'Verification routing and capability evidence','Startup and scrolling at phone and desktop sizes',
-  'Acceptance viewport regression and targeted layout fault','Build static application for operator verification','Local Chromium supporting paths','Validate local supporting browser receipts',
+  'Acceptance viewport regression and targeted layout fault','Physical acceptance procedure regression with a synthetic local performer','Build static application for operator verification','Local Chromium supporting paths','Validate local supporting browser receipts',
   'Preserve test checks proof'
 ];
 export const operatorJourneyProofSteps=[

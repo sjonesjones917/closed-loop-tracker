@@ -757,6 +757,24 @@ jobs:
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           timeout --signal=TERM --kill-after=10s 15m node verify-acceptance-viewport.mjs 2>&1 | tee /tmp/acceptance-viewport.log
 
+      # LOCAL only. A declared synthetic performer completes the whole phone
+      # procedure in Chromium; the gate must refuse its evidence for the
+      # environment alone. It never runs against the deployed origin.
+      - name: Physical acceptance procedure regression with a synthetic local performer
+        if: steps.reuse.outputs.reused != 'true'
+        env:
+          BROWSER: /usr/bin/google-chrome
+          CLOSED_LOOP_BROWSER_SCOPE: LOCAL
+        run: |
+          set -euo pipefail
+          export BROWSER="$(command -v google-chrome || command -v chromium || command -v chrome || true)"
+          test -n "$BROWSER"
+          node build-static-site.mjs --out _acceptance_site --source-commit "$GITHUB_SHA" --workflow-run "$GITHUB_RUN_ID"
+          python3 -m http.server 4173 --directory _acceptance_site >/tmp/mobile-acceptance-procedure-http.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          timeout --signal=TERM --kill-after=10s 15m node verify-mobile-acceptance-procedure.mjs 2>&1 | tee /tmp/mobile-acceptance-procedure.log
+
       - name: Preserve acceptance viewport observations
         if: always() && steps.reuse.outputs.reused != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -768,6 +786,9 @@ jobs:
             acceptance-viewport-evidence/acceptance-viewport.json
             acceptance-viewport-evidence/*/stage-*.png
             acceptance-viewport-evidence/*/downloads/
+            mobile-acceptance-procedure-evidence/procedure.json
+            mobile-acceptance-procedure-evidence/stage-*.png
+            /tmp/mobile-acceptance-procedure.log
             /tmp/acceptance-viewport.log
             /tmp/startup-scroll.log
             /tmp/startup-scroll-*.png
