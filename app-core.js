@@ -831,6 +831,14 @@ let savedDraftView=null,savedViewSignature=null,capturingViewPromise=null,histor
 let displayedHistoryEntryId=null,pendingRestoredPresentation=null;
 const pendingViewCaptures=[];
 const APPLICATION_SESSION_ID=(()=>{try{const key='closed-loop-application-session',prior=sessionStorage.getItem(key);if(prior)return prior;const id=crypto.randomUUID();sessionStorage.setItem(key,id);return id;}catch{return TAB_INSTANCE_ID;}})();
+// The browser entry whose version this tab presents, and the project head it
+// presents it against, outlive a reload in this tab's session storage. Startup
+// uses them to tell a reload from a traversal. They hold no project data and
+// are never a recovery source: without them, or when they cannot be written,
+// the stored active version is shown.
+const PRESENTED_ENTRY_KEY='closed-loop-presented-entry';
+function rememberPresentedEntry(){try{sessionStorage.setItem(PRESENTED_ENTRY_KEY,JSON.stringify({entryId:displayedHistoryEntryId,jobId:current.job.JOB_ID,projectSha256:current.projectSha256||null}));}catch{try{sessionStorage.removeItem(PRESENTED_ENTRY_KEY);}catch{}}}
+function presentedEntryBeforeReload(){try{return JSON.parse(sessionStorage.getItem(PRESENTED_ENTRY_KEY));}catch{return null;}}
 const VIEW_NAVIGATION_CONTROL_IDS=new Set(['stage-picker','operation-picker','run-slot-picker','history-project','history-version']);
 function isWorkflowDraftControl(node){return Boolean(node)&&node.type!=='file'&&node.type!=='password'&&!VIEW_NAVIGATION_CONTROL_IDS.has(node.id);}
 function captureView(){
@@ -869,7 +877,7 @@ function displayedBrowserEntry(){const entry=history.state;return entry?.closedL
 function writeBrowserEntry(checkpointId,view,{replace=false,restored=false}={}){
  if(historyRestoreController&&!restored)return null;
  const entry={closedLoopHistory:1,sessionId:APPLICATION_SESSION_ID,entryId:replace&&history.state?.closedLoopHistory?history.state.entryId:crypto.randomUUID(),jobId:current.job.JOB_ID,checkpointId,view};
- history[replace?'replaceState':'pushState'](entry,'',entryUrl(entry));displayedHistoryEntryId=entry.entryId;return entry;
+ history[replace?'replaceState':'pushState'](entry,'',entryUrl(entry));displayedHistoryEntryId=entry.entryId;rememberPresentedEntry();return entry;
 }
 let recoveryProjects=[],quarantinedProjects=[],responseStagingRecovery=[],responseStagingRecoveryReadError=null,historyBrowseState=null,historyDestination=null;
 async function refreshHistory(){const jobId=current.job.JOB_ID;const [savedHistory,recoverable,quarantined,pendingImport,stagingRecovery]=await Promise.all([projectStore.historyList(jobId),projectStore.listRecoverableProjects(),projectStore.listQuarantinedProjects?.()||[],projectStore.pendingBackupImportIdentity(jobId),Promise.resolve(projectStore.listResponseStagingRecovery?.(jobId)||[]).then(rows=>({rows,error:null}),error=>({rows:[],error:String(error?.message||error)}))]);if(current.job.JOB_ID!==jobId)return;[historyState,recoveryProjects,quarantinedProjects,responseStagingRecovery]=[savedHistory,recoverable,quarantined,stagingRecovery.rows];responseStagingRecoveryReadError=stagingRecovery.error;if(pendingImport)pendingBackupImports[jobId]=pendingImport;else delete pendingBackupImports[jobId];paintHistory();paintPendingBackupImport();}
@@ -989,7 +997,7 @@ function presentRestoredVersion(presentation,{writeEntry=false}={}){
  if(selected.pendingMutation&&!replacementReview)throw new Error('The saved unaccepted replacement could not be restored. The current project remains recoverable in History.');
  for(const key of Object.keys(responseFileSelection))delete responseFileSelection[key];
  displayedHistoryEntryId=presentation.entryId;
- if(writeEntry)writeBrowserEntry(presentation.checkpointId,selected,{restored:true});
+ if(writeEntry)writeBrowserEntry(presentation.checkpointId,selected,{restored:true});else rememberPresentedEntry();
  render();applySavedView(selected);pendingRestoredPresentation=null;
 }
 async function restoreHistoryVersion(checkpointId,{jobId=current.job.JOB_ID,mode='HISTORY',view=null,traversal=false,pendingAction=null,pendingCapture=null}={}){
@@ -1028,7 +1036,32 @@ async function initializeHistoryNavigation(){
  history.scrollRestoration='manual';await refreshHistory();
  const session=await projectStore.metaGet('recoverySession:'+APPLICATION_SESSION_ID);if(session&&!Object.keys(session.checkpoints||{}).length){session.selectedProject=current.job.JOB_ID;session.checkpoints={[current.job.JOB_ID]:historyState.activeId};await projectStore.metaPut('recoverySession:'+APPLICATION_SESSION_ID,session);}
  const url=new URL(location.href),entry=history.state?.closedLoopHistory?history.state:null,version=url.searchParams.get('version'),jobId=url.searchParams.get('project');
- try{if(entry){if(entry.jobId===current.job.JOB_ID&&entry.checkpointId===historyState.activeId){displayedHistoryEntryId=entry.entryId;const restoredEntryView=selectSavedView(entry.view)||entry.view;render();applySavedView(restoredEntryView);}else await restoreHistoryVersion(entry.checkpointId,{jobId:entry.jobId,view:entry.view,traversal:true});}
+ // A reload re-displays the entry this tab already presents and keeps the
+ // stored active version. An entry is restored only as a traversal: this tab
+ // last presented another entry of the project, against the head still stored.
+ try{if(entry){
+  const presented=presentedEntryBeforeReload(),own=entry.jobId===current.job.JOB_ID;
+  if(own&&entry.checkpointId!==historyState.activeId&&presented?.entryId&&presented.entryId!==entry.entryId&&presented.jobId===entry.jobId&&presented.projectSha256&&presented.projectSha256===current.projectSha256)await restoreHistoryVersion(entry.checkpointId,{jobId:entry.jobId,view:entry.view,traversal:true});
+  else{
+   if(!own){current=await materializeProject({_unloaded:true,job:{JOB_ID:entry.jobId}});await loadAcceptanceSession();await refreshHistory();await refreshProjectStorage();}
+   // A saved view is shown only with the work it was captured against.
+   const retained=id=>historyState.entries?.find(row=>row.id===id),work=id=>{const saved=retained(id);return saved?saved.workSha256||saved.projectSha256:null;},stale=entry.checkpointId!==historyState.activeId;
+   let savedView=entry.view;
+   if(stale&&!(work(entry.checkpointId)&&work(entry.checkpointId)===work(historyState.activeId))){
+    // What the page had not finished saving stays recoverable in History,
+    // against the exact version it was entered on; nothing is activated.
+    const source=retained(entry.checkpointId),viewSha256=globalThis.closedLoopHash.sha256Value(entry.view);
+    if(source&&!historyState.entries.some(row=>row.projectSha256===source.projectSha256&&row.viewSha256===viewSha256)){await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedStateSha256:source.projectSha256,view:entry.view});await refreshHistory();}
+    // The entry keeps its own stage and position inside the active version,
+    // whose drafts are shown only on the stage and view they were saved on.
+    const active=await projectStore.readHistoryView?.(current.job.JOB_ID),position={activeView:entry.view.activeView,activeStage:entry.view.activeStage,scrollX:entry.view.scrollX,scrollY:entry.view.scrollY};
+    savedView={...active,...position,...(active&&active.activeView===position.activeView&&Number(active.activeStage)===Number(position.activeStage)?{}:{drafts:{}})};
+   }
+   displayedHistoryEntryId=entry.entryId;const restoredEntryView=selectSavedView(savedView)||savedView;
+   if(stale&&historyState.activeId)writeBrowserEntry(historyState.activeId,restoredEntryView||captureView(),{replace:true});else rememberPresentedEntry();
+   render();applySavedView(restoredEntryView);
+  }
+ }
  else if(version){if(!jobId)throw new Error('A saved-version link must identify its project.');await restoreHistoryVersion(version,{jobId,traversal:true});writeBrowserEntry(version,captureView(),{replace:true});}
  else{
   if(jobId&&jobId!==current.job.JOB_ID){const loaded={_unloaded:true,job:{JOB_ID:jobId}};current=await materializeProject(loaded);const index=projects.findIndex(project=>project.job.JOB_ID===jobId);if(index<0)projects.unshift(current);else projects[index]=current;}

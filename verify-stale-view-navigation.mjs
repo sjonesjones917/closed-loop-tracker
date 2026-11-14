@@ -60,6 +60,22 @@ await check('Missing or incompatible source identities reject without changing h
  }
 });
 
+await check('A reloaded tab preserves its view against the retained source its digest names, without knowing the revision',async()=>{
+ // A new document no longer holds the revision it presented. The digest of the
+ // retained version is its whole identity; a revision that is given must agree.
+ const {store,original,winner,ui}=await fixture(),before=await store.historyList(original.job.JOB_ID),view=ui.draftView();
+ const id=await store.saveCheckpoint(original.job.JOB_ID,{expectedStateSha256:original.projectSha256,view});
+ const after=await store.historyList(original.job.JOB_ID),saved=after.entries.find(entry=>entry.id===id);
+ assert.equal(saved?.projectSha256,original.projectSha256,'STALE_VIEW_DIGEST_SOURCE_ORACLE: the view must bind to the retained version its digest names');
+ assert.deepEqual(structuredClone(await store.readHistoryView(original.job.JOB_ID,id)),structuredClone(view));
+ assert.equal(after.activeId,before.activeId);assert.equal(after.activeRevision,before.activeRevision);assert.deepEqual(after.redo,before.redo);assert.equal(after.entries.length,before.entries.length+1);
+ assert.deepEqual(await store.readProject(original.job.JOB_ID),winner);
+ const bound=await store.historyList(original.job.JOB_ID);
+ await assert.rejects(store.saveCheckpoint(original.job.JOB_ID,{expectedProjectRevision:original.revision+7,expectedStateSha256:original.projectSha256,view}),error=>error.code==='HISTORY_VERSION_MISMATCH'&&error.message==='The draft does not identify its original project revision.');
+ await assert.rejects(store.saveCheckpoint(original.job.JOB_ID,{expectedStateSha256:'a'.repeat(64),view}),error=>error.code==='STALE_PROJECT_REVISION'&&error.message==='Project changed before its view could be saved.');
+ assert.deepEqual(await store.historyList(original.job.JOB_ID),bound);assert.deepEqual(await store.readProject(original.job.JOB_ID),winner);
+});
+
 await check('A failed history write prevents navigation and preserves the on-screen draft',async()=>{
  const {runtime,store,original,winner,ui,draft,errors}=await fixture(),before=await store.historyList(original.job.JOB_ID),value=draft.value;
  runtime.__closedLoopStorageFault='during-history-write';await ui.newProject();delete runtime.__closedLoopStorageFault;

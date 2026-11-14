@@ -4067,10 +4067,11 @@ async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256
   if((expectedProjectRevision!==undefined&&Number(project.revision)!==Number(expectedProjectRevision))||(expectedStateSha256&&project.projectSha256!==expectedStateSha256)){
     // A stale tab may preserve its unsubmitted view against its exact retained
     // source. This does not activate that source or overwrite newer project data.
+    // The digest names that source; a revision, when given, must still agree.
     const state=await metaGet(historyKey(jobId)),source=expectedStateSha256&&state?.entries.findLast(entry=>entry.projectSha256===expectedStateSha256);
     if(!view||!source)throw storageError('Project changed before its view could be saved.','STALE_PROJECT_REVISION');
     const saved=await readRetainedCheckpoint(jobId,source.id,state);
-    if(Number(saved.project.revision)!==Number(expectedProjectRevision))throw storageError('The draft does not identify its original project revision.','HISTORY_VERSION_MISMATCH');
+    if(expectedProjectRevision!==undefined&&Number(saved.project.revision)!==Number(expectedProjectRevision))throw storageError('The draft does not identify its original project revision.','HISTORY_VERSION_MISMATCH');
     const files=[...saved.artifacts],byId=new Map(files.map(row=>[row.artifactId,row]));
     for(const selection of Object.values(view.fileSelections||{}))for(const file of selection.files||[]){
       if(byId.has(file.artifactId))continue;
