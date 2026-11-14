@@ -78,6 +78,12 @@ Run the deterministic repository checks in the order required by the repository 
 
 Local and deployed Chromium verification are required browser proofs, but they do not substitute for the pinned actual physical-iPhone Safari acceptance required before final acceptance publication and release tagging.
 
+## Definition of done (owner amendment of 2026-11-13)
+
+The owner decided on 2026-11-13 that done means the application works, is deployed, and is accepted by the owner on the owner's physical iPhone in Safari, and that individually proving every normative requirement is not a condition of acceptance. The decision, with the owner's words, is recorded beside the controlling specification in `specification/owner-acceptance-amendment-20261113.txt`. The specification text itself is not edited and still contains the superseded sentences; the record states which ones and why.
+
+`final-acceptance.mjs` therefore no longer blocks on the requirement-trace figure. The figure is still computed from the current executed evidence and is published as informational, with `acceptanceCondition: false` and at its actual value. Acceptance under this amendment is not a claim that every requirement has been individually proven. Every other acceptance condition, test, limit and refusal is unchanged. `verify-final-acceptance.mjs` fails if the committed record differs from the digest the gate names.
+
 ## Repository physical acceptance preparation
 
 The controlling specification, including its authority and precedence rules, remains authoritative. The authorized acceptance controller creates a fresh target for the exact verified deployed build. This is repository release evidence, separate from ordinary agent handoff or project-stage completion. Write `mobile-target-input.json` with these observed values; the names below describe inputs, not completed evidence:

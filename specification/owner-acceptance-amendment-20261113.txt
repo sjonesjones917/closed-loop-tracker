@@ -1,0 +1,144 @@
+Owner acceptance amendment, decided 2026-11-13 (US Central time)
+
+Amendment ID: OWNER-ACCEPTANCE-20261113-1
+Repository: sjonesjones917/closed-loop-tracker
+
+1. Authority
+
+The owner of this application is the sole authority over the controlling
+specification. This record transcribes the owner's decision, given to the
+implementation agent in conversation on 2026-11-13 (US Central time). The
+conversation remains the controlling source if this transcription is
+ambiguous. No message identifier was captured; none is asserted here.
+
+Sections 3 to 10 were drafted by the implementation agent to carry out the
+decision. The owner has not reviewed this wording. Where the owner's words in
+section 2 and this wording differ, the owner's words control.
+
+2. The owner's words, verbatim
+
+"Working deployed and accepted on my iPhone. I need my app working whatever it takes. If you can do it without proving every requirement then remove that from the spec and finish the app"
+
+3. The question this answered
+
+Summary, not a verbatim quotation: whether to fund individually proving every
+normative requirement, or to change the acceptance gate so that done means
+working, deployed and accepted on the owner's iPhone.
+
+4. The specification this amends
+
+Path: specification/closed-loop-reliability-controlling-implementation-specification.txt
+SHA-256: 3e1efd11b7f2b10995fe48f325d3639016ecbcbed78dd918046cc1131f831be9
+Byte length: 369901. Physical lines: 5851.
+
+The owner's instruction was to remove this condition from the specification.
+The specification text has not been physically edited. The repository's
+governance tooling admits only independently reviewed insertions into that
+text, and an edit or a deletion needs a fresh review of the whole text by
+separate parties. The condition is therefore removed by this dated amendment
+recorded beside the text, in the same way as the recovery amendment of
+2026-09-14. The text, its manifest, the normative-requirement register and
+their governance verifiers stay exactly as they are, and nothing is deleted.
+Physically editing the text remains open to the owner.
+
+5. What is removed
+
+Exactly one acceptance condition is removed: individually proving or tracing
+every normative requirement as a condition of acceptance, of completion, of
+final acceptance publication, of release tagging, or of a completion claim.
+
+6. Where that condition is stated
+
+6.1 Section 49, line 5552 (line SHA-256
+42803818ef26ec0fb66ddf66d5a55fa02150ba51664374bc37f2d2ccf6470915):
+"Normative-requirement trace coverage              = 100%"
+Effect: this metric is no longer a condition of acceptance. It continues to be
+computed and published at its actual value.
+
+6.2 Section 2.2, line 108 (line SHA-256
+c86f98f69f099eebfb68320bbee7cc494212f7fd47a220534fd61a190c2ebb78), this clause
+only: "and rejects an acceptance claim when any current mandatory entry lacks
+the required implementation and proof relationships"
+Effect: an acceptance claim is no longer rejected because an entry lacks proof
+of its implementation. The rest of line 108 is unchanged: CI still rejects
+missing, duplicated, untraced, or conflicting normative entries, where an
+untraced entry is one without its recorded controlling-text location, owner,
+registry entry or test mapping, and the manifest still stays out of runtime
+project state and prompts.
+
+6.3 Section 49, line 5595 (line SHA-256
+19b5c72d03d511520e289de8e916372a11df40283b0d8ba52b270ad336f009d6), the words
+"for implementation acceptance" and these two traces only: each requirement's
+"browser/live proof" and "acceptance result".
+Effect: the register is still maintained. A requirement without its own
+browser or live proof or acceptance result no longer blocks acceptance.
+
+6.4 Section 47, line 5416 (line SHA-256
+3b165f5d332802344b79ab300a7c4b707897925a5b029e42b3c370f62a306797):
+"- block final publication and tagging on any missing current proof."
+Effect: unchanged, except that it does not include proof of each individual
+requirement.
+
+6.5 specification/recovery-user-instruction-20260914.txt, line 102 (line
+SHA-256 cb09e2022bb4b941a391b3e55d13fe03a50cc64f5c7fdd7a490eb70dbe2063b4), the
+first condition only: "every mandatory requirement has its required
+implementation and evidence"; and line 105 (line SHA-256
+c9a24c57094cf3d93731b3478d5173d2222ced72c87c3799f514f3a50df81d55), "Missing
+mandatory evidence prevents an unqualified completion claim.", to the extent
+it means evidence for each individual requirement.
+Effect: the other conditions of line 102 are unchanged: all required checks
+pass, and the required complete operator journeys succeed on the exact
+deployed version.
+
+6.6 specification/recovery-amendment-20260914.txt, line 114 (line SHA-256
+57eae9a90a6a907095470f406b5fc8465fcb95e40f8d1fc0186d6cb84b7fa1eb), REL-04, to
+the extent "all mandatory implementation and evidence requirements" means
+evidence for each individual requirement.
+
+6.7 Any other passage, only to the extent that it would make individually
+proving every requirement a condition of acceptance, completion, final
+acceptance publication, release tagging, or a completion claim. A register
+entry is not a required unknown, an insufficiency or an unsatisfied mandatory
+proposition under Section 1 solely because its recorded disposition is UNKNOWN
+or unproven. A current refutation, a contradiction or a failed check remains
+what Section 1 says it is.
+
+7. What done means now
+
+7.1 The application works: the complete regression suite passes and the
+operator journey functions through all 30 stages.
+7.2 It is deployed: the exact deployed bytes and the canonical deployment
+origin are verified.
+7.3 It is accepted by the owner on the owner's physical iPhone in Safari.
+
+8. What is not changed
+
+No behavioural test, regression obligation, negative case, limit, timeout,
+refusal or other acceptance condition is dropped, weakened or skipped by this
+amendment. Section 0, the Section 1 disposition order, every other Section 49
+coverage metric and every Section 49 zero-count invariant, the deployed-byte
+and origin verification, the local and deployed browser proofs, the approved
+visual baseline, the physical iPhone Safari acceptance of Section 45, the
+proof order of Section 46, the production-maturity requirements of Section 50
+and Section 52 remain as written. The application's runtime handling of a
+project's own requirements, propositions, tests and evidence chains is
+application behaviour and is unchanged. If another condition proves
+unreachable, it is reported to the owner with options; it is not removed under
+this amendment.
+
+9. The register
+
+The normative-requirement register (8244 entries: 7907 behavioural, 337 source
+context) remains in the repository as a traceability aid, with its generation
+from the exact controlling text, its stable identifiers, its omission-challenge
+discipline and its integrity checks. Its entries keep their recorded
+dispositions. This amendment promotes none of them and claims no requirement
+as proven. A published requirement-trace figure is informational, is reported
+at its actual value, and is never reported as complete unless that is
+actually established.
+
+10. What this record does not claim
+
+It is not evidence that the application works, is deployed, or has been
+accepted on a device. It is not an independent review. It records a decision
+only.
