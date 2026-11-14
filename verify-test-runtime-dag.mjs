@@ -132,5 +132,33 @@ assert.equal(runtime.validateSpec(nonAdjacent,{PRODUCT:{kind:'ARTIFACT',artifact
 const nonAdjacentResult=await runtime.execute({spec:nonAdjacent,artifacts:{PRODUCT:{artifactId:'ART-1',sha256:sha,bytes}},metadata:{bindings:{PRODUCT:{kind:'ARTIFACT',artifactId:'ART-1'}}}});
 assert.equal(nonAdjacentResult.determination,'SATISFIED');
 
+// D4 permits explicit extraction of a parsed element, without granting provenance
+// to a parsed JSON lookalike or implicitly unwrapping an element array.
+async function verifySelectedXmlNode(implementation){
+ const spec={...explicit,operationRegistrySha256:implementation.OPERATION_REGISTRY_SHA256,steps:[
+  {stepId:'S001',op:'PARSE_XML',inputs:{text:{literal:'<a><b><c>chosen</c></b><b><c>other</c></b></a>'}}},
+  {stepId:'S002',op:'SELECT_XML',inputs:{value:{stepRef:'S001',output:'value'},path:{literal:'/a/b'}}},
+  {stepId:'S003',op:'SELECT_JSON_PATH',inputs:{value:{stepRef:'S002',output:'selection'},path:{literal:'$[0]'}}},
+  {stepId:'S004',op:'SELECT_XML',inputs:{value:{stepRef:'S003',output:'selection'},path:{literal:'/b/c/text()'}}},
+  {stepId:'S005',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S004',output:'selection'},expected:{literal:['chosen']}}}
+ ],result:{stepRef:'S005',output:'assertion'}};
+ assert.equal(implementation.validateSpec(spec,{}).valid,true,'XML_EXTRACTED_NODE_ADMISSION_ORACLE');
+ const result=await implementation.execute({spec,metadata:{bindings:{}}});
+ assert.equal(result.determination,'SATISFIED','XML_EXTRACTED_NODE_EXECUTION_ORACLE');
+ const array=structuredClone(spec);array.steps[3].inputs.value={stepRef:'S002',output:'selection'};
+ await assert.rejects(()=>implementation.execute({spec:array,metadata:{bindings:{}}}),error=>error.code==='XML_NODE_REQUIRED','XML_ARRAY_NOT_UNWRAPPED_ORACLE');
+ const fabricated=structuredClone(spec);fabricated.steps=[{stepId:'S003',op:'PARSE_JSON',inputs:{text:{literal:'{"name":"b","attributes":{},"children":[],"content":[]}'}}},...fabricated.steps.slice(3)];fabricated.steps[1].inputs.value.output='value';
+ await assert.rejects(()=>implementation.execute({spec:fabricated,metadata:{bindings:{}}}),error=>error.code==='XML_NODE_REQUIRED','XML_LOOKALIKE_PROVENANCE_ORACLE');
+}
+await verifySelectedXmlNode(runtime);
+{
+ const anchor="SELECT_XML:Object.freeze({value:Object.freeze(['XML_NODE','VALUE'])})";
+ assert.equal(runtimeSource.split(anchor).length,2,'XML_EXTRACTED_NODE_FAULT_ANCHOR_ORACLE');
+ const altered=createVerifierRuntime();vm.runInContext(fs.readFileSync('hash.js','utf8'),altered,{filename:'hash.js'});
+ vm.runInContext(runtimeSource.replace(anchor,"SELECT_XML:Object.freeze({value:Object.freeze(['XML_NODE'])})"),altered,{filename:'test-runtime.js'});
+ await assert.rejects(()=>verifySelectedXmlNode(altered.closedLoopTestRuntime),error=>error.code==='ERR_ASSERTION'&&error.message.includes('XML_EXTRACTED_NODE_ADMISSION_ORACLE'),'XML_EXTRACTED_NODE_OLD_CODE_ORACLE');
+}
+
 console.log(JSON.stringify({explicitDag:true,typedPorts:true,forwardReferenceRejected:true,legacyCompiledBeforeExecution:true,regexContract:true,jsonSelectorContract:true,dagResults,dagFaults,productionSourceUnchanged:true},null,2));
 console.error('verify-test-runtime-dag: PASS');
+

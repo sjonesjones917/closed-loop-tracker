@@ -119,7 +119,7 @@ const INPUT_PORT_TYPES=Object.freeze({
   PARSE_JSON:Object.freeze({text:Object.freeze(['STRING'])}),
   PARSE_CSV:Object.freeze({text:Object.freeze(['STRING'])}),
   PARSE_XML:Object.freeze({text:Object.freeze(['STRING'])}),
-  SELECT_XML:Object.freeze({value:Object.freeze(['XML_NODE'])}),
+  SELECT_XML:Object.freeze({value:Object.freeze(['XML_NODE','VALUE'])}),
   HASH_SHA256:Object.freeze({bytes:Object.freeze(['BYTES'])}),
   BYTE_COMPARE:Object.freeze({left:Object.freeze(['BYTES']),right:Object.freeze(['BYTES'])})
 });
