@@ -1,3 +1,4 @@
+import {verifyOptionalFallbackQuestions} from './test-human-fallback-controls.mjs';
 import {verifyEnvelopeDigestAdmission} from './test-envelope-digest-admission.mjs';
 import {verifyContractProfileContrasts} from './test-contract-profile-contrasts.mjs';
 import {verifyExtractionManifestBackupPersistence} from './test-manifest-record-backup.mjs';
@@ -626,6 +627,8 @@ negative('empty data proposal',(e)=>{e.stageData={};e.records={};},'EMPTY_DATA_P
   if(!second.duplicate||second.rawRecord.rawResponseId!==first.rawRecord.rawResponseId||second.receipt.receiptId!==first.receipt.receiptId)throw new Error('Semantic duplicate with different whitespace did not return the existing response and receipt.');
   negativeCount++;
 }
+
+await verifyOptionalFallbackQuestions();
 
 // HUMAN_INPUT_REQUIRED must contain actual blocking human-authority work.
 {

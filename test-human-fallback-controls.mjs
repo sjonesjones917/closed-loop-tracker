@@ -41,3 +41,36 @@ export async function verifyHumanFallbackControls(browser,record){
  for(const {specimen,request}of requests){const answer=reloaded.project.projectData.humanInputAnswers.find(row=>row.requestId===request.requestId);assert.ok(answer);assert.deepEqual(answer.answer,answers[specimen.key]);record('human fallback '+specimen.answerType+' control saves and reloads typed answer',{answerType:specimen.answerType,accessibleQuestion:true,nativeControl:true,typedAnswerPreserved:true,actualResponseFile:true,stageCompleted:false,syntheticHumanInformation:true});}
  assert.equal(reloaded.project.projectData.rawResponses.at(-1).completeRawResponse,response.toString());return {observations,requestCount:requests.length};
 }
+
+// Bounded optional-fallback unit controls; all answers are synthetic.
+export async function verifyOptionalFallbackQuestions({sourceOverrides={}}={}){
+ const fs=await import('node:fs'),{projectStoreRuntime}=await import('./test-project-store-runtime.mjs'),{stage01AcceptanceFixture,evidence}=await import('./test-fixtures.mjs'),{createVerifierRuntime}=await import('./verifier-runtime.mjs');
+ const r=projectStoreRuntime({sourceOverrides}),schema=r.runtime.closedLoopWorkflowSchema,api={...r,schema};
+ const fresh=()=>{const p=r.core.createBlankState('JOB-OPTIONAL-FALLBACK');Object.assign(p.job,{JOB_TITLE:'Synthetic fallback',EXACT_USER_OBJECTIVE_VERBATIM:'Prepare a checklist.',CURRENT_INPUT_VERSION:'INPUT-v001'});r.engine.ensureShape(p);r.engine.recalculate(p);return p;};
+ const question=(key,blocking=false)=>({temporaryKey:key,question:key+' preference?',whyRequired:'Human preference.',affectedStageFields:[],affectedRecords:[],answerType:'TEXT',allowedValues:[],blocking});
+ const admit=(questions,data=false)=>{
+  const p=fresh(),stageData=data?stage01AcceptanceFixture(api,p.job.JOB_ID,{project:p}).stages[1].agentData:{};
+  const pr=r.prompts.reserveAndBuildPromptRecord(p,1,{operation:'COMPLETE'}).prompt;
+  const envelope={schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:1,operation:pr.operation,promptIdentity:{instructionId:pr.instructionId,bodySha256:pr.bodySha256,contractSha256:pr.contractSha256,contextSignature:pr.contextSignature},packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce,scope:pr.scope,responseType:data?'DATA_PROPOSAL':'HUMAN_INPUT_REQUIRED',humanInputRequests:questions,stageData,records:{},evidence:data?[evidence('optional-fallback')]:[],unresolved:[],warnings:[],attachments:[]};
+  const prepared=r.ingestion.prepare(p,{stage:1,text:JSON.stringify(envelope),promptRecord:pr,transport:{authority:'NONAUTHORITATIVE_TEXT_FALLBACK',packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce}});
+  assert.equal(prepared.validation.valid,true,JSON.stringify(prepared.validation.issues));return r.ingestion.commit(prepared.project,prepared.proposal.proposalId).project;
+ };
+ const source=sourceOverrides['app-core.js']??fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');
+ const render=p=>{
+  r.runtime.__optionalProject=p;
+  createVerifierRuntime.loadScript(r.runtime,source.slice(0,source.indexOf("$('#project-picker').onchange"))+`core=globalThis.closedLoopCore;schema=globalThis.closedLoopWorkflowSchema;engine=globalThis.closedLoopWorkflowEngine;ingestion=globalThis.closedLoopResponseIngestion;current=__optionalProject;globalThis.optionalUi={html:clarificationMarkup(1,false),save:saveHumanAnswers};persistReplacement=async p=>{globalThis.optionalSaved=p;};announce=()=>{};render=()=>{};focusAfterAction=()=>{};reportActionFailure=e=>{throw e;};})();`,{filename:'app-core.js:optional-controls'});
+  return r.runtime.optionalUi;
+ };
+ const p=admit([question('optional'),question('required',true)]),[optional,required]=p.projectData.humanInputRequests;
+ assert.equal(p.projectData.humanInputRequests.length,2);assert.equal(r.engine.unresolvedHumanRequests(p,1).length,1);
+ assert.ok(r.engine.gate(1,p).reasons.includes('1 blocking human-input request is unresolved.'));
+ const before=JSON.stringify(p),ui=render(p);assert.equal(JSON.stringify(p),before);
+ assert.ok(ui.html.includes('optional preference? (optional)'), 'OPTIONAL_FALLBACK_VISIBLE_ORACLE');assert.ok(ui.html.indexOf('required preference?')<ui.html.indexOf('optional preference?'));
+ const answered=r.ingestion.answerHumanInput(p,{[optional.requestId]:'deferred'}).project;
+ assert.equal(answered.projectData.humanInputRequests.find(q=>q.requestId===optional.requestId).status,'ANSWERED');assert.equal(answered.projectData.userEntered.clarifications.at(-1).answer,'deferred');
+ r.runtime.document={querySelector:()=>null,querySelectorAll:()=>[{dataset:{humanAnswer:required.requestId},type:'text',value:'500'},{dataset:{humanAnswer:optional.requestId},type:'text',value:''}]};
+ await ui.save();assert.equal(r.runtime.optionalSaved.projectData.humanInputAnswers.length,1,'OPTIONAL_FALLBACK_BLANK_UI_ORACLE');
+ const data=admit([question('data-optional')],true);assert.equal(data.projectData.humanInputRequests.length,1,'OPTIONAL_DATA_PROPOSAL_PRESERVED_ORACLE');assert.equal(data.projectData.humanInputRequests[0].blocking,false);assert.equal(data.projectData.humanInputRequests[0].status,'OPEN');assert.ok(render(data).html.includes('data-optional preference? (optional)'),'OPTIONAL_ONLY_PANEL_ORACLE');
+ return {passed:true,synthetic:true,actualBrowser:false};
+}
+if(process.argv.includes('--optional-questions'))console.log(JSON.stringify(await verifyOptionalFallbackQuestions()));
