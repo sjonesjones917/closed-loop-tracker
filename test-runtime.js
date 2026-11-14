@@ -189,8 +189,10 @@ const scalarCompare=(a,b)=>{const aa=Array.from(String(a),ch=>ch.codePointAt(0))
 const canonical=value=>{const authority=root.closedLoopHash;if(!authority||authority.canonicalizationVersion!=='closed-loop-canonical-json/1'||typeof authority.stableStringify!=='function')fail('CANONICAL_HASH_AUTHORITY_UNAVAILABLE','Test IR requires the shared closed-loop-canonical-json/1 authority.');return authority.stableStringify(value);};
 const byteLength=value=>encoder.encode(String(value)).byteLength;
 
+const UNDETERMINED_ERROR_CODES=Object.freeze(['INVALID_UTF8','JSON_PATH_MISSING','XML_PATH_MISSING','MALFORMED_JSON','UNSUPPORTED_JSON_NUMBER','DUPLICATE_JSON_MEMBER','UNSUPPORTED_NUMERIC_PRECISION','SORT_DOMAIN','COUNT_INPUT','EMPTY_COLLECTION','INTEGER_OVERFLOW','MALFORMED_CSV','MALFORMED_XML','UNSAFE_XML','UNSUPPORTED_XML_ENTITY','UNSUPPORTED_XML_DECLARATION','INVALID_INPUT_TYPE']);
+
 class RuntimeError extends Error{
-  constructor(code,message,disposition=STATUS.EXECUTION_FAILED){super(message);this.name='ClosedLoopTestRuntimeError';this.code=code;this.disposition=disposition;}
+  constructor(code,message,disposition=UNDETERMINED_ERROR_CODES.includes(code)?STATUS.UNDETERMINED:STATUS.EXECUTION_FAILED){super(message);this.name='ClosedLoopTestRuntimeError';this.code=code;this.disposition=disposition;}
 }
 const fail=(code,message,disposition)=>{throw new RuntimeError(code,message,disposition);};
 
@@ -606,11 +608,11 @@ function resolvedInputIssues(step,inputs){
 function priorRegistrySubset(spec){
   if(spec?.operationRegistrySha256!==PRIOR_OPERATION_REGISTRY_SHA256||!Array.isArray(spec.steps)||spec.steps.length>LIMITS.maxSteps)return false;
   return spec.steps.every(step=>{
-    if(typeof step?.op!=='string'||!hasOwn(PORT_CONTRACTS,step.op)||['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH'].includes(step.op))return false;
+    if(typeof step?.op!=='string'||!hasOwn(PORT_CONTRACTS,step.op)||['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH','PARSE_CSV','PARSE_XML','COUNT','SUM','MIN','MAX','UNIQUE','ASSERT_SET_EQUAL','ASSERT_CONTAINS','ASSERT_NOT_CONTAINS'].includes(step.op))return false;
     const inputs=step.inputs||{};
     if(['COMPARE','ASSERT_EQ'].includes(step.op)&&(['APPROXIMATE','DECIMAL_STRING'].includes(inputs.numericMode?.literal)||['absTol','relTol','absoluteTolerance','relativeTolerance'].some(key=>hasOwn(inputs,key))))return false;
     if(step.op==='COMPARE'&&['GT','GTE','LT','LTE'].includes(inputs.operator?.literal))return false;
-    if(step.op==='SORT'&&(!hasOwn(inputs,'domain')||inputs.domain?.literal==='DECIMAL'))return false;
+    if(step.op==='SORT'&&(!hasOwn(inputs,'domain')||inputs.domain?.literal==='DECIMAL'||!Array.isArray(inputs.value?.literal)))return false;
     return true;
   });
 }
@@ -1017,12 +1019,12 @@ function authoringContract(){
     executionContract:{
       sharedErrorCodes:['INVALID_TEST_IR','INVALID_BINDINGS','INVALID_INPUT_TYPE','INVALID_CANONICAL_BINDING','INVALID_CANONICAL_VALUE','MISSING_BINDING','MISSING_CANONICAL_VALUE','MISSING_STEP_OUTPUT','INPUT_BYTE_LIMIT','ARTIFACT_HASH_MISMATCH','CANONICAL_IDENTITY_MISMATCH','CANONICAL_HASH_MISMATCH','CANONICAL_HASH_AUTHORITY_UNAVAILABLE','RESULT_OUTPUT_UNAVAILABLE','UNDEFINED_OPERATION_OUTPUT','IMPLICIT_OPERAND_MISSING','UNKNOWN_OPERATION'],
       workerErrorCodes:['STALE_EXECUTABLE_SPEC_IDENTITY','WORKER_UNAVAILABLE','WORKER_TIMEOUT','WORKER_ERROR','WORKER_EXECUTION_FAILED','WORKER_DIGEST_IDENTITY_MISSING','WORKER_RESULT_IDENTITY_MISMATCH'],
-      undeterminedErrorCodes:['INVALID_UTF8','JSON_PATH_MISSING','XML_PATH_MISSING','MALFORMED_JSON','UNSUPPORTED_JSON_NUMBER','DUPLICATE_JSON_MEMBER','UNSUPPORTED_NUMERIC_PRECISION','SORT_DOMAIN','COUNT_INPUT','EMPTY_COLLECTION','INTEGER_OVERFLOW'],
+      undeterminedErrorCodes:[...UNDETERMINED_ERROR_CODES],
       errorPropagation:'Validation rejects malformed definitions before execution. A typed error stops execution; no dependent or later step consumes a failed output. execute throws that typed error; the isolated executeTest boundary returns its registered UNDETERMINED disposition or EXECUTION_FAILED, determination UNDETERMINED, and no partial observations/evidence. Unexpected worker/platform failures are EXECUTION_FAILED, never SATISFIED.',
       assertionPropagation:'A VIOLATED assertion terminates the DAG and becomes the decisive result; otherwise the explicitly selected ASSERTION result determines the outcome. Ordinary data cannot create a determination.',
       intermediateLifetime:'Current execution only, except explicitly emitted observations/evidence.',
       resourceCosts:'Categories describe the implementation work shape, not a measured duration or a new budget. All operations remain under centralized limits and isolated workerTimeoutMs; unsupported work routes externally or remains blocked.'},
-    priorRegistryCompatibility:{operationRegistrySha256:PRIOR_OPERATION_REGISTRY_SHA256,excludedOperations:['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH'],excludedNumericModes:{COMPARE:['APPROXIMATE','DECIMAL_STRING'],ASSERT_EQ:['APPROXIMATE','DECIMAL_STRING']},excludedCompareOperators:['GT','GTE','LT','LTE'],excludedSortDomains:['DECIMAL'],excludedInferredSortDomain:true,excludedInputPorts:{COMPARE:['absTol','relTol','absoluteTolerance','relativeTolerance'],ASSERT_EQ:['absTol','relTol','absoluteTolerance','relativeTolerance']},scope:'Retained accepted definitions only; new author submissions must use the current published registry. Explicit prior DAGs retain their exact prior identity. Legacy retained forms must match their stored application-owned canonical hash under that exact prior registry. All ordinary syntax, type, binding and resource checks still apply; missing or changed hashes and any excluded operation, numeric mode, operator, sort domain, inferred sort domain or input port require reauthor/review. Receipts report the selected DAG registry, never relabel prior work as the current registry.'},
+    priorRegistryCompatibility:{operationRegistrySha256:PRIOR_OPERATION_REGISTRY_SHA256,excludedOperations:['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH','PARSE_CSV','PARSE_XML','COUNT','SUM','MIN','MAX','UNIQUE','ASSERT_SET_EQUAL','ASSERT_CONTAINS','ASSERT_NOT_CONTAINS'],excludedNumericModes:{COMPARE:['APPROXIMATE','DECIMAL_STRING'],ASSERT_EQ:['APPROXIMATE','DECIMAL_STRING']},excludedCompareOperators:['GT','GTE','LT','LTE'],excludedSortDomains:['DECIMAL'],excludedInferredSortDomain:true,excludedNonliteralInputs:{SORT:['value']},excludedInputPorts:{COMPARE:['absTol','relTol','absoluteTolerance','relativeTolerance'],ASSERT_EQ:['absTol','relTol','absoluteTolerance','relativeTolerance']},scope:'Retained accepted definitions only; new author submissions must use the current published registry. Explicit prior DAGs retain their exact prior identity. Legacy retained forms must match their stored application-owned canonical hash under that exact prior registry. All ordinary syntax, type, binding and resource checks still apply; missing or changed hashes and any excluded operation, numeric mode, operator, sort domain, inferred sort domain or input port require reauthor/review. Receipts report the selected DAG registry, never relabel prior work as the current registry.'},
     recovery:'Contract error: correct the declared syntax/type/value. Missing/stale binding or bytes: obtain the authorized current input and regenerate as required. Unsupported language/precision/format or exceeded supported limit: route externally or report BLOCKED, never fabricate a passing native receipt.'
   };
 }

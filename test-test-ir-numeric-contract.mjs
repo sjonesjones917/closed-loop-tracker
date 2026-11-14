@@ -94,9 +94,9 @@ export async function verifyTestIrNumericContract(runtime,hashValue){
  }
  assert.equal(workerLaunches,0);
  const compatibility=plain(runtime.authoringContract().priorRegistryCompatibility);
- assert.deepEqual(compatibility.excludedOperations,['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH']);
+ assert.deepEqual(compatibility.excludedOperations,['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH','PARSE_CSV','PARSE_XML','COUNT','SUM','MIN','MAX','UNIQUE','ASSERT_SET_EQUAL','ASSERT_CONTAINS','ASSERT_NOT_CONTAINS']);
  assert.deepEqual(compatibility.excludedNumericModes,{COMPARE:['APPROXIMATE','DECIMAL_STRING'],ASSERT_EQ:['APPROXIMATE','DECIMAL_STRING']});
- assert.deepEqual(compatibility.excludedCompareOperators,['GT','GTE','LT','LTE']);assert.deepEqual(compatibility.excludedSortDomains,['DECIMAL']);assert.equal(compatibility.excludedInferredSortDomain,true);
+ assert.deepEqual(compatibility.excludedCompareOperators,['GT','GTE','LT','LTE']);assert.deepEqual(compatibility.excludedSortDomains,['DECIMAL']);assert.equal(compatibility.excludedInferredSortDomain,true);assert.deepEqual(compatibility.excludedNonliteralInputs,{SORT:['value']});
  assert.equal(cases.length,203,'173 retained normative cases,12 additional semantic controls,18 identity controls');assert.equal(new Set(cases.map(row=>row.caseId)).size,203);
  return {passed:true,cases,workerLaunches,currentRegistrySha256:current,fixtureSha256:'fe706bc12f8458d4272092a97ad66baa4172716243f5f175443655cd5da9ca94',synthetic:true,actualBrowser:false,boundary:'203 finite complete public-API controls across shared decimal comparison/normalization/SORT owners and retained-identity gates; no whole arbitrary-input, native-worker, browser, project lifecycle or final-owner acceptance claim.'};
 }

@@ -286,6 +286,38 @@ async function verifyLiteralRuntimeBoundaries(runtime){
  return {checkId:'test-ir.literal-contract-boundaries',passed:true,synthetic:true,actualBrowser:false,cases,boundary:'Production normalized DAG execution and pre-worker stale-definition admission; literal selector, decoded JSON scalar/authority, regex, newline and tolerance controls only; no ingestion/storage/browser or whole-clause conformance claim',requirementRefs:['NREQ-da451a908ba4a4b028e03107ca54afb2','NREQ-ff6c454e36be6ed2e78201186509c537','NREQ-b0df53c5bb2160c660a516acf260b6c7','NREQ-85fa0a7b7c1ce1c53e9215deb04f8d5e','NREQ-6172e8dea845cfb6aea6dbfa1fccc741','NREQ-d83074c970bd1e6d86d4d980fdc5bd6a','NREQ-cc70f4ad015943e71bb2e1ff0ddd68e1','NREQ-e4aed2c41c2e39486f8175db1f41eb76']};
 }
 
+// D5 distinguishes invalid data from exhausted resources after execution starts.
+async function verifyInvalidDataDispositions(implementation){
+ for(const op of ['PARSE_CSV','PARSE_XML','COUNT','SUM','MIN','MAX','SORT','UNIQUE','ASSERT_SET_EQUAL','ASSERT_CONTAINS','ASSERT_NOT_CONTAINS']){
+  const steps=op==='PARSE_CSV'?[{op,delimiter:',',header:false,quote:'"',newline:'AUTO',encoding:'UTF-8'}]:op.startsWith('ASSERT_')?[{op,value:[]}]:[{op}];
+  const current=implementation.normalizeSpec({version:'closed-loop-test-spec/1',steps:[{op:'LOAD_ARTIFACT',binding:'INPUT'},...(op.startsWith('PARSE_')?[{op:'READ_BYTES'},{op:'DECODE_UTF8'}]:[]),...steps,...(op.startsWith('ASSERT_')?[]:[{op:'ASSERT_EQ',value:0}])]});
+  const old={...current,operationRegistrySha256:'21b4c97a596fecd7ec5dca7788ded488827ef71c0aee3a041f89bd19d0eede00'};
+  assert.equal(implementation.validateSpec(old,undefined,{allowPriorRegistry:true}).valid,false,'INVALID_DATA_STALE_REGISTRY_ORACLE: '+op);
+ }
+ const run=(steps,value)=>{const {op,...settings}=steps[0];return implementation.execute({spec:{version:implementation.SPEC_VERSION,languageVersion:implementation.TEST_IR_LANGUAGE_VERSION,operationRegistryVersion:implementation.OPERATION_REGISTRY_VERSION,operationRegistrySha256:implementation.OPERATION_REGISTRY_SHA256,steps:[{stepId:'S001',op,inputs:{[op.startsWith('PARSE_')?'text':'value']:{bindingRef:'INPUT'},...Object.fromEntries(Object.entries(settings).map(([key,value])=>[key,{literal:value}]))}},{stepId:'S002',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S001',output:op==='COUNT'?'count':'value'},expected:{literal:0}}}],result:{stepRef:'S002',output:'assertion'}},canonicalBindings:{INPUT:{value}},metadata:{bindings:{INPUT:{kind:'CANONICAL_VALUE',canonicalKey:'INPUT'}}}});};
+ const csv={op:'PARSE_CSV',delimiter:',',header:true,quote:'"',newline:'AUTO',encoding:'UTF-8'};
+ for(const [name,steps,value,code]of [
+  ['unterminated-csv',[csv],'a,b\n"x,y\n','MALFORMED_CSV'],
+  ['ragged-csv',[csv],'a,b\nx','MALFORMED_CSV'],
+  ['mismatched-xml',[{op:'PARSE_XML'}],'<a><b></a>','MALFORMED_XML'],
+  ['dtd-xml',[{op:'PARSE_XML'}],'<!DOCTYPE a><a/>','UNSAFE_XML'],
+  ['custom-entity',[{op:'PARSE_XML'}],'<a>&nbsp;</a>','UNSUPPORTED_XML_ENTITY'],
+  ['declaration',[{op:'PARSE_XML'}],'<?xml version="1.1"?><a/>','UNSUPPORTED_XML_DECLARATION'],
+  ['sum-object',[{op:'SUM'}],{},'INVALID_INPUT_TYPE'],
+  ['count-number',[{op:'COUNT'}],12,'INVALID_INPUT_TYPE']
+ ])await assert.rejects(()=>run(steps,value),error=>error.code===code&&error.disposition==='UNDETERMINED','INVALID_DATA_DISPOSITION_ORACLE: '+name);
+ await assert.rejects(()=>run([{op:'COUNT'}],Array(100001).fill(0)),error=>error.code==='COLLECTION_LIMIT'&&error.disposition==='EXECUTION_FAILED','INVALID_DATA_RESOURCE_CONTROL_ORACLE');
+}
+await verifyInvalidDataDispositions(runtime);
+{
+ const anchor='constructor(code,message,disposition=UNDETERMINED_ERROR_CODES.includes(code)?STATUS.UNDETERMINED:STATUS.EXECUTION_FAILED)';
+ assert.equal(source.split(anchor).length,2,'INVALID_DATA_FAULT_ANCHOR_ORACLE');
+ const altered=createVerifierRuntime({console,crypto:webcrypto});
+ vm.runInContext(fs.readFileSync('hash.js','utf8'),altered,{filename:'hash.js'});
+ vm.runInContext(source.replace(anchor,'constructor(code,message,disposition=STATUS.EXECUTION_FAILED)'),altered,{filename:'test-runtime.js'});
+ await assert.rejects(()=>verifyInvalidDataDispositions(altered.closedLoopTestRuntime),error=>error.code==='ERR_ASSERTION'&&error.message.includes('INVALID_DATA_DISPOSITION_ORACLE'),'INVALID_DATA_OLD_CODE_DETECTION_ORACLE');
+}
+
 if(process.argv.includes('--contract-boundaries-only')){console.log(JSON.stringify({verifyTestRuntimeContractBoundaries:'PASS',literalContractBoundaries:await verifyLiteralRuntimeBoundaries(runtime)}));process.exit(0);}
 if(process.argv.includes('--numeric-only')){console.log(JSON.stringify({verifyTestRuntimeInteger:'PASS',verificationObservations:[await verifyIntegerBoundaryContract(runtime)]}));process.exit(0);}
 
