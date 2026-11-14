@@ -38,6 +38,49 @@ function verifyUnsupportedNativePlanner(){
  assert.equal(e.testExecutionPlan(f.p).items.length,before.items.length);
  return {unsupportedOperationBlocked:true,conformingControls:2,unsupportedPopulationExact:true,synthetic:true,executedNativeTest:false,boundary:'Actual sole production planner over a complete synthetic canonical-value native test; no worker execution, admission journey or physical browser.'};
 }
+async function verifyNativeBindingReadiness(instance){
+ const runtime=instance.runtime,engine=instance.engine;
+ vm.runInContext(routingFixture.toString(),runtime);
+ for(const stage of [6,12,13,14,15,16,17,18,19,20,21,22]){
+  const f=runtime.routingFixture();f.p.activeStage=stage;
+  const item=()=>engine.testExecutionPlan(f.p).items.find(row=>row.testId===f.test.id);
+  assert.equal(item().executableNow,true,'NATIVE_BINDING_READY_CONTROL_ORACLE: '+stage);
+  const artifactId=engine.allocateId(f.p,'artifacts'),blob=new Blob(['bound fixture'],{type:'text/plain'}),sha256=await runtime.closedLoopHash.sha256Bytes(blob);
+  await instance.store.putArtifact({artifactId,jobId:f.p.job.JOB_ID,blob,filename:'bound.txt',mediaType:blob.type,expectedSha256:sha256});
+  engine.registerArtifactBytes(f.p,instance.copy({artifactId,filename:'bound.txt',mediaType:blob.type,byteSize:blob.size,sha256}));
+  f.test.fields.EXECUTABLE_INPUT_BINDINGS.PRESENT=instance.copy({kind:'ARTIFACT',artifactId});
+  assert.equal(item().executableNow,true,'NATIVE_BINDING_VERIFIED_CONTROL_ORACLE: '+stage);
+  for(const requirement of ['NONE','Two input files']){
+   f.test.fields.ARTIFACT_REQUIREMENTS=requirement;
+   f.test.fields.EXECUTABLE_INPUT_BINDINGS.ABSENT=instance.copy({kind:'ARTIFACT',artifactId:'ABSENT-ARTIFACT'});
+   const blocked=item();
+   assert.deepEqual([blocked.executableNow,blocked.operatorAction,blocked.executionRoute],[false,'BLOCKED','BLOCKED'],'NATIVE_BINDING_MISSING_ORACLE: '+stage+' '+requirement);
+   assert.equal(blocked.bindingIssues.length,1,'NATIVE_BINDING_REASON_ORACLE');
+   delete f.test.fields.EXECUTABLE_INPUT_BINDINGS.ABSENT;
+   assert.equal(item().executableNow,true,'NATIVE_BINDING_RESTORED_CONTROL_ORACLE: '+stage);
+  }
+ }
+ const f=runtime.routingFixture();f.p.activeStage=12;f.p.job.CURRENT_PRODUCT_ID=null;
+ f.test.fields.EXECUTABLE_INPUT_BINDINGS.FUTURE=instance.copy({kind:'ARTIFACT',source:'CURRENT_PRODUCT',filename:'future.txt'});
+ const blocked=engine.testExecutionPlan(f.p).items.find(row=>row.testId===f.test.id);
+ assert.deepEqual([blocked.executableNow,blocked.operatorAction],[false,'BLOCKED'],'NATIVE_FUTURE_BINDING_ORACLE');
+ assert.equal(blocked.bindingIssues.length,1,'NATIVE_FUTURE_BINDING_REASON_ORACLE');
+}
+await verifyNativeBindingReadiness(r);
+{
+ const source=fs.readFileSync('workflow-engine.js','utf8'),anchor="bindingReady=mode!=='APPLICATION_DETERMINISTIC'||(!bindings.issues.length";
+ assert.equal(source.split(anchor).length,2,'NATIVE_BINDING_FAULT_ANCHOR_ORACLE');
+ const altered=projectStoreRuntime({environment:testIrManifestedEnvironment(),storageWorker:false,sourceOverrides:{'workflow-engine.js':source.replace(anchor,"bindingReady=mode!=='APPLICATION_DETERMINISTIC'||activeStage<22||(!bindings.issues.length")}});
+ await assert.rejects(()=>verifyNativeBindingReadiness(altered),error=>error.code==='ERR_ASSERTION'&&error.message.includes('NATIVE_BINDING_MISSING_ORACLE'),'NATIVE_BINDING_OLD_CODE_ORACLE');
+}
+{
+ const source=fs.readFileSync('workflow-engine.js','utf8'),anchor="const bindingArtifacts=test=>{const resolved=[],issues=[];for(const [name,binding] of Object.entries(recordValue(test,'EXECUTABLE_INPUT_BINDINGS')||{})){";
+ assert.equal(source.split(anchor).length,2,'NATIVE_FUTURE_BINDING_FAULT_ANCHOR_ORACLE');
+ const altered=projectStoreRuntime({environment:testIrManifestedEnvironment(),storageWorker:false,sourceOverrides:{'workflow-engine.js':source.replace(anchor,anchor+"if(binding?.source==='CURRENT_PRODUCT'&&!currentProductId&&activeStage<21)continue;")}});
+ await assert.rejects(()=>verifyNativeBindingReadiness(altered),error=>error.code==='ERR_ASSERTION'&&error.message.includes('NATIVE_FUTURE_BINDING_ORACLE'),'NATIVE_FUTURE_BINDING_OLD_CODE_ORACLE');
+}
+if(process.argv.includes('--native-binding-readiness-only')){console.log(JSON.stringify({nativeBindingReadiness:true,oldCodeDetected:true,synthetic:true,actualBrowser:false}));process.exit(0);}
+
 const unsupportedNativePlanner=verifyUnsupportedNativePlanner();
 if(process.argv.includes('--unsupported-native-planner-only')){console.log(JSON.stringify({unsupportedNativePlanner,focused:true,passed:true}));process.exit(0);}
 
