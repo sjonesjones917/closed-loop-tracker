@@ -1,0 +1,449 @@
+[
+  {
+    "id": "m34",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The current detector uses requirement identity and claimed outcomes, not an established same-proposition relation. A synthetic current-scope hash-test SATISFIED claim and different meaning-test VIOLATED claim produced both DETERMINISTIC_MEANING_CONFLICT and CLAIMED_FAVORABLE_EFFECTIVE_CONFLICT, even though the favorable effective determination was UNDETERMINED. This reproduces the false diagnostic on unproven records; it is not an end-to-end admitted response experiment.",
+    "specificationText": [
+      "L2804: \"Different propositions are not automatically contradictory.\"",
+      "L2813: \"An adversarial violation is normally direct failure evidence, not automatically a contradiction.\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js:3100: `supports=(e,state)=>e.determination===state||e.claimedDetermination===state`",
+      "workflow-engine.js:3103: `resultRequirementId(project,d)===req&&supports(evaluation('deterministicResults',d),'SATISFIED')`",
+      "workflow-engine.js:3101: `e.claimedDetermination==='SATISFIED'&&e.determination!=='SATISFIED'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Leave the conservative detector unchanged in this packet. Replacing requirement equality with test equality would miss genuinely contradictory conclusions from different tests; overlapping target IDs alone do not establish opposite conclusions for a compound proposition. A sound correction must use current accepted entailment and proof-leaf relations and preserve all real release contradictions. A local label/filter patch risks hiding release-material evidence. The false warnings and possible extra reconciliation remain a real unresolved cost, not a conformance claim.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node ../audit-probes.mjs",
+        "exitCode": 0,
+        "seconds": 0.648
+      }
+    ],
+    "notRun": [
+      "End-to-end accepted contradictory result fixtures and release gates not run."
+    ]
+  },
+  {
+    "id": "m35",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The exported manifest literal has scope, reservationRevision and targetSlot but no scopeHash, expectedRevision or validityConditions. The source checks the current project revision, activation, prompt text and response contract before packaging. The API obtains targetSlot from the saved prompt, so omission of a caller targetSlot parameter is not itself a functional failure: the specification asks for equivalent behavior. No archive was exported in this review.",
+    "specificationText": [
+      "L2395: \"- expectedRevision;\"",
+      "L2396: \"- current scope and scopeHash;\"",
+      "L2405: \"- validity conditions.\"",
+      "L2419: \"Reservation identity, target slot, prompt identity, package identity, challenge nonce, scope, and committed project revision are established in one application transaction as defined in Section 35.6. The package binds to that committed reservationRevision. Operational status transitions explicitly registered as non-scope-changing, such as marking a package exported or shared, do not invalidate their own package.\""
+    ],
+    "codeEvidence": [
+      "project-store.js:6029: `scope:clone(promptFileManifest.scope),historyActivationId:selectedPrompt.historyActivationId||null`",
+      "project-store.js:6029: `targetSlot:promptFileManifest.targetSlot||null,reservationRevision:promptFileManifest.reservationRevision??null`",
+      "project-store.js:6019: `if(selectedPrompt.transportBindingRequired&&Number(selectedPrompt.scope?.projectRevision)!==Number(project.revision))throw storageError('The saved handoff belongs to another project revision. Export a new instruction.','EXECUTION_PACKAGE_REVISION_STALE');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep the existing manifest for now. The missing descriptive fields do not bypass return validation. The scope digest needs a registered, alias-aware preimage and validity must distinguish canonical scope changes from noninvalidating export/staging events; appending an ad hoc digest or generic expiration statement would provide misleading authority and potentially invalidate sound phone handoffs. The standalone readability gap is real, but a coordinated manifest/retained-prompt contract change carries more risk than this metadata-only benefit.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [],
+    "notRun": [
+      "Browser experiment and physical device acceptance not run; source inspection only for this finding."
+    ]
+  },
+  {
+    "id": "m36",
+    "outcome": "REFUTED",
+    "whatIsActuallyTrue": "The cited base case is not the final Stage 07 gate. adjudicationGate also invokes the shared evaluateEvidenceContract, checks an executable route, and constrains the outcome vocabulary. The packet experiment with EVIDENCE=\"it was rejected\" and no evidenceRefs returned the specific rejection \"No canonical evidence record is linked to the result; narrative alone is non-controlling.\" Thus sentence-only acceptance is false. evaluateEvidenceSufficiency is not the only shared evidence routine; directly calling it with the same unbound result returned sufficient=true and would not strengthen this path.",
+    "specificationText": [
+      "L2718: \"The shared evidence evaluator is consumed by:\"",
+      "L2731: \"Evidence rules are not reimplemented independently in every stage.\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js:2045: `const applicationadjudicationGate=gate;`",
+      "workflow-engine.js:2055: `evidence=evaluateEvidenceContract(null,mutation,null,project)`",
+      "workflow-engine.js:2055: `if(!evidence.sufficient)add(evidence.reasons.map(reason=>id+': '+reason));`",
+      "workflow-engine.js:709: `if(!evidence.length)reasons.push('No canonical evidence record is linked to the result; narrative alone is non-controlling.');`"
+    ],
+    "reachableInNormalUse": "NO",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "The proposed bypass is already rejected by the final public gate using a shared evidence contract. Do not add a duplicate check or a human requirement. This refutes the specific no-evidence experiment and claimed any-nonempty-text rule; it does not certify every execution-mode evidence path.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node ../audit-probes.mjs",
+        "exitCode": 0,
+        "seconds": 0.648
+      }
+    ],
+    "notRun": [
+      "Full Stage 07 accepted-response lifecycle and all external/human evidence modes not run."
+    ]
+  },
+  {
+    "id": "m37",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Early semantic review ingestion stores independence.dimensions||[] but calls evaluateContextIndependence, whose returns contain determination, reasons and evidence without dimensions. The dimension-producing routine is used for stages 19/26 and comparison materiality review; the latter is an additional path omitted from the finding. Proof obligations initialize INDEPENDENCE_REQUIREMENTS to an empty array. A direct context probe confirmed no dimensions property, but no Stage 05 response was accepted in this review.",
+    "specificationText": [
+      "L2508: \"- required independence dimensions and actual bases;\"",
+      "L2520: \"Independence is recorded separately for APPLICATION_SESSION_DISTINCTNESS, APPLICATION_INPUT_ISOLATION, USER_TRANSFER_CONFORMITY, EXTERNAL_CONTEXT_IDENTIFIER_DISTINCTNESS, PROVIDER_CONTEXT_INDEPENDENCE, EXECUTOR_OR_REVIEWER_ROLE_SEPARATION, and ENVIRONMENT_INDEPENDENCE where required. APPLICATION_ESTABLISHED means only that application-observable dimensions required by the contract are satisfied. Distinct IDs do not prove hidden provider-state independence. A required UNKNOWN dimension blocks or leaves the result undetermined.\""
+    ],
+    "codeEvidence": [
+      "response-ingestion.js:936: `const independence=[19,26].includes(Number(envelope.stage))?workflow.semanticReviewIndependence(project,binding,promptRecord.operationReservationId,rawRecord.rawResponseId):workflow.evaluateContextIndependence(project,{role:'SEMANTIC_REVIEW',reviewerContextId:reviewer,productionContextId:author})`",
+      "response-ingestion.js:936: `review.fields.INDEPENDENCE_DIMENSIONS=clone(independence.dimensions||[]);`",
+      "workflow-engine.js:4395: `INDEPENDENCE_REQUIREMENTS:[]`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep existing early-review decisions rather than invent dimensions from distinct IDs or retrofit a mandatory UNKNOWN dimension that would block good saved work. Complete dimensional reporting requires operation-specific required dimensions and the actual retained author/reservation/raw-response provenance. Routing every early review into the later-stage routine without those bindings is not a sound local fix and could create blanket reauthoring or human work.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node ../audit-probes.mjs",
+        "exitCode": 0,
+        "seconds": 0.648
+      }
+    ],
+    "notRun": [
+      "Early-stage semantic review ingestion and stages 11/12/23/24 acceptance experiments not run."
+    ]
+  },
+  {
+    "id": "m38",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Cross-run alias creation covered Stage 13 only. It now also covers COMPARE at Stages 17 and 19; other operations retain their prior behavior. Existing durable context manifests, alias application and package redaction remain the owners. Permanent controls exercise the actual alias helper for all three stages, stable output, inactive/invalidated exclusion and the execute-operation boundary.",
+    "specificationText": [
+      "L2564: \"- cross-run review;\"",
+      "L2572: \"- keeps mappings stable for the prompt or package;\""
+    ],
+    "codeEvidence": [
+      "prompt-engine.js:837: `if(stage===13)for(const run of safe(state?.projectData?.runs).filter(x=>x?.active!==false&&!x?.invalidatedBy))add('RUN_ID',recordId(run,'runs'),'REVIEW-SAMPLE');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "This small condition change extends the existing blindness mechanism to the missing comparison operations and reduces sequence/identity bias without adding human work.",
+    "commit": "fdfadb4e0404987dafa1f81cc8f4482510336ae2",
+    "filesChanged": [
+      "prompt-engine.js",
+      "verify-cross-run-comparison.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-cross-run-comparison.mjs --blind-alias-control (also runs in the ordinary owner invocation)",
+      "oracle": "CROSS_RUN_BLIND_ALIAS_ORACLE; CROSS_RUN_BLIND_ALIAS_STABILITY_ORACLE; CROSS_RUN_ALIAS_OPERATION_BOUNDARY_ORACLE",
+      "shownToFailOnOldCodeBy": "Ran the added permanent control before editing prompt-engine.js. With exact base prompt-engine.js bytes it exited 1: CROSS_RUN_BLIND_ALIAS_ORACLE: Stage 17. The patched control exits 0 for Stages 13, 17 and 19. The original negative run duration was not recorded."
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stage/gate/readiness result is changed. Newly generated Stage 17/19 COMPARE prompts gain blind aliases and therefore different prompt/context/package identities. Existing retained prompts and saved alias maps are not rewritten or migrated.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node --check prompt-engine.js",
+        "exitCode": 0,
+        "seconds": 0.074
+      },
+      {
+        "command": "../node22/node_modules/.bin/node --check verify-cross-run-comparison.mjs",
+        "exitCode": 0,
+        "seconds": 0.049
+      },
+      {
+        "command": "../node22/node_modules/.bin/node verify-cross-run-comparison.mjs --blind-alias-control",
+        "exitCode": 0,
+        "seconds": 0.285
+      }
+    ],
+    "notRun": [
+      "Full exported Stage 17/19 archive journeys, response round-trip and physical device acceptance not run."
+    ]
+  },
+  {
+    "id": "m39",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The responsible-stage helper returns a hand-written partial map with fallback 1. A schema probe found 19 stage-declared families mapped to a different stage, including rootCauses 14→1, convergenceRecords 18→1 and deliveryAttempts 30→1. There is no runtime caller beyond its export. The registry computes missing regression coverage and a digest; neither terminal/premise classification token occurs in runtime. The packet total counts were not used as evidence.",
+    "specificationText": [
+      "L3375: \"RESPONSIBLE_STAGE_MAP is mechanically derived: every canonical family maps to its Section 38 declared stage, and every global family maps to the earliest stage whose gate consumes it; a mutation in a family invalidates from that stage under Section 36.1. Registry findings are classified TERMINAL_ONLY_DEFECT, which blocks Stage 30 only, or PREMISE_REFUTING_DEFECT, which invalidates from the mapped responsible stage. A defect in the release-calculation semantics themselves is an implementation defect handled through the Sections 40-44 regression discipline, never by silently recalculating Stage 27.\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js:5338: `function responsibleStageForMutation(family){return RESPONSIBLE_STAGE_MAP[family]??1;}`",
+      "workflow-engine.js:4533: `function registry(p){const d=old(p,'defects'),r=old(p,'regressions'),missing=d.filter(x=>!r.some(y=>String(fv(y,'DEFECT_ID')||y.relationships?.DEFECT_ID||'')===rid(x,'defects')));return{complete:missing.length===0,missingDefectIds:missing.map(x=>rid(x,'defects')),hash:h.sha256Value({defects:d.map(x=>x.recordSha256||x.sha256||''),regressions:r.map(x=>x.recordSha256||x.sha256||'')})};}`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Leave the terminal block in place. Missing a registry link alone does not prove that an earlier accepted premise is false. Wiring this map into invalidation without an objective premise/refutation classifier could destroy valid upstream work; deriving only the unused map would not fix the operational finding. A sound change needs explicit finding evidence and dependency closure within the terminal transaction. This is an unresolved implementation gap, not a request for the operator to choose a stage manually.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node ../audit-probes.mjs",
+        "exitCode": 0,
+        "seconds": 0.648
+      }
+    ],
+    "notRun": [
+      "Stage 30 mutation/rollback and premise-refutation terminal fixtures not run."
+    ]
+  },
+  {
+    "id": "m40",
+    "outcome": "VERIFY_ONLY",
+    "whatIsActuallyTrue": "The application default is ACTIVE, the state field is application-owned but an unrestricted string, and active-regression selection excludes only RETIRED. A synthetic SUPERSEDED row remains active. No exported retirement command was found. RETIREMENT_AUTHORITY is declared as writable narrative but supplies no governed state transition. Therefore legitimate retirement/supersession is absent, while a submitted authority label cannot itself retire a regression.",
+    "specificationText": [
+      "L2993: \"A regression is ACTIVE, SUPERSEDED, or RETIRED. Retirement requires sufficient current evidence that the linked proposition left scope, was replaced so the old mechanism is inapplicable, or the failure mechanism is impossible under the current evidenced architecture; current NOT_APPLICABLE status; required human authorization; independent review; an append-only retirement record; and no current baseline or product dependency. A failing, inconvenient, expensive, unavailable, or flaky regression cannot be retired for that reason. UNKNOWN legitimacy blocks. History is never deleted.\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js:126: `regressions:Object.freeze({ACTIVE_RETIRED_STATE:'ACTIVE'})`",
+      "workflow-engine.js:1063: `function activeRegressions(project){return records(project,'regressions').filter(r=>upper(recordValue(r,'ACTIVE_RETIRED_STATE')||'ACTIVE')!=='RETIRED');}`",
+      "workflow-schema.js:1378: `'PERMANENT_TEST_LOCATION','APPLICABILITY','ACTIVE_RETIRED_STATE','RETIREMENT_AUTHORITY'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "This item explicitly prohibits code changes because retirement is being decided in the main work. The missing governed transition is real; do not introduce an agent-writable retirement decision.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node ../audit-probes.mjs",
+        "exitCode": 0,
+        "seconds": 0.648
+      }
+    ],
+    "notRun": [
+      "All public functions taking a regression ID were not indiscriminately invoked; source search, export inspection and active-regression predicate experiment were used."
+    ]
+  },
+  {
+    "id": "m41",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Project hashing removes projectSha256 locally and uses sha256Value. Content-record and canonical-record preimages are registered in hash.js, while the schema registers other kinds. Direct PROJECT/PACKAGE/SCOPE lookups threw UNDEFINED_HASH_PREIMAGE; that probe alone would not prove an alias is absent, but source inspection confirms these named paths call sha256Value directly. The project preimage bytes are not shown to be wrong; ownership and closed registration are incomplete.",
+    "specificationText": [
+      "L3063: \"NFC normalization and default case folding use Unicode 15.1.0 data. Confusable detection uses the Unicode Technical Standard #39 confusables data published for Unicode 15.1.0. These exact data identities and table digests are recorded in the runtime registry and deployment manifest. A host Unicode implementation may be used only when startup and CI conformance fixtures establish the pinned results for every supported code-point class; otherwise the application uses bundled pinned tables. An unknown host/table mismatch blocks canonical filename normalization and package activation. Runtime upgrades do not silently change canonical identities; runtime or browser Unicode behavior may not silently redefine canonical identity. Every set-valued array has one named versioned normalizer. Every contentSha256, recordSha256, project hash, package hash, proof hash, scope hash, and terminal hash has a closed JSON-pointer inclusion and omission set registered in workflow-schema.js. No implementation selects preimage fields implicitly.\"",
+      "L3065: \"For every registered hash kind, the preimage inclusion set is exactly the canonical fields of the subject record or manifest, excluding only the digest field itself and every field whose value depends on that digest, fields declared audit-only or derived-summary, and fields the owning schema explicitly excludes with a registered reason. The scope-hash preimage is exactly the Section 14.7 dimensions of the operation, and the terminal-hash preimage is exactly the records enumerated in Section 36.9. An unregistered hash kind or pointer set is UNDEFINED_HASH_PREIMAGE and blocks the computation and every dependent gate. Default array semantics are ordered and order-significant; an array is set-valued only when its JSON pointer is explicitly registered with an element-identity key, a duplicate rule that rejects duplicates, and a sort rule of canonical byte order over the element identity. An unregistered pointer treated as a set is UNDEFINED_SET_SEMANTICS and blocks.\""
+    ],
+    "codeEvidence": [
+      "project-store.js:320: `const canonicalProject=project=>{const copy={...project};delete copy.projectSha256;return copy;};`",
+      "project-store.js:326: `const projectSha256=project=>hash.sha256Value(canonicalProject(project));`",
+      "hash.js:539: `registerHashPreimage(`CONTENT_RECORD:${idField}`,{includePointers:['/fields','/relationships','/evidenceRefs'],omitPointers:omitted,reasonByOmittedPointer:reasons});`",
+      "workflow-engine.js:3790: `scopeHash:hash.sha256Value({metricId,basisHash})`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Preserve the current hash bytes. A complete registration/ownership correction spans startup ordering, all dynamic record schemas, retained project/export identities and several independently defined scope hashes. A partial PROJECT alias would leave the finding unresolved; globally routing generic hashing through an unknown-kind refusal would break valid saved data. The presently unobserved drift risk does not justify that broad compatibility change inside this packet.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node ../audit-probes.mjs",
+        "exitCode": 0,
+        "seconds": 0.648
+      }
+    ],
+    "notRun": [
+      "Complete hash-kind inventory, byte-equivalence corpus and backup/export compatibility suite not run."
+    ]
+  },
+  {
+    "id": "m42",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The staging descriptor accepts only HASHED_AND_REVERIFIED. stageResponseFile writes that label and commits before both artifact and staged-blob read-back checks. Subsequent reads rehash the selected bytes and refuse mismatches. Thus the persisted label can overstate completed work after a crash, although the return boundary and readers validate actual bytes. This ordering was established from source; no crash was injected.",
+    "specificationText": [
+      "L3218: \"Selected response JSON and returned files use the staged lifecycle PENDING_BYTES → HASHED_AND_REVERIFIED → READY_FOR_PROPOSAL → READY_FOR_PROMOTION → CANONICAL. Project metadata never points to PENDING bytes. Startup recovery detects orphan staged bytes, orphan canonical bytes, interrupted promotions, metadata without bytes, bytes without metadata, and stale staging reservations. Recovery either resumes the exact valid operation or preserves a failure record and safely removes unreferenced staging; it never creates a partial canonical relationship.\""
+    ],
+    "codeEvidence": [
+      "workflow-schema.js:2254: `status:d('ENUM',{enumValues:['HASHED_AND_REVERIFIED']})`",
+      "project-store.js:6376: `fault('during-response-staging-write');meta.put({key,value:await sharedByteRecord(tx,record),updatedAt:now()});await complete(tx);`",
+      "project-store.js:6379: `const verifyDigest=await hash.sha256Bytes(stored.blob);`",
+      "project-store.js:6381: `if(bytes.byteLength!==Number(stored.byteSize)||sha256!==String(stored.sha256))throw storageError('Staged response bytes no longer match their captured identity.','RESPONSE_STAGE_REHASH_MISMATCH');`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep the existing verified-read protection and record the inaccurate lifecycle. Adding PENDING before the write would also require changes to artifact lineage, descriptor validation, recovery and promotion consumers; merely flipping a label after read-back would still omit the other required transitions. An incomplete state-machine patch risks making recoverable phone selections unreadable. The low normal-use exposure does not justify that recovery risk in this isolated patch.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [],
+    "notRun": [
+      "Browser experiment and physical device acceptance not run; source inspection only for this finding."
+    ]
+  },
+  {
+    "id": "m43",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The old calculation counted every occurrence as new and totalDistinctDefects as the raw record count. The correction uses the existing exact observed-failure/expected-condition pattern key, counts each pattern once, and attributes it to the earliest current run in the existing ordered run population. Every current run has a numeric count, including zero. Records explicitly linked to runs outside that population are excluded; unassigned current defects can count as patterns but never invent an UNASSIGNED run. This is exact pattern grouping, not a claim of semantic equivalence between independently worded failures.",
+    "specificationText": [
+      "L2879: \"totalDistinctDefects\"",
+      "L2882: \"newDefectsByRun[RUN_ID]\"",
+      "L2894: \"- novel-defect discovery by run;\"",
+      "L2887: \"Historical or invalidated runs are excluded.\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js:3126: `newDefectsByRun[run]=(newDefectsByRun[run]||0)+1;`",
+      "workflow-engine.js:3128: `totalDistinctDefects:defects.length`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "The existing diagnostic already groups repeated failures by the same exact pattern key. Reusing that key corrects the misleading novelty counts without inventing a new semantic resolver, changing release thresholds or adding human work.",
+    "commit": "1b64fa0b787b828b09392eae0645e2f5174fcb50",
+    "filesChanged": [
+      "workflow-engine.js",
+      "verify-cross-run-comparison.mjs",
+      "verification-evidence-catalog.mjs",
+      "test-normative-catalog-consumers.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-cross-run-comparison.mjs --stability-aggregate-control",
+      "oracle": "STABILITY_EMPTY_DEFECT_AGGREGATE_ORACLE; STABILITY_DEFECT_AGGREGATE_ORACLE; STABILITY_DERIVED_DEFECT_SUMMARY_ORACLE; STABILITY_DISCOVERY_ORDER_ORACLE; STABILITY_TEN_RUN_NOVELTY_ORACLE; STABILITY_UNATTRIBUTED_NOVELTY_ORACLE",
+      "shownToFailOnOldCodeBy": "Ran the updated owning verifier before changing workflow-engine.js (exact base engine bytes). It exited 1 at STABILITY_EMPTY_DEFECT_AGGREGATE_ORACLE because the old code omitted zero-count current runs. After the runtime change the final verifier passes the corrected four-occurrence/three-pattern expectation, reversed defect order, ten identical patterns, foreign-run exclusion and unassigned-defect checks. The original negative run duration was not recorded."
+    },
+    "testsConverted": [
+      "verify-cross-run-comparison.mjs: empty population expects all ten current runs with zero counts; four occurrences now expect three patterns, and the second run has zero new patterns; derived summary expects three distinct patterns.",
+      "verification-evidence-catalog.mjs completeComparisonAggregates: the exact expected facts now match three patterns and zero-filled run counts.",
+      "test-normative-catalog-consumers.mjs verifyComparisonCatalogConsumers: matching independent fixture corrected; all existing rejection controls retained."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "Derived STABILITY_SUMMARY at Stages 13, 18 and 19 and executionStability/evaluateIteration stability results change: totalDistinctDefects decreases for repeated exact patterns; newDefectsByRun becomes zero-filled over current run IDs and attributes repeat patterns only to their first current run; explicit noncurrent-run defects are excluded, changing other defect aggregates when such rows exist. These summaries and any saved derivation inputs containing them must be recomputed by their existing owners; no migration is introduced. No new gate threshold or canonical defect record is changed.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/.bin/node --check workflow-engine.js",
+        "exitCode": 0,
+        "seconds": 0.081
+      },
+      {
+        "command": "../node22/node_modules/.bin/node --check verify-cross-run-comparison.mjs",
+        "exitCode": 0,
+        "seconds": 0.049
+      },
+      {
+        "command": "../node22/node_modules/.bin/node --check verification-evidence-catalog.mjs",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "../node22/node_modules/.bin/node --check test-normative-catalog-consumers.mjs",
+        "exitCode": 0,
+        "seconds": 0.059
+      },
+      {
+        "command": "../node22/node_modules/.bin/node verify-cross-run-comparison.mjs --stability-aggregate-control",
+        "exitCode": 0,
+        "seconds": 73.498
+      },
+      {
+        "command": "../node22/node_modules/.bin/node --input-type=module -e import {verifyComparisonCatalogConsumers} from './test-normative-catalog-consumers.mjs';console.log(JSON.stringify(verifyComparisonCatalogConsumers()));",
+        "exitCode": 0,
+        "seconds": 5.89
+      }
+    ],
+    "notRun": [
+      "Full backup byte-equivalence corpus, complete convergence/confirmation journey, browser and physical device acceptance not run."
+    ]
+  },
+  {
+    "id": "m44",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "The attempt stores destination in INTENDED_RECIPIENT_OR_DESTINATION when both values exist and also binds HUMAN_DELIVERY_AUTHORIZATION_ID plus DELIVERY_INTENT_SHA256. The delivery record separately sorts IDs and filenames, so those two arrays cannot be zipped positionally. The specification expressly forbids an array-order identity join; the canonical artifact records and intent remain the bindings. No wrong export filename is demonstrated. The real gap is standalone receipt readability for recipient and filename association, not an established delivery authorization bypass.",
+    "specificationText": [
+      "L3297: \"Artifact identity joins by canonical ARTIFACT_ID and authorized delivery filename, never array order.\"",
+      "L3401: \"The application records a DELIVERY_ATTEMPT receipt containing the delivery ID, attempt ID, exact artifacts, byte hashes, operator action, intended recipient/destination/channel, device-reported time, result, and available external receipt. When the requested outcome includes delivery to the operator or another destination, Stage 30 workflow completion requires at least one successful authorized export or share attempt within the delivery record's scope. DELIVERY_STATE = AUTHORIZED permits the UI to say \"Delivery authorized.\" It may say \"Delivery attempted\" only after the action receipt exists. It may say \"Delivered\" only when current evidence attributable to the recipient, destination, channel, or external system establishes transfer at its actual epistemic basis. The application cannot prevent or count transfers performed outside its controlled action path and must display that limitation. It does not claim it can undo a completed external transfer.\""
+    ],
+    "codeEvidence": [
+      "workflow-engine.js:4617: `INTENDED_RECIPIENT_OR_DESTINATION:transferScope.destination||transferScope.recipient,CHANNEL:transferScope.channel`",
+      "workflow-engine.js:4617: `HUMAN_DELIVERY_AUTHORIZATION_ID:intentId,DELIVERY_INTENT_SHA256:h.sha256Value(intentValue)`",
+      "workflow-engine.js:4547: `ids=t.artifacts.map(a=>rid(a,'artifacts')).sort(h.compareUnicodeScalarSequence),names=t.artifacts.map(a=>String(fv(a,'AUTHORIZED_DELIVERY_FILENAME')||fv(a,'FILENAME')||'')).sort(h.compareUnicodeScalarSequence)`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep the normalized referenced binding. Reordering filenames to match IDs would encourage the array-order join the specification forbids. Adding a second recipient/filename authority would require retained-receipt, hash and evidence-binding compatibility rules to avoid conflicting copies. Following the exact linked intent and artifact records currently preserves scope. The limited readability gain is not worth changing terminal identity contracts here.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [],
+    "notRun": [
+      "Two-artifact terminal/delivery-attempt fixture and export action not run."
+    ]
+  }
+]
