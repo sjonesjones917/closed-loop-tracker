@@ -10,6 +10,7 @@ import {createVerifierRuntime} from './verifier-runtime.mjs';
 globalThis.dispatchEvent=()=>true;
 for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js']){
  let source=fs.readFileSync(file,'utf8');
+ if(file==='prompt-engine.js'&&process.argv.includes('--fault=source-search-checklist')){const lines=source.split('\n'),selected=lines.filter(line=>line.startsWith('Source-class checklist ${schema.SOURCE_CLASS_CHECKLIST.version}:')||line.startsWith('Declared stopping criteria: ${schema.SOURCE_SEARCH_STOPPING_CRITERIA.join'));assert.equal(selected.length,2,'SOURCE_CHECKLIST_FAULT_ANCHOR');source=lines.filter(line=>!selected.includes(line)).join('\n');}
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=source-search-completeness')){const anchor='function sourceSearchContractIssues(fields){';assert.ok(source.includes(anchor));source=source.replace(anchor,anchor+'return [];');}
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=stage04-review-subjects')){const before="DISPOSITION_CHALLENGE:Object.freeze({readCollections:['research','candidateRequirements','sources','evidenceRecords','sourceConflicts','requirements']";assert.ok(source.includes(before),'Stage04 disposition withholding fault must reach the repaired read owner.');source=source.replace(before,before.replace(",'requirements'",''));}
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=stage04-atomicity-subjects')){const before="ATOMICITY_CHALLENGE:Object.freeze({readCollections:['research','candidateRequirements','sources','evidenceRecords','sourceConflicts','requirements','propositions']";assert.ok(source.includes(before),'Stage04 atomicity withholding fault must reach the repaired read owner.');source=source.replace(before,before.replace(",'propositions'",''));}
@@ -419,6 +420,19 @@ const sourceSearchCompletionObservations=[];
   }
   const complete=boundedSearchProposal(schema);complete.fields.EXCLUSIONS=[];complete.fields.ACCESS_LIMITATIONS=[];delete complete.fields.JURISDICTION_OR_SYSTEM_SCOPE;
   complete.fields.ADEQUACY_RATIONALE='All seven source classes and supplied references were considered within this explicitly closed hermetic fixture. No legal jurisdiction or external system applies to this fixture scope. Every registered location and candidate disposition is accounted for; there are no exclusions, inaccessible locations, or material residual risk. Independent review must assess these fixture claims.';
+  const expectedClasses=["governing law and regulation", "standards and specifications", "controlling contracts and prior agreements", "authoritative technical documentation", "official registries and databases", "scholarly and measurement literature", "project-supplied references"],expectedCriteria=["every registered location searched", "query saturation, meaning no new candidate source in the final registered query round", "authority-chain closure, meaning every authority cited by an accepted controlling source received a disposition", "the declared date or version cutoff", "a disposition for every inaccessible location", "the residual-risk statement"];
+  assert.equal(schema.SOURCE_CLASS_CHECKLIST.version,'closed-loop-source-classes/1','SOURCE_CHECKLIST_VERSION_ORACLE');
+  assert(Object.isFrozen(schema.SOURCE_CLASS_CHECKLIST)&&Object.isFrozen(schema.SOURCE_CLASS_CHECKLIST.classes)&&Object.isFrozen(schema.SOURCE_SEARCH_STOPPING_CRITERIA),'SOURCE_CHECKLIST_FROZEN_ORACLE');
+  assert.deepEqual(Array.from(schema.SOURCE_CLASS_CHECKLIST.classes),expectedClasses);
+  assert.deepEqual(Array.from(schema.SOURCE_SEARCH_STOPPING_CRITERIA),expectedCriteria);
+  const retained=JSON.stringify(base);
+  const backupRuntime=projectStoreRuntime();backupRuntime.runtime.Date=class extends Date{constructor(...args){super(...(args.length?args:[1700000000000]));}static now(){return 1700000000000;}};const saved=await backupRuntime.store.writeProject(backupRuntime.core.createBlankState('JOB-SEARCH-CHECKLIST-BACKUP'),{createOnly:true});const backupBefore=Buffer.from(await (await backupRuntime.store.exportPackage(saved.job.JOB_ID)).arrayBuffer());
+  for(const operation of ['COMPLETE','SEARCH_ADEQUACY_REVIEW','RECONCILE_SOURCE_SEARCH']){
+    const selected=structuredClone(base);selected.job.CURRENT_SOURCE_SET_VERSION='SOURCE-SET-v001';const instruction=prompts.buildPromptRecord(2,selected,{operation}).prompt;
+    for(const text of ['closed-loop-source-classes/1',...expectedClasses,...expectedCriteria])assert(instruction.includes(text),'SOURCE_CHECKLIST_PROMPT_ORACLE '+operation+' '+text);
+  }
+  assert.equal(JSON.stringify(base),retained,'SOURCE_CHECKLIST_RETAINED_STATE_ORACLE');
+  assert.deepEqual(Buffer.from(await (await backupRuntime.store.exportPackage(saved.job.JOB_ID)).arrayBuffer()),backupBefore,'SOURCE_CHECKLIST_BACKUP_BYTES_ORACLE');
   const emitted=prompts.reserveAndBuildPromptRecord(structuredClone(base),2,{operation:'COMPLETE'}).prompt;
   const descriptorText=emitted.prompt.split('RESPONSE CONTRACT DEFINITIONS\n')[1].split('\n\nEND HASHED INSTRUCTION BODY')[0],descriptor=JSON.parse(descriptorText);
   assert.deepEqual(descriptor.records.sourceSearchContracts.requiredAgentFields,required,'SOURCE_SEARCH_FINAL_DESCRIPTOR_ORACLE: emitted requiredness differs from controlling components.');
