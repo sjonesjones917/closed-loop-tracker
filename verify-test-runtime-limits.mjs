@@ -17,6 +17,26 @@ const binding=(id,bytes)=>({artifactId:id,filename:`${id}.bin`,bytes});
 const metadata=names=>({bindings:Object.fromEntries(names.map(name=>[name,{kind:'ARTIFACT',artifactId:`ART-${name}`}]))});
 async function rejectsCode(promise,code){await assert.rejects(promise,error=>error?.code===code,`expected ${code}`);}
 
+async function verifyCountDomains(implementation){
+ const run=(kind,size)=>{const bytes=new Uint8Array(size).fill(97);return implementation.execute({spec:spec([{op:'LOAD_ARTIFACT',binding:'PRODUCT'},{op:'READ_BYTES'},...(kind==='text'?[{op:'DECODE_UTF8'}]:[]),{op:'COUNT'},{op:'ASSERT_EQ',value:size}]),artifacts:{PRODUCT:binding('ART-PRODUCT',bytes)},metadata:metadata(['PRODUCT'])});};
+ for(const kind of ['bytes','text'])for(const size of [99999,100000,100001,150000]){
+  let result;try{result=await run(kind,size);}catch(error){assert.fail('COUNT_DOMAIN_ORACLE: '+kind+' '+size+' '+error.code);}
+  assert.equal(result.determination,'SATISFIED','COUNT_DOMAIN_ORACLE: '+kind+' '+size);assert.equal(result.actual,size,'COUNT_LENGTH_ORACLE');
+ }
+ const array=size=>implementation.execute({spec:spec([{op:'LOAD_ARTIFACT',binding:'VALUE'},{op:'COUNT'},{op:'ASSERT_EQ',value:size}]),canonicalBindings:{VALUE:{value:Array(size).fill(0)}},metadata:{bindings:{VALUE:{kind:'CANONICAL_VALUE',canonicalKey:'VALUE'}}}});
+ assert.equal((await array(100000)).determination,'SATISFIED','COUNT_ARRAY_BOUNDARY_ORACLE');
+ await assert.rejects(()=>array(100001),error=>error.code==='COLLECTION_LIMIT'&&error.disposition==='EXECUTION_FAILED','COUNT_ARRAY_LIMIT_RETAINED_ORACLE');
+ const unicode=await implementation.execute({spec:spec([{op:'LOAD_ARTIFACT',binding:'VALUE'},{op:'COUNT'},{op:'ASSERT_EQ',value:100002}]),canonicalBindings:{VALUE:{value:'😀'.repeat(50001)}},metadata:{bindings:{VALUE:{kind:'CANONICAL_VALUE',canonicalKey:'VALUE'}}}});
+ assert.equal(unicode.actual,100002,'COUNT_UTF16_ORACLE');assert.equal(unicode.determination,'SATISFIED','COUNT_UTF16_ORACLE');
+}
+await verifyCountDomains(runtime);
+{
+ const anchor="if(Array.isArray(value)&&value.length>LIMITS.maxCollectionItems)fail('COLLECTION_LIMIT','COUNT input exceeds the registered collection limit.');";
+ assert.equal(runtimeSource.split(anchor).length,2,'COUNT_DOMAIN_FAULT_ANCHOR_ORACLE');
+ const altered=createVerifierRuntime({console,crypto:webcrypto});vm.runInContext(fs.readFileSync('hash.js','utf8'),altered,{filename:'hash.js'});vm.runInContext(runtimeSource.replace(anchor,anchor.replace('Array.isArray(value)&&','')),altered,{filename:'test-runtime.js'});
+ await assert.rejects(()=>verifyCountDomains(altered.closedLoopTestRuntime),error=>error.code==='ERR_ASSERTION'&&error.message.includes('COUNT_DOMAIN_ORACLE'),'COUNT_DOMAIN_OLD_CODE_ORACLE');
+}
+
 for(const [name,value] of Object.entries(runtime.LIMITS))assert.equal(Number.isFinite(value)&&value>0,true,`limit ${name} must be an explicit positive finite constant`);
 for(const name of ['maxTotalInputBytes','maxDecompressedBytes','maxTextBytes','maxSteps','maxSelectorDepth','maxParsedDepth','maxParsedNodes','maxCollectionItems','maxRegexPatternBytes','maxRegexInputBytes','maxCsvCells','maxXmlNodes','workerTimeoutMs','maxArchiveExpansionBytes'])assert.ok(name in runtime.LIMITS,`missing centralized limit ${name}`);
 
