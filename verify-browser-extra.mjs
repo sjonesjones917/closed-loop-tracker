@@ -180,7 +180,8 @@ async function selectReturnedSlot(cdp,slotId,content){
   await waitExpr(cdp,`closedLoopProjectStore.readAll().then(all=>all.some(p=>(p.projectData.rawResponses||[]).some(raw=>(raw.files||[]).some(file=>file.attachmentSlotId===${JSON.stringify(slotId)}&&file.sha256===${JSON.stringify(digest)}))))`);
 }
 // Synthetic setup writes a chosen current state. Navigate by an ordinary
-// project link; a reload of a saved-version URL must restore that saved version.
+// project link; a saved-version link opened as a new document restores that saved
+// version, and a reload of an entry the tab already presents keeps the active one.
 async function navigateAndWait(cdp,method,params={},options={}){await createBrowserReadiness(cdp,expression=>evalValue(cdp,expression),{timeout:60000}).navigate(method,params,options);}
 async function openStoredFixture(cdp){const url=await evalValue(cdp,`(async()=>{const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.delete('stage');url.searchParams.set('project',await closedLoopProjectStore.metaGet('selectedProject'));return url.href;})()`);await navigateAndWait(cdp,'Page.navigate',{url});}
 // Observe the real storage-worker response rather than replacing frozen store

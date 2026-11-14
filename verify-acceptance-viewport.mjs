@@ -129,7 +129,17 @@ try{
    for(const view of ['Overview','Project','Records','Files','Release']){await browser.click(`[data-view="${view}"]`);await sizeScene(view+' view');await browser.evaluate(openDisclosures);await sizeScene(view+' view, disclosures opened');}
    await browser.click('#project-actions-toggle');await browser.evaluate(`(()=>{document.querySelector('#backup-protection').open=true;return true;})()`);await sizeScene('Project actions and Backup password opened');
    await browser.evaluate(`(()=>{document.querySelector('#backup-protection').open=false;return true;})()`);await browser.click('#project-actions-toggle');
-   await browser.click('[data-view="Workflow"]');await browser.fill('#stage-picker',30);await sizeScene('Stage 30 acceptance panel');await browser.evaluate(openDisclosures);await sizeScene('Stage 30 acceptance panel, disclosures opened');
+   await browser.click('[data-view="Workflow"]');await browser.fill('#stage-picker',30);await sizeScene('Stage 30 acceptance panel');
+   if(!await browser.evaluate(`[...document.querySelectorAll('#mobile-acceptance-panel button,#mobile-acceptance-panel input,#mobile-acceptance-panel textarea,#mobile-acceptance-panel summary')].some(node=>node.getClientRects().length>0)`))row.failures.push('CONTROL_SIZE_ORACLE Stage 30 acceptance panel: the acceptance panel showed no control to measure');
+   await browser.evaluate(openDisclosures);await sizeScene('Stage 30 acceptance panel, disclosures opened');
+   await browser.fill('#stage-picker',sweepStage);
+   // The sharing review holds the workflow's native checkboxes. It is opened from the instruction
+   // tools and closed again without a decision; nothing is authorized or saved.
+   await browser.evaluate(openDisclosures);
+   if(await browser.evaluate(`document.querySelector('#review-handoff')?.disabled!==false`)){await browser.fill('#stage-picker',1);await browser.evaluate(openDisclosures);}
+   await browser.click('#review-handoff');await sizeScene('Workflow, sharing review open');
+   if(!await browser.evaluate(`[...document.querySelectorAll('#handoff-review input[type="checkbox"]')].some(node=>node.getClientRects().length>0)`))row.failures.push('CONTROL_SIZE_ORACLE Workflow, sharing review open: the sharing review showed no checkbox to measure');
+   await browser.click('#close-handoff-review');await browser.fill('#stage-picker',sweepStage);
    // One targeted mutation of a single real control. The oracle must name exactly that control; the exact
    // inline declaration is restored even when the mutation test fails.
    const summaryStyle=await browser.evaluate(`document.querySelector('#history-control>summary').getAttribute('style')`);

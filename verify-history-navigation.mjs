@@ -30,7 +30,11 @@ const restorationFaults=[
  ['startup-stale-record-kept','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','}catch{try{sessionStorage.removeItem(PRESENTED_ENTRY_KEY);}catch{}}}','}catch{}}'],
  ['startup-foreign-storage','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','await refreshHistory();await refreshProjectStorage();}','await refreshHistory();}'],
  ['startup-restored-entry-unrecorded','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','{restored:true});else rememberPresentedEntry();','{restored:true});'],
- ['startup-traversal-foreign-head','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','presented.projectSha256&&presented.projectSha256===current.projectSha256','presented.projectSha256']
+ ['startup-traversal-foreign-head','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','presented.projectSha256&&presented.projectSha256===current.projectSha256','presented.projectSha256'],
+ ['startup-damaged-project-unrecovered','STARTUP-RELOAD-RECOVERS-DAMAGED-PROJECT','if(!DAMAGED_PROJECT_CODES.has(error.code))throw error;damaged=true;','throw error;'],
+ ['startup-unkept-input-silent','STARTUP-RELOAD-REPORTS-UNSTORED-PROJECT','if(unkept)reportActionFailure(','if(false)reportActionFailure('],
+ ['statement-captured','PERFORMER-STATEMENT-NEVER-SAVED','&&!PERFORMER_STATEMENT_CONTROL_IDS.has(node.id);}',';}'],
+ ['statement-applied','PERFORMER-STATEMENT-NEVER-SAVED','||PERFORMER_STATEMENT_CONTROL_IDS.has(node.id))continue;',')continue;']
 ];
 const r=projectStoreRuntime({sourceOverrides}),{runtime,store,core,engine,copy}=r,jobId='NAVIGATION-CONTROLLER';let project=core.createBlankState(jobId);engine.ensureShape(project);engine.recalculate(project);project=await store.writeProject(project,{expectedProjectRevision:0});await store.beginHistorySession('NAV-SESSION');
 const entries=[],positions=[],errors=[];let cursor=-1;
@@ -51,7 +55,7 @@ let source=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');if(sele
 const ui=runtime.navigationTest,cases=[],note=name=>cases.push({name,result:'PASS'});
 // A new document is handed its own copy of the browser entry it is loaded on.
 const loadDocument=async selected=>{if(entries[cursor]?.state)entries[cursor].state=copy(entries[cursor].state);await ui.reload(selected);};
-const formNodes=[{id:'review-choice',type:'select-one',value:'2',dataset:{}},{id:'response-note',type:'textarea',value:'Unsaved response note',dataset:{}},{id:'approved-check',type:'checkbox',value:'on',checked:false,dataset:{}}];
+const formNodes=[{id:'review-choice',type:'select-one',value:'2',dataset:{}},{id:'response-note',type:'textarea',value:'Unsaved response note',dataset:{}},{id:'approved-check',type:'checkbox',value:'on',checked:false,dataset:{}},{id:'mobile-physical-device-assertion',type:'checkbox',value:'on',checked:false,dataset:{}}];
 for(const form of formNodes){Object.setPrototypeOf(form,node);nodes.set('#'+form.id,form);}
 const actionControl={...node,id:'test-action',hidden:false},controls=[actionControl,...formNodes];
 runtime.document.querySelectorAll=selector=>selector==='#screen input,#screen textarea,#screen select'?formNodes:selector==='button,input,select,textarea'?controls:[];
@@ -234,10 +238,21 @@ if(selectedCase){
   actual={ownTraversal,secondTraversal,foreignHead};
   passed=restored(ownTraversal,'First retained data',firstId)&&restored(secondTraversal,'Second retained data',secondId)&&kept(foreignHead)&&foreignHead.staleEntry&&foreignHead.title==='Independent tab work';
  }else if(selectedCase==='STARTUP-RELOAD-REPORTS-UNSTORED-PROJECT'){
-  expected='Reloading an entry whose saved version History no longer retains keeps the active version and reports nothing. Reloading an entry whose project was removed elsewhere leaves that project removed and its History unchanged, shows the selected project, binds the entry to it and reports exactly once that the project is no longer stored.';
+  expected='Reloading an entry whose saved version History no longer retains keeps the active version. It reports nothing when the entry holds no input. When the entry holds input that was never saved, or the recovery save of unsaved input fails, the active version is still shown, nothing is laid over it, and exactly one report says the input could not be kept and why. Reloading an entry whose project was removed elsewhere leaves that project removed and its History unchanged, shows the selected project, binds the entry to it and reports exactly once that the project is no longer stored.';
   keepTabStorage();await loadDocument();
-  entries[cursor].state.checkpointId='NO-LONGER-RETAINED';
+  const wrapper='The saved view could not be restored. Your current project is preserved and History is available. ',unkeptReport=reason=>wrapper+'What was entered on an earlier version in this tab could not be kept. '+reason;
+  const keptReporting=(row,report)=>kept({...row,errors:[]})&&JSON.stringify(row.errors)===JSON.stringify([report]);
+  entries[cursor].state.checkpointId='NO-LONGER-RETAINED';entries[cursor].state.view.drafts={};
   const unavailableVersion=await reloadEntry();
+  // The same entry holds input the page never finished saving; no retained version can hold it.
+  const lostInput='Entered on a version History no longer retains';
+  entries[cursor].state.checkpointId='NO-LONGER-RETAINED';entries[cursor].state.view.drafts=noteDraft(lostInput);
+  const unavailableInput=await reloadEntry();
+  // Newer work is saved elsewhere and the recovery save of this tab's unsaved input fails.
+  const unsavedInput='Entered before a failed recovery save';
+  entries[cursor].state.view.drafts=noteDraft(unsavedInput);await savedElsewhere('Work saved elsewhere before a failed recovery save');
+  ui.storeOverride({...store,saveCheckpoint:async()=>{throw Object.assign(new Error('Controlled recovery checkpoint failure'),{code:'CONTROLLED_CHECKPOINT_FAILURE'});}});
+  const failedSave=await reloadEntry();ui.storeOverride(store);
   // Another tab removes this tab's project and selects another one.
   let other=core.createBlankState('NAVIGATION-OTHER-TAB');engine.ensureShape(other);engine.recalculate(other);other=await store.writeProject(other,{expectedProjectRevision:0});
   await store.removeProject(jobId);
@@ -245,8 +260,33 @@ if(selectedCase){
   await loadDocument(other.job.JOB_ID);
   const removedProject={stored:await store.readProject(jobId),historyUnchanged:JSON.stringify(await store.historyList(jobId))===removedHistory,currentJob:ui.current().job.JOB_ID,sameEntry:entries[cursor].state.entryId===entry.entryId,entryJob:entries[cursor].state.jobId,entryNamesActive:entries[cursor].state.checkpointId===(await store.historyList(other.job.JOB_ID)).activeId,errors:errors.slice(reported),shown:nodes.get('#operation-error')?.textContent||''};
   const report='The saved view could not be restored. Your current project is preserved and History is available. Project '+jobId+' is no longer stored.';
-  actual={unavailableVersion,removedProject,report};
-  passed=kept(unavailableVersion)&&unavailableVersion.staleEntry&&removedProject.stored===null&&removedProject.historyUnchanged&&removedProject.currentJob===other.job.JOB_ID&&removedProject.sameEntry&&removedProject.entryJob===other.job.JOB_ID&&removedProject.entryNamesActive&&JSON.stringify(removedProject.errors)===JSON.stringify([report])&&removedProject.shown===report;
+  actual={unavailableVersion,unavailableInput,failedSave,removedProject,report};
+  passed=kept(unavailableVersion)&&unavailableVersion.staleEntry
+   &&keptReporting(unavailableInput,unkeptReport('That version is no longer retained in History.'))&&unavailableInput.staleEntry&&unavailableInput.draft!==lostInput
+   &&keptReporting(failedSave,unkeptReport('Controlled recovery checkpoint failure'))&&failedSave.staleEntry&&failedSave.title==='Work saved elsewhere before a failed recovery save'&&failedSave.draft!==unsavedInput
+   &&removedProject.stored===null&&removedProject.historyUnchanged&&removedProject.currentJob===other.job.JOB_ID&&removedProject.sameEntry&&removedProject.entryJob===other.job.JOB_ID&&removedProject.entryNamesActive&&JSON.stringify(removedProject.errors)===JSON.stringify([report])&&removedProject.shown===report;
+ }else if(selectedCase==='STARTUP-RELOAD-RECOVERS-DAMAGED-PROJECT'){
+  expected='Reloading an entry whose own project can no longer be read as stored, while another project is selected, restores the version the entry names from History, shows that project again and reports no failure. The recovery a reload gave a damaged project before reloads kept the active version is unchanged.';
+  keepTabStorage();await loadDocument();
+  let other=core.createBlankState('NAVIGATION-OTHER-TAB');engine.ensureShape(other);engine.recalculate(other);other=await store.writeProject(other,{expectedProjectRevision:0});
+  const entry=copy(entries[cursor].state),reported=errors.length;let refusedReads=0;
+  // The application's read of the stored copy fails its integrity check; History still retains the versions.
+  ui.storeOverride({...store,readProject:async(id,...rest)=>{if(id===jobId){refusedReads++;throw Object.assign(new Error('Controlled stored project integrity failure'),{code:'PROJECT_INTEGRITY_FAILED'});}return store.readProject(id,...rest);}});
+  runtime.document.querySelector('#app-live-status').textContent='';
+  await loadDocument(other.job.JOB_ID);ui.storeOverride(store);
+  const stored=await store.readProject(jobId);
+  actual={refusedReads,currentJob:ui.current().job.JOB_ID,currentTitle:ui.current().job.JOB_TITLE,storedTitle:stored?.job.JOB_TITLE,currentIsStored:ui.current().projectSha256===stored?.projectSha256,sameEntry:entries[cursor].state.entryId===entry.entryId,entryJob:entries[cursor].state.jobId,errors:errors.slice(reported),announced:nodes.get('#app-live-status')?.textContent||''};
+  passed=refusedReads>0&&actual.currentJob===jobId&&actual.currentTitle==='Second retained data'&&actual.storedTitle==='Second retained data'&&actual.currentIsStored&&actual.sameEntry&&actual.entryJob===jobId&&actual.errors.length===0&&actual.announced==='Saved version restored.';
+ }else if(selectedCase==='PERFORMER-STATEMENT-NEVER-SAVED'){
+  expected='The physical performer statement is never part of a captured view, ticked or not, while the other controls of the page are. A saved view that carries a ticked statement, as an imported or older view could, does not tick it when a document is loaded on it; the ordinary draft saved beside it is shown again.';
+  keepTabStorage();await loadDocument();
+  const statement=formNodes[3];statement.checked=true;formNodes[1].value='Entered beside the statement';
+  const captured=Object.keys(ui.capture().drafts).sort();
+  entries[cursor].state.view.drafts={...noteDraft('Shown again after the reload'),'#mobile-physical-device-assertion':{value:'on',checked:true}};
+  statement.checked=false;formNodes[1].value='';const reported=errors.length;
+  await loadDocument();
+  actual={captured,tickedAfterReload:statement.checked,draftAfterReload:formNodes[1].value,errors:errors.slice(reported)};
+  passed=JSON.stringify(captured)===JSON.stringify(['#approved-check','#response-note','#review-choice'])&&statement.checked===false&&formNodes[1].value==='Shown again after the reload'&&actual.errors.length===0;
  }else throw new Error('Unknown restoration case '+selectedCase);
  ui.storeOverride(store);console.log(JSON.stringify({sourceHead,synthetic:true,actualBrowser:false,caseId:selectedCase,expected,actual,errors,status:passed?'PASS':'FAIL'},null,2));assert.ok(passed,selectedCase+'_ORACLE');process.exit(0);
 }

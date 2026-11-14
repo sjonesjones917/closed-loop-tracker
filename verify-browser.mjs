@@ -65,7 +65,8 @@ async function openStage(cdp,n){await click(cdp,'[data-view="Workflow"]');await 
 async function allProjects(cdp){return evalValue(cdp,`globalThis.closedLoopProjectStore.readAll()`);}async function activeProject(cdp){return evalValue(cdp,`(async()=>{const id=document.querySelector('#current-project-summary')?.dataset?.projectId;const all=await globalThis.closedLoopProjectStore.readAll();return all.find(p=>p.job?.JOB_ID===id);})()`);}
 
 // Synthetic writes select current project state through an ordinary project link.
-// Reloading a saved-version URL intentionally restores that saved version instead.
+// A saved-version link opened as a new document restores that saved version instead;
+// reloading an entry the tab already presents keeps the stored active version.
 async function navigateAndWait(cdp,method,params={},options={}){await createBrowserReadiness(cdp,expression=>evalValue(cdp,expression),{timeout:60000}).navigate(method,params,options);}
 async function openStoredFixture(cdp){const url=await evalValue(cdp,`(async()=>{const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.delete('stage');url.searchParams.set('project',await closedLoopProjectStore.metaGet('selectedProject'));return url.href;})()`);await navigateAndWait(cdp,'Page.navigate',{url});}
 function assertRetainedAndSyntheticUnique(projects,syntheticJobId){

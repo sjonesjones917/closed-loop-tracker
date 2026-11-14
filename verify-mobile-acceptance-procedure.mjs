@@ -47,8 +47,10 @@ try{
  await browser.click('#new-project');await panel();
  const actual=await browser.evaluate(`({origin:location.origin,basePath:new URL('.',location.href).pathname,viewport:{width:innerWidth,height:innerHeight,devicePixelRatio},safariUserAgent:navigator.userAgent})`);
  assert.ok(!/(iPhone|iPod|iPad)/.test(actual.safariUserAgent),'MOBILE_PROCEDURE_NO_DEVICE_EMULATION_ORACLE: this regression never presents an iPhone user agent.');
- // Observe the clipboard call without replacing its effect. Headless Chromium may
- // deny the system clipboard; that denial is recorded, not treated as a copy.
+ // Record what the control hands to the clipboard. Headless Chromium may deny
+ // the system clipboard; that denial is recorded and kept from the application,
+ // so this proves what was handed over, not that the system clipboard took it.
+ // The refused copy is covered in verify-mobile-operation-observations.mjs.
  await browser.evaluate(`(()=>{const clipboard=navigator.clipboard,native=clipboard.writeText.bind(clipboard);globalThis.__deviceFactCopies=[];globalThis.__deviceFactClipboardDenied=false;clipboard.writeText=async text=>{globalThis.__deviceFactCopies.push(String(text));try{return await native(text);}catch(error){if(error?.name!=='NotAllowedError')throw error;globalThis.__deviceFactClipboardDenied=true;}};return true;})()`);
  assert.equal(await browser.evaluate(`document.querySelector('#mobile-device-facts').open`),false,'MOBILE_PROCEDURE_DEVICE_FACTS_ORACLE: the technical facts belong under a disclosure.');
  await browser.click('#copy-mobile-device-facts');
@@ -174,6 +176,10 @@ try{
  assert.equal((await statement()).ticked,true);
  await refusedExport(/screenshot or recording references/);
  await browser.fill('#mobile-evidence-references','Synthetic reference one; not a screenshot or recording of a physical device\nSynthetic reference two; not a screenshot or recording of a physical device');
+ // The references are saved with the view the page keeps for a reload. The
+ // performer statement never is, so no reload or restored view can tick it.
+ const savedStatement=await browser.evaluate(`(()=>{const drafts=history.state?.view?.drafts||{};return {references:drafts['#mobile-evidence-references']?.value??null,statementSaved:Object.keys(drafts).some(key=>key.includes('mobile-physical-device-assertion'))};})()`);
+ assert.deepEqual(savedStatement,{references:'Synthetic reference one; not a screenshot or recording of a physical device\nSynthetic reference two; not a screenshot or recording of a physical device',statementSaved:false},'MOBILE_PROCEDURE_STATEMENT_NEVER_SAVED_ORACLE: '+JSON.stringify(savedStatement));
  record('evidence export is refused until the performer ticks the statement and names references',{});
  const [exported]=await browser.download('#export-mobile-acceptance-evidence');assert.equal(exported.filename,'mobile-acceptance-evidence.json');
  const evidence=JSON.parse(exported.bytes.toString('utf8'));

@@ -837,10 +837,17 @@ const APPLICATION_SESSION_ID=(()=>{try{const key='closed-loop-application-sessio
 // are never a recovery source: without them, or when they cannot be written,
 // the stored active version is shown.
 const PRESENTED_ENTRY_KEY='closed-loop-presented-entry';
+const DAMAGED_PROJECT_CODES=new Set(['PROJECT_HASH_MISMATCH','PROJECT_REVISION_MISMATCH','PROJECT_INTEGRITY_FAILED','OPERATIONAL_STATE_INTEGRITY_FAILED']);
+// Whether a saved view carries anything the operator entered or chose.
+function savedViewHoldsInput(view){return Boolean(view?.pendingMutation)||Object.keys(view?.fileSelections||{}).length>0||Object.values(view?.drafts||{}).some(draft=>draft&&(Object.hasOwn(draft,'checked')?draft.checked===true:Array.isArray(draft.value)?draft.value.length>0:String(draft.value??'')!==''));}
 function rememberPresentedEntry(){try{sessionStorage.setItem(PRESENTED_ENTRY_KEY,JSON.stringify({entryId:displayedHistoryEntryId,jobId:current.job.JOB_ID,projectSha256:current.projectSha256||null}));}catch{try{sessionStorage.removeItem(PRESENTED_ENTRY_KEY);}catch{}}}
 function presentedEntryBeforeReload(){try{return JSON.parse(sessionStorage.getItem(PRESENTED_ENTRY_KEY));}catch{return null;}}
 const VIEW_NAVIGATION_CONTROL_IDS=new Set(['stage-picker','operation-picker','run-slot-picker','history-project','history-version']);
-function isWorkflowDraftControl(node){return Boolean(node)&&node.type!=='file'&&node.type!=='password'&&!VIEW_NAVIGATION_CONTROL_IDS.has(node.id);}
+// The physical performer's statement is given in the page when the evidence is
+// exported. It is never saved with a view, so no reload, restore or imported
+// view can tick it.
+const PERFORMER_STATEMENT_CONTROL_IDS=new Set(['mobile-physical-device-assertion']);
+function isWorkflowDraftControl(node){return Boolean(node)&&node.type!=='file'&&node.type!=='password'&&!VIEW_NAVIGATION_CONTROL_IDS.has(node.id)&&!PERFORMER_STATEMENT_CONTROL_IDS.has(node.id);}
 function captureView(){
  const drafts={};
  for(const node of document.querySelectorAll('#screen input,#screen textarea,#screen select')){
@@ -869,7 +876,9 @@ function applySavedView(view,{position=true}={}){
  if(!view)return;
  for(const key of Object.keys(fileSelectionDrafts))delete fileSelectionDrafts[key];Object.assign(fileSelectionDrafts,clone(view.fileSelections||{}));
  const fileStatus=$('#response-file-status');if(fileStatus)fileStatus.textContent=responseSelectionLabel();
- for(const [selector,draft] of Object.entries(view.drafts||{})){let node;try{node=document.querySelector(selector);}catch{continue;}if(!node||node.type==='file'||node.type==='password')continue;if(node.multiple&&Array.isArray(draft.value)){for(const option of node.options)option.selected=draft.value.includes(option.value);}else node.value=String(draft.value??'');if(['checkbox','radio'].includes(node.type))node.checked=Boolean(draft.checked);}
+ for(const [selector,draft] of Object.entries(view.drafts||{})){let node;try{node=document.querySelector(selector);}catch{continue;}if(!node||node.type==='file'||node.type==='password'||PERFORMER_STATEMENT_CONTROL_IDS.has(node.id))continue;if(node.multiple&&Array.isArray(draft.value)){for(const option of node.options)option.selected=draft.value.includes(option.value);}else node.value=String(draft.value??'');if(['checkbox','radio'].includes(node.type))node.checked=Boolean(draft.checked);}
+ // The device comparison reads the target box, which a saved view fills only now.
+ if(Object.hasOwn(view.drafts||{},'#mobile-acceptance-target-json'))paintMobileDeviceFacts();
  if(position)requestAnimationFrame(()=>window.scrollTo(Number(view.scrollX||0),Number(view.scrollY||0)));
 }
 function entryUrl(entry){const url=new URL(location.href);url.searchParams.set('project',entry.jobId);url.searchParams.set('version',entry.checkpointId);url.searchParams.set('stage',String(entry.view.activeStage));url.searchParams.set('view',entry.view.activeView);return url;}
@@ -1041,9 +1050,13 @@ async function initializeHistoryNavigation(){
  // last presented another entry of the project, against the head still stored.
  try{if(entry){
   const presented=presentedEntryBeforeReload(),own=entry.jobId===current.job.JOB_ID;
-  if(own&&entry.checkpointId!==historyState.activeId&&presented?.entryId&&presented.entryId!==entry.entryId&&presented.jobId===entry.jobId&&presented.projectSha256&&presented.projectSha256===current.projectSha256)await restoreHistoryVersion(entry.checkpointId,{jobId:entry.jobId,view:entry.view,traversal:true});
+  // The entry's own project is shown again. When its stored copy fails its
+  // integrity check, the version the entry names is restored from History, as
+  // a reload always did for a damaged project.
+  let damaged=false,unkept=null;
+  if(!own){try{current=await materializeProject({_unloaded:true,job:{JOB_ID:entry.jobId}});await loadAcceptanceSession();await refreshHistory();await refreshProjectStorage();}catch(error){if(!DAMAGED_PROJECT_CODES.has(error.code))throw error;damaged=true;}}
+  if(damaged||(own&&entry.checkpointId!==historyState.activeId&&presented?.entryId&&presented.entryId!==entry.entryId&&presented.jobId===entry.jobId&&presented.projectSha256&&presented.projectSha256===current.projectSha256))await restoreHistoryVersion(entry.checkpointId,{jobId:entry.jobId,view:entry.view,traversal:true});
   else{
-   if(!own){current=await materializeProject({_unloaded:true,job:{JOB_ID:entry.jobId}});await loadAcceptanceSession();await refreshHistory();await refreshProjectStorage();}
    // A saved view is shown only with the work it was captured against.
    const retained=id=>historyState.entries?.find(row=>row.id===id),work=id=>{const saved=retained(id);return saved?saved.workSha256||saved.projectSha256:null;},stale=entry.checkpointId!==historyState.activeId;
    let savedView=entry.view;
@@ -1051,7 +1064,9 @@ async function initializeHistoryNavigation(){
     // What the page had not finished saving stays recoverable in History,
     // against the exact version it was entered on; nothing is activated.
     const source=retained(entry.checkpointId),viewSha256=globalThis.closedLoopHash.sha256Value(entry.view);
-    if(source&&!historyState.entries.some(row=>row.projectSha256===source.projectSha256&&row.viewSha256===viewSha256)){await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedStateSha256:source.projectSha256,view:entry.view});await refreshHistory();}
+    if(source&&!historyState.entries.some(row=>row.projectSha256===source.projectSha256&&row.viewSha256===viewSha256)){try{await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedStateSha256:source.projectSha256,view:entry.view});}catch(error){unkept=error;}await refreshHistory();}
+    // Input History cannot hold against its own version is reported, never dropped silently.
+    else if(!source&&savedViewHoldsInput(entry.view)&&!historyState.entries.some(row=>row.viewSha256===viewSha256))unkept=new Error('That version is no longer retained in History.');
     // The entry keeps its own stage and position inside the active version,
     // whose drafts are shown only on the stage and view they were saved on.
     const active=await projectStore.readHistoryView?.(current.job.JOB_ID),position={activeView:entry.view.activeView,activeStage:entry.view.activeStage,scrollX:entry.view.scrollX,scrollY:entry.view.scrollY};
@@ -1060,6 +1075,7 @@ async function initializeHistoryNavigation(){
    displayedHistoryEntryId=entry.entryId;const restoredEntryView=selectSavedView(savedView)||savedView;
    if(stale&&historyState.activeId)writeBrowserEntry(historyState.activeId,restoredEntryView||captureView(),{replace:true});else rememberPresentedEntry();
    render();applySavedView(restoredEntryView);
+   if(unkept)reportActionFailure(new Error('The saved view could not be restored. Your current project is preserved and History is available. What was entered on an earlier version in this tab could not be kept. '+String(unkept.message||unkept)));
   }
  }
  else if(version){if(!jobId)throw new Error('A saved-version link must identify its project.');await restoreHistoryVersion(version,{jobId,traversal:true});writeBrowserEntry(version,captureView(),{replace:true});}
