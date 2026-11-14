@@ -1,0 +1,708 @@
+[
+  {
+    "id": "m00",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed on the pinned bytes: objective A + LF + NBSP + LF + B emits only lines 1 and 3; DESIRED_SOURCE_COUNT=3 produces rawValueText=\"3\". The canonical job value remains numeric. The current human-unit hash also uses the text projection, so changing only trim would not implement the cited typed source-value contract.",
+    "specificationText": [
+      "L426: \"For human text and string-valued structured human input, CRLF, CR and LF delimit physical lines. Retain original line positions. Emit each line containing a character other than U+0009–U+000D or U+0020; if a nonempty string has no such line, emit that entire string as one unit. Empty strings, null and absent scalar values emit no content unit. Other scalar leaves emit one unit retaining their declared type and value. Original blank lines and exact original text remain available to the mandatory semantic reader even when the line projection emits no separate blank-line unit.\"",
+      "L436: \"- HUMAN_SCALAR: C({\"type\":t,\"value\":v}), where t is the declared scalar type and v its exact canonical value; no string coercion. Null/absent values remain excluded as above.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `if(!rawLine.trim())return;`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `enumerateInputLeaves(String(value),sourceLocation,kind,label,units,{inputVersion,extra});`"
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Leave the raw-unit representation unchanged in this branch. A complete typed-unit correction changes capture hashes and the assumptions of statement producers that consume rawValueText; existing accepted captures would cease to bind. Given the low direct impact, preserved original values, and prohibition on migration, an isolated partial unit-format change is not worth that compatibility risk. This records a real deviation, not conformance.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m01",
+    "outcome": "VERIFY_ONLY",
+    "whatIsActuallyTrue": "Confirmed using actual BOM-bearing bytes and Blob.text(): a 15-byte BOM + gamma/delta file produces only its inventory with WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION. The otherwise identical non-BOM control produces two content units. Decoding loses three BOM bytes before the equality check; original bytes are not lost from the artifact.",
+    "specificationText": [
+      "L428: \"For every supplied artifact occurrence, emit one inventory unit. Where exact bytes are valid UTF-8 and the text projection re-encodes to those exact bytes, also emit physical content units: scan left to right, treating CRLF as one terminator and otherwise CR, LF or form feed as a terminator; each unit contains the span through its terminator. Retain every nonempty span, including blank lines; emit a final unterminated span if present, but no zero-length trailing span. Coordinates start at page 1/line 1; form feed increments page and resets line to 1, other terminators increment line. BOM bytes, if present, remain part of the exact projection, not silently removed. This rule is accounting, not a claim that every UTF-8 artifact's media semantics have been parsed.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `text:await file.text()`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `const valid=new TextEncoder().encode(source.text).length===byteSize&&hash.sha256Text(source.text)===sha256;`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "The packet explicitly reserves this attach-time correction for the main work. No code changed for this finding.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m02",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The proposal renderer read a nonexistent top-level extractedStatements array. It now flattens units[].extractedStatements for the displayed count. The actual rendering function is tested with ten statements across two units, a zero-statement unit, and an empty unit set.",
+    "specificationText": [
+      "L139: \"- counts, gates, convergence, release, and artifact identity are application-calculated;\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `stageOneIntents=safe(stageOneCaptured?.extractedStatements)`",
+      "Patched app-core.js: `stageOneIntents=stageOneAccounting.flatMap(unit=>safe(unit?.extractedStatements))`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "The acceptance summary must report the captured statements accurately without making the operator inspect JSON.",
+    "commit": "09689b0a93e04ea2144293284d882a39c4dd2ed1",
+    "filesChanged": [
+      "app-core.js",
+      "verify-stage01-intake-closure.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-stage01-intake-closure.mjs",
+      "oracle": "INTAKE_STATEMENT_COUNT_ORACLE; exact actual proposal rendering, counts 10/0/0.",
+      "shownToFailOnOldCodeBy": "The current verifier was copied into a detached checkout of ef78c7928f6f35ed6ff4be91abe081c35b371235 with every runtime file unchanged. See the base regression command/result in checksRun. INTAKE_STATEMENT_COUNT_ORACLE"
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no; display-only calculation, no project or backup mutation.",
+    "checksRun": [
+      {
+        "command": "node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.115
+      },
+      {
+        "command": "node --check verify-stage01-intake-closure.mjs",
+        "exitCode": 0,
+        "seconds": 0.073
+      },
+      {
+        "command": "node verify-stage01-intake-closure.mjs",
+        "exitCode": 0,
+        "seconds": 8.786
+      },
+      {
+        "command": "cd ../base-proof && node verify-stage01-intake-closure.mjs",
+        "exitCode": 1,
+        "seconds": 0.653
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run.",
+      "Full prohibited suites and identity-pin consumers were not run. Targeted verifiers did not require pin updates; integration must recompute runtime identity pins. No pins, specification files, dated files or stored evidence were changed."
+    ]
+  },
+  {
+    "id": "m03",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed amplification: one 1,048,576-character text artifact and eleven title versions leave eleven full text copies inside inputVersions, plus the live copy; serialized project length was 12,666,607 characters. This does not prove duplicate blob-store rows: the duplication is the exact text projection in version payloads.",
+    "specificationText": [
+      "L287: \"2. store each supplied file's actual bytes once;\"",
+      "L295: \"Store-once refers to physical byte storage: identical bytes may share one stored blob. Canonical artifact identity is per supplied occurrence and role — the same bytes supplied again, or under a different filename or role, remain distinct ARTIFACT_ID records referencing shared storage. Deduplication never merges canonical artifact records.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `suppliedArtifactText:clone(project.projectData.userEntered?.suppliedArtifactText||{})`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `project.projectData.inputVersions.push(record);`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `suppliedArtifactText[stored.artifactId]={...metadata,text:await file.text()}`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Deleting historical text copies would change version payload hashes, historical stage projections and backup bytes. A sound reference-based design must preserve synchronous unit enumeration and version restoration, not simply drop the cache. No storage redesign or migration is introduced in this concurrent narrow branch; the demonstrated phone-storage cost remains unresolved.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m04",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed through actual proposal admission, acceptance and synthetic current intent confirmation: a small supplied file disposed NO_PROJECT_RELEVANT_INFORMATION completes Stage 01 with SEMANTIC_CHALLENGE_STATUS=NOT_REQUESTED. Existing uncovered-unit and inaccessible checks block their respective cases. A trial change for exclusions, uncertainty and operator requests was removed after stored handoff tests exposed affected-work confirmation and governing-content identity failures. The exit-1 review-subject check in this row is the discarded trial, not the final branch; the unchanged final review path passes in the m10/m11 rows.",
+    "specificationText": [
+      "L420: \"The unitization contract explicitly defines treatment of comments, annotations, tracked changes, metadata, embedded objects, inaccessible content, and unsupported formats. A supported subdivision cannot be replaced by one whole-file unit merely to make coverage vacuous. SEMANTIC_CHALLENGE_LIMITS/1 triggers a challenge when any one of these thresholds is exceeded: 1,048,576 stored bytes in one text or document artifact; 100 mechanically countable pages; 20 supplied files or archive members; 500 raw units; or 5,242,880 aggregate supplied bytes. A material uncovered unit, broad exclusion, INACCESSIBLE_OR_BLOCKED material, material uncertainty, contradiction, or operator request triggers regardless of size. These limits are centralized, versioned, and acceptance-tested and may be lowered but not raised without a new contract-profile identity.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `if(supplied.length>limits.maxSuppliedFiles||`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `requested=new Set(history.filter(c=>policy.reviewOperations.includes(c.operation)).map(c=>c.operation))`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `if(disposition==='INACCESSIBLE_OR_BLOCKED')reasons.push(`Stage 01 intake unit ${id} is inaccessible or blocked and cannot satisfy Stage 01 completion.`);`"
+    ],
+    "reachableInNormalUse": "ONLY_IF_AGENT_MISBEHAVES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Do not ship the trial trigger patch: it changed review readiness during reservation/export and made the exact handoff fail its disclosure identity check. Preserving the current working handoff is preferable to a patch that makes good phone input unexportable or adds an unintended confirmation. The trigger must be integrated at a stable lifecycle boundary with current-materiality semantics; no final runtime change for this finding. The risk was observed, not hypothetical.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      },
+      {
+        "command": "node verify-stage01-review-subject.mjs",
+        "exitCode": 1,
+        "seconds": 6.437
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m05",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed eight additional ORIGINAL_USER_INPUT units after a withdrawal: action, artifactId, filename, historyEventId, operatorLabel, reason, schema and sha256. Application bookkeeping is misclassified as human input. Withdrawal communication is intentional. The cited clauses do not independently prohibit sharing a withdrawal filename or reason, and privacy of retained original bytes is not a promise that withdrawal metadata is absent.",
+    "specificationText": [
+      "L127: \"- every field has one declared producer;\"",
+      "L424: \"The unit universe is structural accounting. Retain the exact originating input and artifact bytes; no normalized projection replaces them or asserts inspection. Each unit binds the input version, supplied occurrence, exact structural location and source-value hash. Enumerate roots in their retained source occurrence order; within a structured value visit arrays in index order and object keys in unsigned Unicode-scalar order. A canonical mirror of the same originating field is visited only once, using the originating field; separately supplied equal values are separate occurrences.\"",
+      "L426: \"For human text and string-valued structured human input, CRLF, CR and LF delimit physical lines. Retain original line positions. Emit each line containing a character other than U+0009–U+000D or U+0020; if a nonempty string has no such line, emit that entire string as one unit. Empty strings, null and absent scalar values emit no content unit. Other scalar leaves emit one unit retaining their declared type and value. Original blank lines and exact original text remain available to the mandatory semantic reader even when the line projection emits no separate blank-line unit.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `enumerateInputLeaves(nonMirroredUserEntered,'projectData.userEntered','ORIGINAL_USER_INPUT','Original user input',units,{inputVersion});`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `change={schema:'closed-loop-supplied-input-change/1',action:'WITHDRAW',artifactId,filename:original.filename,sha256:original.sha256,replacementArtifactId,reason,operatorLabel,historyEventId:event.eventId}`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 prompt-engine.js: `The application intake manifest contains explicit human withdrawal/replacement facts.`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Retain the existing withdrawal context in this branch. Dropping the entire structure would also drop real human withdrawal authority; relabeling or selectively enumerating it changes manifest identities and invalidates previously accepted withdrawal captures. That change belongs with the coherent raw-unit correction, not a metadata-hiding patch that could make the reader use withdrawn material. No privacy guarantee beyond the cited text is inferred.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m06",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed beyond accounting alone: a capture whose units are UNRESOLVED_HUMAN_AUTHORITY and statements UNRESOLVED_HUMAN_ONLY, with no humanInputRequests, was admitted, accepted and reached a complete Stage 01 gate after synthetic intent confirmation. Confirmation of intent is not proof that those individual issues were asked or deferred.",
+    "specificationText": [
+      "L408: \"- a required human-only issue was neither asked nor explicitly deferred;\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `const statements=safe(unit?.extractedStatements);if(!noStatementDisposition&&!statements.length)`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `function unresolvedHumanRequests(project,stage){return safe(project?.projectData?.humanInputRequests).filter(request=>Number(request.stage)===Number(stage)&&upper(request.status||'OPEN')==='OPEN'&&request.blocking!==false);}`"
+    ],
+    "reachableInNormalUse": "ONLY_IF_AGENT_MISBEHAVES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "The existing capture carries no authoritative per-issue link to an asked question or human-approved deferral. An agent-set asked/deferred flag would falsely certify human action; requiring every user to re-answer an external conversation would add blanket human work. No such workaround is introduced. A complete correction needs a scoped application-owned linkage to the existing confirmation/request records. This remains a real completion gap, not an acceptance claim.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m07",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Partly confirmed. The standalone transport naming helper is unused, prompts request response.json, and the package instruction member records mediaType text/plain even though its Blob type has charset=utf-8. However instruction.txt and response.json inside ZIPs are explicitly the specified canonical package paths; their presence in unzip output is not itself a transport-name violation. The outer ZIP is the consolidated handoff.",
+    "specificationText": [
+      "L839: \"The current prompt-file contract is UTF-8 without BOM, LF line endings, no implicit line-ending conversion, no wrapper or header bytes outside the generated body, and a final newline required. Its media type is text/plain;charset=utf-8. Its canonical package path is `instruction.txt`. Its exported transport filename is <JOB_ID>_<STAGE_TWO_DIGITS>_<OPERATION>_<INSTRUCTION_ID>.txt after closed-loop-filename/1 normalization. The application preview is decoded from those authoritative bytes. Clipboard copy is optional and nonauthoritative and cannot create a second prompt identity.\"",
+      "L845: \"Every external final response is returned as one UTF-8 JSON file with media type application/json, canonical package path `response.json`, and exported transport filename <JOB_ID>_<STAGE_TWO_DIGITS>_<OPERATION>_<OPERATION_RESERVATION_ID>_RESPONSE.json after closed-loop-filename/1 normalization. The application selects and hashes the actual file bytes before parsing. Pasted response text is not an authoritative transport and cannot be required for completion. Any additional returned artifacts are separate manifest-bound files mapped through attachment slots.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `function promptTransportFilename(record,stage)`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 project-store.js: `addMember('instruction.txt',new Blob([exactPrompt],{type:'text/plain;charset=utf-8'}),{artifactId:instruction.instructionId,filename:'instruction.txt'`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 project-store.js: `sha256:fullTextSha256,mediaType:'text/plain'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Keep the consolidated ZIP contract and canonical member names. Implementing separate transport aliases requires coordinated package/member metadata, producer wording and inbound recognition while retaining canonical names and disclosure hashes. Merely renaming members would violate the same specification and risk phone ingestion. The media-type metadata discrepancy and standalone naming omission remain recorded; no new exports or human steps are added.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [],
+    "notRun": [
+      "Standalone browser download and response-name round trip were not run.",
+      "Recorded evidence downloads were not modified or treated as current proof."
+    ]
+  },
+  {
+    "id": "m08",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed: the Stage 01 definition and Stage 03 summary callback passes null as semanticLeaves path; location is null and classification UNCLASSIFIED. The experiment also emitted NONE as obligations. Items lack the required explicit per-item value hash, research version and current-scope status; captured material statements use the human-authority origin. Full tracked unresolved coverage was established by code inspection only.",
+    "specificationText": [
+      "L725: \"- tracked unresolved or blocked obligations.\"",
+      "L733: \"Every obligation receives:\"",
+      "L734: \"- stable identity;\"",
+      "L735: \"- origin class;\"",
+      "L736: \"- source identity;\"",
+      "L737: \"- source location;\"",
+      "L738: \"- raw or canonical value hash;\"",
+      "L739: \"- current input/source/research version;\"",
+      "L740: \"- provenance;\"",
+      "L741: \"- current-scope status.\"",
+      "L744: \"Material-origin obligations derive from Stage 01's inspected supplied-material extraction and artifact provenance.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `items.push({obligationId,text:value,origin,classification,provenance:clone(provenance),sourceIdentity:sourceIdentity||null,evidenceRefs:[...new Set(safe(evidenceRefs).map(String))]});`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `semanticLeaves(stageOne[field],(text,location)=>add(text,'STAGE01_ACCEPTED_JOB_DEFINITION',{field,location,inputVersion}),null,[],'STAGE01_JOB_DEFINITION')`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `add(statement?.text,'STAGE01_CAPTURED_HUMAN_AUTHORITY'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "A partial argument fix changes provenance, which participates in obligationId, breaking existing Stage 04 requirement/disposition references while leaving the rest of the required union incomplete. Under the no-migration/no-second-manifest constraints, that compatibility cost is not justified for a partial correction. Leave the function unchanged here and record the exact defects for a coordinated manifest-identity correction.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  },
+  {
+    "id": "m09",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Accounting now permits requirements and distinct non-requirement dispositions for the same obligation. Duplicate copies of the same disposition still fail. Retained nonnormative context may omit its reason; inapplicable and blocked still require a nonempty string. The producer contract and completion prose match. This changes accounting coverage, not the separate unresolved/blocker completion rules.",
+    "specificationText": [
+      "L749: \"For every obligation o in the application-generated input set:\"",
+      "L750: \"o must map to exactly one or more of:\"",
+      "L751: \"- one or more atomic requirements;\"",
+      "L752: \"- retained nonnormative context;\"",
+      "L753: \"- explicitly inapplicable with reason;\"",
+      "L754: \"- blocked with reason.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `if(mappings.length&&choices.length)reasons.push(`Stage 04 obligation ${id} is both mapped to requirement(s) and given a non-requirement disposition.`);`",
+      "Patched workflow-engine.js: `if(new Set(choices.map(choice=>choice.disposition)).size!==choices.length)`",
+      "Patched workflow-schema.js: `reasonRequiredDispositions:Object.freeze(['inapplicable','blocked'])`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Do not force a compound obligation into a falsely exclusive account. Preserve traceability and the reason/type/duplicate checks while admitting the combinations the specification permits.",
+    "commit": "9435224e217c8cb2c5a402a7cc09da625cce8aa4",
+    "filesChanged": [
+      "prompt-engine.js",
+      "verify-one-time-intent-intake.mjs",
+      "workflow-engine.js",
+      "workflow-schema.js"
+    ],
+    "regression": {
+      "verifier": "verify-one-time-intent-intake.mjs",
+      "oracle": "OBLIGATION_MULTIPLE_PATHS_ORACLE, OBLIGATION_INVALID_PATH_ORACLE, OBLIGATION_CONTEXT_REASON_ORACLE; positive combinations and negative duplicate/type/reason controls.",
+      "shownToFailOnOldCodeBy": "The current verifier was copied into a detached checkout of ef78c7928f6f35ed6ff4be91abe081c35b371235 with every runtime file unchanged. See the base regression command/result in checksRun. OBLIGATION_MULTIPLE_PATHS_ORACLE"
+    },
+    "testsConverted": [],
+    "refusalChanges": [
+      "Removed the both-mapped-and-disposition refusal.",
+      "Duplicate refusal now applies to repeated disposition values, not distinct permitted dispositions; its message is unchanged.",
+      "Retained nonnormative context no longer receives missing/empty-reason refusals. Wrong reason types remain rejected. Inapplicable/blocked reason errors keep their existing wording and order."
+    ],
+    "storedResultsChanged": "On recalculation, Stage 04 accounting coverage can become complete for stored obligation sets combining mappings with distinct dispositions or context without a reason. Their gate/derived completeness may change only if no other gate blocks. Existing accepted identities and project payloads are not migrated; exported backups of an unchanged state are not rewritten. Newly generated Stage 04 response-contract hashes change.",
+    "checksRun": [
+      {
+        "command": "node --check prompt-engine.js",
+        "exitCode": 0,
+        "seconds": 0.058
+      },
+      {
+        "command": "node --check verify-one-time-intent-intake.mjs",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "node --check workflow-engine.js",
+        "exitCode": 0,
+        "seconds": 0.086
+      },
+      {
+        "command": "node --check workflow-schema.js",
+        "exitCode": 0,
+        "seconds": 0.071
+      },
+      {
+        "command": "node verify-one-time-intent-intake.mjs",
+        "exitCode": 0,
+        "seconds": 1.893
+      },
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "cd ../base-proof && node verify-one-time-intent-intake.mjs",
+        "exitCode": 1,
+        "seconds": 1.808
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run.",
+      "Full prohibited suites and identity-pin consumers were not run. Targeted verifiers did not require pin updates; integration must recompute runtime identity pins. No pins, specification files, dated files or stored evidence were changed."
+    ]
+  },
+  {
+    "id": "m10",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Stages 02 and 03 now receive exact current human fields in the typed projectAuthorityBasis data. A generated-prompt regression parses inline and materialized context members and compares objective, authorities, prohibitions, capabilities and numeric desired count to the original job fields. Saved Stage 02/03 generation epochs were advanced to require fresh instructions.",
+    "specificationText": [
+      "L682: \"Stage 02 MUST create one current SOURCE_SEARCH_CONTRACT defining the project and subject scope, jurisdiction or system scope where applicable, source classes considered, locations and repositories searched, queries or strategies, date or version cutoff, exclusions, access limitations, search performer and capability, execution evidence, unresolved discovery risk, and adequacy rationale. The initial search universe derives from the Stage 01 objective, known authorities, jurisdiction or system scope, a versioned source-class checklist, and every supplied reference.\"",
+      "L806: \"6. include every current stage-relevant input required to complete the work;\"",
+      "L807: \"7. preserve exact values and identities;\"",
+      "L809: \"9. never reference inaccessible application state as though the agent can see it;\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 prompt-engine.js: `(Number(stage)<=3?false:carryForwardHumanFields.has(name))`",
+      "Patched prompt-engine.js: `(Number(stage)===1?false:carryForwardHumanFields.has(name))`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Source discovery and research must see the actual governing human input instead of relying only on a previous semantic paraphrase. Existing reviewer isolation branches remain intact.",
+    "commit": "a709d199ab763346cf53d20165bdcce9fddc029d",
+    "filesChanged": [
+      "prompt-engine.js",
+      "verify-stage01-review-subject.mjs",
+      "verify-user-prompt-invariants.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-user-prompt-invariants.mjs",
+      "oracle": "EARLY_STAGE_EXACT_AUTHORITY_ORACLE: parse actual generated inline/attached data and compare original values at both stages.",
+      "shownToFailOnOldCodeBy": "The current verifier was copied into a detached checkout of ef78c7928f6f35ed6ff4be91abe081c35b371235 with every runtime file unchanged. See the base regression command/result in checksRun. EARLY_STAGE_EXACT_AUTHORITY_ORACLE"
+    },
+    "testsConverted": [
+      "verify-stage01-review-subject.mjs: expected Stage 02 generation epoch updated to closed-loop-prompt-engine/source-authority/2; the review, stored-package and stale-generation checks remain active."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "Existing Stage 02/03 saved prompt bodies and receipts remain retained. They become obsolete generation epochs for new handoffs and must be regenerated through the existing path; accepted captures and canonical source/research records are not migrated. New context signatures and body hashes change.",
+    "checksRun": [
+      {
+        "command": "node --check prompt-engine.js",
+        "exitCode": 0,
+        "seconds": 0.058
+      },
+      {
+        "command": "node --check verify-stage01-review-subject.mjs",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "node --check verify-user-prompt-invariants.mjs",
+        "exitCode": 0,
+        "seconds": 0.067
+      },
+      {
+        "command": "node verify-user-prompt-invariants.mjs",
+        "exitCode": 0,
+        "seconds": 2.699
+      },
+      {
+        "command": "cd ../base-proof && node verify-user-prompt-invariants.mjs",
+        "exitCode": 1,
+        "seconds": 1.388
+      },
+      {
+        "command": "node --check verify-user-prompt-invariants.mjs",
+        "exitCode": 0,
+        "seconds": 0.056
+      },
+      {
+        "command": "node verify-stage01-review-subject.mjs",
+        "exitCode": 0,
+        "seconds": 37.045
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run.",
+      "Full prohibited suites and identity-pin consumers were not run. Targeted verifiers did not require pin updates; integration must recompute runtime identity pins. No pins, specification files, dated files or stored evidence were changed."
+    ]
+  },
+  {
+    "id": "m11",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "procedureFor now appends the existing stage augmentation before the invariant, so the source-count instruction reaches both Stage 02 COMPLETE and SEARCH_ADEQUACY_REVIEW. The previously disconnected Stage 05, 09 and 14 augmentations also reach their active procedures. Conditional deferred execution still takes its original early return. Affected normal-operation epochs were advanced.",
+    "specificationText": [
+      "L684: \"DESIRED_SOURCE_COUNT is advisory only and MUST NOT cap or exclude a controlling source. Narrowing a release-bearing search universe requires explicit reasoning and an independent search-adequacy review. NO_APPLICABLE_EXTERNAL_SOURCE is permitted only after the bounded search was executed, every discovered candidate source received a disposition, the independent adequacy review accepted the procedure, and no material unresolved discovery risk remains.\"",
+      "L798: \"prompt-engine.js is the only prompt authority.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 prompt-engine.js: `const combined=[procedure,invariant].filter(Boolean).join('\\n');`",
+      "Patched prompt-engine.js: `const combined=[procedure,procedureAugmentation[stage],invariant].filter(Boolean).join('\\n');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Use the existing single procedure authority to deliver its intended instructions; do not add a parallel prompt or a numeric source cap.",
+    "commit": "d7e3782e4f8cafa7b1dcd23c37a3558fd8f89bb3",
+    "filesChanged": [
+      "prompt-engine.js",
+      "verify-prompt-semantics.mjs",
+      "verify-stage01-review-subject.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-prompt-semantics.mjs",
+      "oracle": "ACTIVE_PROCEDURE_AUGMENTATION_ORACLE: active Stage 02 author/reviewer procedures and Stage 05/09/14 procedures include their respective governing clauses.",
+      "shownToFailOnOldCodeBy": "The current verifier was copied into a detached checkout of ef78c7928f6f35ed6ff4be91abe081c35b371235 with every runtime file unchanged. See the base regression command/result in checksRun. ACTIVE_PROCEDURE_AUGMENTATION_ORACLE"
+    },
+    "testsConverted": [
+      "verify-stage01-review-subject.mjs: Stage 02 generation pin advances from source-authority/1 to source-authority/2 so cached pre-augmentation instructions are not current."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "Old normal-operation Stage 02/05/09/14 instructions remain stored but their old generation versions require regeneration for new handoffs. Deferred execution version selection remains unchanged. No accepted records or backups are rewritten.",
+    "checksRun": [
+      {
+        "command": "node --check prompt-engine.js",
+        "exitCode": 0,
+        "seconds": 0.058
+      },
+      {
+        "command": "node --check verify-prompt-semantics.mjs",
+        "exitCode": 0,
+        "seconds": 0.051
+      },
+      {
+        "command": "node --check verify-stage01-review-subject.mjs",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "node verify-prompt-semantics.mjs",
+        "exitCode": 0,
+        "seconds": 86.568
+      },
+      {
+        "command": "cd ../base-proof && node verify-prompt-semantics.mjs",
+        "exitCode": 1,
+        "seconds": 0.283
+      },
+      {
+        "command": "node verify-stage01-review-subject.mjs",
+        "exitCode": 0,
+        "seconds": 37.045
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run.",
+      "Full prohibited suites and identity-pin consumers were not run. Targeted verifiers did not require pin updates; integration must recompute runtime identity pins. No pins, specification files, dated files or stored evidence were changed."
+    ]
+  },
+  {
+    "id": "m12",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed ownership deviation: handoffActionPolicy authors instruction prose in workflow-engine.js, and comparison rules are sourced from workflow-schema.js. The prompt engine embeds these before producing the final body and hashing it. No post-generation body wrapper was found in these cited paths; the generated body identity still includes the prose.",
+    "specificationText": [
+      "L798: \"prompt-engine.js is the only prompt authority.\"",
+      "L825: \"25. match the exact prompt body exported, previewed, stored, hashed, and receipt-linked.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 workflow-engine.js: `instruction:stage===2&&!deferred?'Perform only read-only inspection of stage-authorized public sources and disposable report creation`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 prompt-engine.js: `${workflow.handoffActionPolicy(state,{stage,operation}).instruction}`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 prompt-engine.js: `schema.COMPARISON_MATERIALITY_CONTRACT.modes.AUTHOR.rule`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Moving or duplicating safety/action contract wording between owners would not itself improve the emitted instruction and risks divergence between the disclosed action policy and its instruction. Preserve the single existing policy consumer and exact body hashing in this branch. Literal single-file prose ownership remains nonconforming; no architectural cleanup is undertaken.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [],
+    "notRun": [
+      "No dedicated external-action execution test was run for this unchanged ownership finding."
+    ]
+  },
+  {
+    "id": "m13",
+    "outcome": "RECORDED_DECISION",
+    "whatIsActuallyTrue": "Confirmed: an unsaved preview is labeled authoritative in the toolbar although the introduction calls it unsaved. The base experiment produces different preview and reserved instruction text: preview has no package/reservation while the reserved record does. Saved display uses the stored string and a disclosed 65,536-character slice, not an asynchronous read/decode of the exported file. This does not establish a saved-file byte mismatch.",
+    "specificationText": [
+      "L825: \"25. match the exact prompt body exported, previewed, stored, hashed, and receipt-linked.\"",
+      "L839: \"The current prompt-file contract is UTF-8 without BOM, LF line endings, no implicit line-ending conversion, no wrapper or header bytes outside the generated body, and a final newline required. Its media type is text/plain;charset=utf-8. Its canonical package path is `instruction.txt`. Its exported transport filename is <JOB_ID>_<STAGE_TWO_DIGITS>_<OPERATION>_<INSTRUCTION_ID>.txt after closed-loop-filename/1 normalization. The application preview is decoded from those authoritative bytes. Clipboard copy is optional and nonauthoritative and cannot create a second prompt identity.\""
+    ],
+    "codeEvidence": [
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `preview={...prepared.project,revision:Number(current.revision||0)+1}`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `${esc(prompt.slice(0,DATA_VIEW_LIMITS.promptCharacters))}`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `characters · authoritative instruction preview`",
+      "Base ef78c7928f6f35ed6ff4be91abe081c35b371235 app-core.js: `This is an unsaved preview. Export the stage file package before sending anything to an agent; only the committed instruction identity is controlling.`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Leave the preview transport unchanged. Fixing only the label would not meet the cited authoritative-byte decoding requirement; moving file reads into rendering needs a bounded async loading/recovery path to avoid a new phone stall or a second source of instruction identity. The explicit unsaved warning and truncation notice already distinguish this view from the exported authority. The label inconsistency remains recorded, not declared fixed.",
+    "commit": null,
+    "filesChanged": [],
+    "regression": {
+      "verifier": "",
+      "oracle": "",
+      "shownToFailOnOldCodeBy": ""
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "no",
+    "checksRun": [
+      {
+        "command": "node assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 2.821
+      },
+      {
+        "command": "node --check assist-results/M1-reproduce.mjs",
+        "exitCode": 0,
+        "seconds": 0.264
+      }
+    ],
+    "notRun": [
+      "Browser reproduction and physical iPhone/Safari acceptance were not run."
+    ]
+  }
+]
