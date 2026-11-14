@@ -14,6 +14,8 @@ const schema=globalThis.closedLoopWorkflowSchema;
 const engine=globalThis.closedLoopWorkflowEngine;
 const prompts=globalThis.closedLoopPromptEngine;
 assert(core&&schema&&engine&&prompts,'Prompt-semantic runtime failed to load.');
+for(const [stage,operation,phrase] of [[2,'COMPLETE','source count is a search target'],[2,'SEARCH_ADEQUACY_REVIEW','source count is a search target'],[5,'COMPLETE','repeat the defect review'],[9,'COMPLETE','re-review the entire current instruction'],[14,'COMPLETE','trace causality backward']])assert(prompts.procedureFor(stage,operation).includes(phrase),'ACTIVE_PROCEDURE_AUGMENTATION_ORACLE: '+stage+'/'+operation+' omitted '+phrase);
+
 assert(core.WORKFLOW_ID==='mobile-closed-loop/30','Workflow identity changed.');
 assert(core.STAGE_COUNT===30,'Stage count changed.');
 assert(core.PROJECT_SCHEMA==='closed-loop-project/3','Project schema is not /3.');
