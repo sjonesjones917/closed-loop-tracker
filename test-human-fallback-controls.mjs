@@ -71,6 +71,17 @@ export async function verifyOptionalFallbackQuestions({sourceOverrides={}}={}){
  r.runtime.document={querySelector:()=>null,querySelectorAll:()=>[{dataset:{humanAnswer:required.requestId},type:'text',value:'500'},{dataset:{humanAnswer:optional.requestId},type:'text',value:''}]};
  await ui.save();assert.equal(r.runtime.optionalSaved.projectData.humanInputAnswers.length,1,'OPTIONAL_FALLBACK_BLANK_UI_ORACLE');
  const data=admit([question('data-optional')],true);assert.equal(data.projectData.humanInputRequests.length,1,'OPTIONAL_DATA_PROPOSAL_PRESERVED_ORACLE');assert.equal(data.projectData.humanInputRequests[0].blocking,false);assert.equal(data.projectData.humanInputRequests[0].status,'OPEN');assert.ok(render(data).html.includes('data-optional preference? (optional)'),'OPTIONAL_ONLY_PANEL_ORACLE');
+ const mixed=admit([question('required',true),question('blank'),question('answered'),question('omitted')]);
+ const [requiredQ,blankQ,answeredQ,omittedQ]=mixed.projectData.humanInputRequests;
+ for(const value of [undefined,null,''])assert.throws(()=>r.ingestion.answerHumanInput(mixed,{[requiredQ.requestId]:value}),e=>e.code==='INVALID_HUMAN_ANSWER');
+ for(const value of ['',null,undefined,[]]){
+  const input=r.copy(mixed);if(Array.isArray(value))input.projectData.humanInputRequests.find(q=>q.requestId===blankQ.requestId).answerType='MULTI_CHOICE';
+  const result=r.ingestion.answerHumanInput(input,{[requiredQ.requestId]:'500',[blankQ.requestId]:value,[answeredQ.requestId]:'blue'}),saved=result.project;
+  assert.equal(result.answeredCount,2,'OPTIONAL_UNANSWERED_NO_ASSERTION_ORACLE');
+  for(const q of [blankQ,omittedQ]){assert.equal(saved.projectData.humanInputAnswers.some(a=>a.requestId===q.requestId),false,'OPTIONAL_UNANSWERED_NO_RECORD_ORACLE');assert.equal(saved.projectData.userEntered.clarifications.some(a=>a.requestId===q.requestId),false);const closed=saved.projectData.humanInputRequests.find(row=>row.requestId===q.requestId);assert.equal(closed.status,'INVALIDATED','OPTIONAL_PROMPT_LIFECYCLE_ORACLE');assert.equal(closed.invalidatedBy,result.version.inputVersionId);}
+  assert.equal(saved.projectData.humanInputRequests.find(q=>q.requestId===answeredQ.requestId).status,'ANSWERED');
+  assert.doesNotMatch(saved.projectData.generatedPrompts.at(-1).prompt,/UNRESOLVED HUMAN INPUT REQUESTS/,'OPTIONAL_REPLACEMENT_PROMPT_ORACLE');
+ }
  return {passed:true,synthetic:true,actualBrowser:false};
 }
 if(process.argv.includes('--optional-questions'))console.log(JSON.stringify(await verifyOptionalFallbackQuestions()));
