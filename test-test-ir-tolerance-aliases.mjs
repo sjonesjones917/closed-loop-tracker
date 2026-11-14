@@ -130,7 +130,7 @@ export async function verifyTestIrToleranceAliases(runtime,hashValue){
 
  const previousCurrent='77e7b900e5f7f5ac66033564cc0cb4f323cc76b7f7dd95ac6d173c0f649f655d';
  const retainedPrior='21b4c97a596fecd7ec5dca7788ded488827ef71c0aee3a041f89bd19d0eede00';
- assert.equal(base.operationRegistrySha256,'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d','independently pinned current registry descriptor');
+ assert.equal(base.operationRegistrySha256,'4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f','independently pinned current registry descriptor');
  assert.notEqual(base.operationRegistrySha256,previousCurrent,'changed semantics require new identity');
  const retainedFields=spec=>({TEST_ID:'SYNTHETIC-TOLERANCE-IDENTITY',EXECUTION_MODE:'APPLICATION_DETERMINISTIC',REQUIRED_CAPABILITY:'CLOSED_LOOP_TEST_IR',EXECUTABLE_KIND:'TEST_IR',EXECUTABLE_SPEC_VERSION:base.version,EXECUTABLE_SPEC:spec,EXECUTABLE_SPEC_SHA256:hashValue(spec),EXECUTABLE_INPUT_BINDINGS:{}});
  let workerLaunches=0;class MustNotLaunch{constructor(){workerLaunches++;throw Error('stale tolerance definition reached worker');}}

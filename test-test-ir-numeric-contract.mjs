@@ -12,7 +12,7 @@ export async function verifyTestIrNumericContract(runtime,hashValue){
  const bytes=fs.readFileSync(new URL('./verification/test-ir-numeric-contract-cases.json',import.meta.url));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),'fe706bc12f8458d4272092a97ad66baa4172716243f5f175443655cd5da9ca94','Numeric fixture identity');
  const fixture=JSON.parse(bytes);assert.equal(fixture.population,173);assert.equal(fixture.cases.length,173);
- const current='aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',prior='21b4c97a596fecd7ec5dca7788ded488827ef71c0aee3a041f89bd19d0eede00';
+ const current='4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f',prior='21b4c97a596fecd7ec5dca7788ded488827ef71c0aee3a041f89bd19d0eede00';
  assert.equal(runtime.OPERATION_REGISTRY_SHA256,current,'Independent current numeric registry identity');
  const base={version:runtime.SPEC_VERSION,languageVersion:runtime.TEST_IR_LANGUAGE_VERSION,operationRegistryVersion:runtime.OPERATION_REGISTRY_VERSION,operationRegistrySha256:current};
  const execute=spec=>runtime.execute({spec,metadata:{bindings:{}}}),cases=[];

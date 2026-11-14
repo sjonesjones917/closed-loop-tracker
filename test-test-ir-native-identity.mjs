@@ -261,7 +261,7 @@ export async function verifyNativeInputRuntimeRecording({sourceOverrides={}}={})
  const steps=[],add=(op,inputs)=>{const stepId='S'+String(steps.length+1).padStart(3,'0');steps.push({stepId,op,inputs});return stepId;};
  for(const file of files){const loaded=add('LOAD_ARTIFACT',{binding:{bindingRef:file.binding}}),read=add('READ_BYTES',{artifact:{stepRef:loaded,output:'artifact'}}),digest=add('HASH_SHA256',{bytes:{stepRef:read,output:'bytes'}});add('ASSERT_EQ',{actual:{stepRef:digest,output:'sha256'},expected:{literal:file.sha256}});}
  const job=add('LOAD_ARTIFACT',{binding:{bindingRef:'JOB'}}),last=add('ASSERT_EQ',{actual:{stepRef:job,output:'artifact'},expected:{literal:p.job.JOB_ID}});
- const spec={version:'closed-loop-test-spec/1',languageVersion:'closed-loop-test-ir-language/1',operationRegistryVersion:'closed-loop-test-ir-operations/1',operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',steps,result:{stepRef:last,output:'assertion'}};
+ const spec={version:'closed-loop-test-spec/1',languageVersion:'closed-loop-test-ir-language/1',operationRegistryVersion:'closed-loop-test-ir-operations/1',operationRegistrySha256:'4ab2d3b3800b32fbf9fe5acc1a6b5daaee49e3d0bbbe10d3416732cbd4fdfa7f',steps,result:{stepRef:last,output:'assertion'}};
  for(const [key,value]of Object.entries({EXECUTABLE_SPEC:spec,EXECUTABLE_SPEC_SHA256:h.sha256Value(r.copy(spec)),EXECUTABLE_INPUT_BINDINGS:bindings,ARTIFACT_REQUIREMENTS:'Exact registered UTF-8 and binary artifacts.'}))test.fields[key]=test[key]=r.copy(value);
  e.refreshRecordHashes(test,'tests');
  // Extract the existing normal input owner, without executing an app UI shell
