@@ -1,0 +1,278 @@
+[
+  {
+    "outcome": "FIXED",
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "id": "P4",
+    "whatIsActuallyTrue": "The accepted source-search contract had typed free lists but no shared closed checklist. The author and independent reviewer now receive one frozen, versioned seven-class checklist and the six stopping criteria in COMPLETE, SEARCH_ADEQUACY_REVIEW and RECONCILE_SOURCE_SEARCH. Each class must be considered or explicitly excluded with reasoning, and review must check every class and criterion by name. Existing admission rules and the independent review gate remain unchanged.",
+    "specificationText": [
+      "L686: \"The versioned source-class checklist derives from the closed generic class set\"",
+      "L686: \"Search completion without every declared criterion is invalid.\""
+    ],
+    "codeEvidence": [
+      "workflow-schema.js: `SOURCE_CLASS_CHECKLIST=Object.freeze` and `SOURCE_SEARCH_STOPPING_CRITERIA=Object.freeze`",
+      "prompt-engine.js: `function sourceSearchExecutionBlock(stage)` supplies the shared checklist and criteria.",
+      "workflow-schema.js: `function sourceSearchContractIssues(fields)` is unchanged."
+    ],
+    "reason": "A single named checklist makes both search and independent review systematic without requiring human work or retroactively rejecting accepted contracts. The independent reviewer remains responsible for semantic adequacy.",
+    "commit": "e9c8268f98fff56069d00cbbacbdf6596a11edb1",
+    "filesChanged": [
+      "workflow-schema.js",
+      "prompt-engine.js",
+      "verify-semantic-review-acceptance.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-semantic-review-acceptance.mjs",
+      "oracle": "SOURCE_CHECKLIST_PROMPT_ORACLE, SOURCE_CHECKLIST_FROZEN_ORACLE, SOURCE_CHECKLIST_BACKUP_BYTES_ORACLE; existing empty-array admission and accepted-review controls",
+      "shownToFailOnOldCodeBy": "--fault=source-search-checklist removes exactly the two newly published instruction lines, reproducing the original missing guidance, and fails SOURCE_CHECKLIST_PROMPT_ORACLE. The positive verifier passes, including actual backup export byte equality for a saved project under a fixed clock."
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No accepted record, gate, readiness or determination changes. Newly generated Stage 02 instruction bodies and their hashes change. Existing saved project data is unchanged; actual fixed-clock backup exports remain byte-identical.",
+    "checksRun": [
+      {
+        "command": "node verify-semantic-review-acceptance.mjs",
+        "exitCode": 0,
+        "seconds": 65.21
+      },
+      {
+        "command": "node verify-semantic-review-acceptance.mjs --fault=source-search-checklist",
+        "exitCode": 1,
+        "seconds": 30.722
+      },
+      {
+        "command": "node verify-semantic-review-acceptance.mjs",
+        "exitCode": 0,
+        "seconds": 106.212
+      },
+      {
+        "command": "node --check (all 13 changed .js and .mjs files)",
+        "exitCode": 0,
+        "seconds": 0.785
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance; deployment; prohibited long-running suites."
+    ]
+  },
+  {
+    "outcome": "FIXED",
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "id": "P30",
+    "whatIsActuallyTrue": "Stage 01 human authority inputs are permitted and remain present. Execution prompts for Stages 11, 17 and 19 now exclude propositions, proposition equivalence reviews, applicability records, proof expressions and proof obligations. Verification prompts retain these records. Stage 17/19 contracts permit optional observation and entailment records but do not require them for an execution response; the run writer remains available.",
+    "specificationText": [
+      "L2586: \"A warning not to use information is insufficient if the application embeds that information.\"",
+      "L2588-L2593: \"Stage 11 may include\" the frozen candidate, reserved run identity, context identity or alias, authorized project inputs and tool configuration.",
+      "L355-L357: \"Later prompts MUST obtain human-origin information from:\" the accepted Stage 01 semantic intake."
+    ],
+    "codeEvidence": [
+      "prompt-engine.js: `if(runRole==='EXECUTION'&&['propositions','propositionEquivalenceReviews','applicabilityRecords','proofExpressions','proofObligations'].includes(family))`",
+      "prompt-engine.js: `independenceViolation:false` preserves legacy prompt isolation treatment.",
+      "workflow-schema.js: `amendedOperationContract` adds optional observation/entailment write collections; response-ingestion.js validates supplied records rather than requiring those collections."
+    ],
+    "reason": "Independent runs must demonstrate what the frozen instruction and authorized inputs produce without being supplied the proof criteria. Reviewer access and human authority inputs stay intact.",
+    "commit": "8bc6b019e7dbe871962390892fc84e22bc8f1c83",
+    "filesChanged": [
+      "prompt-engine.js",
+      "test-independent-run-feedback.mjs",
+      "test-verifier-context-relations.mjs"
+    ],
+    "regression": {
+      "verifier": "test-independent-run-feedback.mjs --proof-scope-only; test-verifier-context-relations.mjs exported verifier",
+      "oracle": "RUN_PROOF_SCOPE_ORACLE across all six execution/review operations, authority/candidate/identity retention, legacy non-violation; carrier projection assertions",
+      "shownToFailOnOldCodeBy": "Loaded exact ef78c7928f6f35ed6ff4be91abe081c35b371235 prompt-engine.js through --prompt-source; the regression fails RUN_PROOF_SCOPE_ORACLE 11:EXECUTE_RUN WITHHELD_PROOF_propositions."
+    },
+    "testsConverted": [
+      "test-verifier-context-relations.mjs carrierProjectionControls: proof rationale and expressions are present only for VERIFY; EXECUTE_RUN must withhold them. Authorized intake text now supplies the existing external-context-file transport control instead of relying on prohibited proof text."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "No existing canonical stage status or gate is deliberately changed. New execution prompt bodies/context selections/signatures change. Previously retained prompts containing only these now-withheld proof families are not classified VIOLATED by this change; the regression checks legacy emitted prompts.",
+    "checksRun": [
+      {
+        "command": "node test-independent-run-feedback.mjs --proof-scope-only",
+        "exitCode": 0,
+        "seconds": 2.321
+      },
+      {
+        "command": "node test-independent-run-feedback.mjs --proof-scope-only --prompt-source=../base-prompt.js",
+        "exitCode": 1,
+        "seconds": 0.444
+      },
+      {
+        "command": "node test-independent-run-feedback.mjs",
+        "exitCode": 0,
+        "seconds": 4.667
+      },
+      {
+        "command": "node --input-type=module -e 'import {verifyVerifierContextRelations} from '\"'\"'./test-verifier-context-relations.mjs'\"'\"'; console.log(JSON.stringify(await verifyVerifierContextRelations()));'",
+        "exitCode": 0,
+        "seconds": 4.144
+      },
+      {
+        "command": "node test-independent-run-feedback.mjs --proof-scope-only",
+        "exitCode": 0,
+        "seconds": 21.495
+      },
+      {
+        "command": "node --check (all 13 changed .js and .mjs files)",
+        "exitCode": 0,
+        "seconds": 0.785
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance; deployment; prohibited long-running suites."
+    ]
+  },
+  {
+    "outcome": "FIXED",
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "id": "P32",
+    "whatIsActuallyTrue": "Non-deferred Stage 21 COMPLETE now uses execution-role content authorization, withholding previous execution and review findings and the same proof families withheld from test runs. Candidate artifact authorization resolves the approved candidate from the baseline. Baseline, production instruction, authorized human inputs and exact baseline artifacts remain available; the regression verifies that the file send list is unchanged even for corrected candidate bytes.",
+    "specificationText": [
+      "L3609: \"The production context receives only approved baseline materials.\"",
+      "L2586: \"A warning not to use information is insufficient if the application embeds that information.\""
+    ],
+    "codeEvidence": [
+      "prompt-engine.js: `independentRunContextRole(number,operation)||(number===21&&operation==='COMPLETE'&&!deferred?'EXECUTION':null)` inside contextContentAuthorization only",
+      "prompt-engine.js: `value(baseline,'APPROVED_VERSIONS')?.candidateId` resolves frozen component membership.",
+      "workflow-engine.js: `executionHandoff` remains unchanged."
+    ],
+    "reason": "Production must receive the same restricted execution inputs as the independent runs that established the baseline, without earlier verification conclusions influencing the product.",
+    "commit": "7740b3594dd5be25fd184c6ace7a65f3ad918b89",
+    "filesChanged": [
+      "prompt-engine.js",
+      "test-independent-run-feedback.mjs",
+      "test-prompt-context-storage.mjs",
+      "test-verifier-context-relations.mjs"
+    ],
+    "regression": {
+      "verifier": "test-independent-run-feedback.mjs --production-scope-only",
+      "oracle": "PRODUCTION_BASELINE_ONLY_ORACLE; PRODUCTION_BASELINE_RETAINED_ORACLE; PRODUCTION_BASELINE_HANDOFF_UNCHANGED_ORACLE; PRODUCTION_BASELINE_HANDOFF_EXACT_ORACLE",
+      "shownToFailOnOldCodeBy": "Loaded exact base prompt-engine.js; the regression fails PRODUCTION_BASELINE_ONLY_ORACLE PRIOR_PRODUCTION_12_observationRecords. Positive checks cover actual instruction/context files and unchanged handoff."
+    },
+    "testsConverted": [
+      "Updated the exact role-declaration fault anchors in test-prompt-context-storage.mjs and test-verifier-context-relations.mjs; fault meaning and assertions are unchanged."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stored stage statuses, gate results, determinations or readiness are migrated or directly changed. Newly generated non-deferred Stage 21 prompts have different content/signatures. independentRunContextRole and retained-prompt isolation classification are unchanged.",
+    "checksRun": [
+      {
+        "command": "node test-independent-run-feedback.mjs --production-scope-only",
+        "exitCode": 0,
+        "seconds": 0.48
+      },
+      {
+        "command": "node test-independent-run-feedback.mjs --production-scope-only --prompt-source=../base-prompt.js",
+        "exitCode": 1,
+        "seconds": 0.555
+      },
+      {
+        "command": "node test-independent-run-feedback.mjs --production-scope-only",
+        "exitCode": 0,
+        "seconds": 0.692
+      },
+      {
+        "command": "node --input-type=module -e 'import {verifyPromptContextStorage} from '\"'\"'./test-prompt-context-storage.mjs'\"'\"'; console.log(JSON.stringify(await verifyPromptContextStorage()));'",
+        "exitCode": 0,
+        "seconds": 5.749
+      },
+      {
+        "command": "node --input-type=module -e 'import {verifyDeferredHandoffMaterialContract,verifyDeferredFeedbackScope} from '\"'\"'./test-deferred-producer-contracts.mjs'\"'\"'; console.log(JSON.stringify({handoff:await verifyDeferredHandoffMaterialContract(),feedback:await verifyDeferredFeedbackScope()}));'",
+        "exitCode": 0,
+        "seconds": 23.832
+      },
+      {
+        "command": "node --check (all 13 changed .js and .mjs files)",
+        "exitCode": 0,
+        "seconds": 0.785
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance; deployment; prohibited long-running suites."
+    ]
+  },
+  {
+    "outcome": "FIXED",
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "id": "P14",
+    "whatIsActuallyTrue": "Stage 06 now rejects native per-run tests and unsupported final-product type/phase pairs with UNSUPPORTED_NATIVE_TEST_ROUTE, deriving supported pairs from NATIVE_PRODUCT_RESULT_CONTRACTS. Legacy Stage 12 native tests are blocked with a specific Stage 06 correction instruction rather than an unusable Run tests action. External verification claims receive identity, independence and retained-prompt isolation checks regardless of the declared test mode. Registered Stage 22/24 native execution and a scheduled native failure-test execution pass their actual runtime/result controls.",
+    "specificationText": [
+      "L2141-L2142: \"Application-native deterministic results are application-owned.\" \"They bypass external response ingestion.\"",
+      "L2233-L2236: APPLICATION_DETERMINISTIC plus valid supported Test IR and verified required bytes routes to RUN_IN_APP.",
+      "L1171: \"Stage 12: VERIFY\"; L1203: \"No other stage-operation combination is valid\"."
+    ],
+    "codeEvidence": [
+      "response-ingestion.js: `UNSUPPORTED_NATIVE_TEST_ROUTE` after existing native validation issues; `Object.values(schema.NATIVE_PRODUCT_RESULT_CONTRACTS).some(...)`",
+      "workflow-engine.js: `native&&!schema.NATIVE_PRODUCT_RESULT_CONTRACTS[stage]` blocks the unsupported action.",
+      "workflow-engine.js: `result?.source!=='APPLICATION_TEST_RUNTIME'` and `record.source!=='APPLICATION_TEST_RUNTIME'` control identity/independence exemptions.",
+      "prompt-engine.js: Stage 06 instruction states the registered native route boundaries."
+    ],
+    "reason": "The operation registry has no native per-run or meaning execution command. Refusing that unsupported definition removes a dead end and prevents an external claim from substituting for an application-owned check, without adding a human step or inventing a new operation.",
+    "commit": "4775030e24037cd3fdf6f42782275ea79e09bb41",
+    "filesChanged": [
+      "response-ingestion.js",
+      "prompt-engine.js",
+      "workflow-engine.js",
+      "verify-verification-routing.mjs",
+      "verify-independent-run-verification.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-verification-routing.mjs; verify-independent-run-verification.mjs",
+      "oracle": "NATIVE_ROUTE_ADMISSION_ORACLE and reason; legacy action BLOCKED; external identity/independence/isolation; expected verification matrix cell invalid; Stage 22/24 native results; scheduled native failure-test application receipt/completion",
+      "shownToFailOnOldCodeBy": "Loaded exact base workflow-engine.js and response-ingestion.js using --base-native-route; regression fails NATIVE_ROUTE_LEGACY_ACTION_ORACLE because old code offers RUN_APP_TESTS. Full positive routing verifier passes Stage 06 rejection, Stage 22/24 and scheduled native execution controls."
+    },
+    "testsConverted": [
+      "verify-verification-routing.mjs Canonical-value bindings survive response validation and commit: formerly used the generic per-run default for a native test; now declares the registered final-product deterministic pair. Added explicit rejection controls for the former native per-run definition and final-product meaning.",
+      "verify-independent-run-verification.mjs LEGACY-EXPOSED-MATRIX fault anchor now matches the application-source exemption; its mutation and oracle are unchanged."
+    ],
+    "refusalChanges": [
+      "New UNSUPPORTED_NATIVE_TEST_ROUTE at /records/tests/<index>/fields/EXECUTION_MODE for native PER_RUN_REQUIRED=true or unsupported FINAL_PRODUCT_* type/phase. Existing native issue codes, messages and relative order remain unchanged; new issue is appended after them.",
+      "Legacy unsupported native action now reports BLOCKED, names the test and directs a Stage 06 execution-route correction.",
+      "External records formerly exempt solely because of APPLICATION_DETERMINISTIC now receive the existing execution/context identity and verification independence/isolation reasons."
+    ],
+    "storedResultsChanged": "Legacy Stage 12 projects with an otherwise executable native per-run test derive BLOCKED NEXT_REQUIRED_ACTION instead of RUN_APP_TESTS. External native-mode verification records missing execution/context identity, valid independence, or acceptable retained-prompt isolation can become UNDETERMINED and appear in verificationMatrix.invalid/pending; dependent coverage/completion, convergence, confirmation and release calculations can consequently become blocked. No accepted source records are rewritten or migrated. Application-produced native records retain the exemptions.",
+    "checksRun": [
+      {
+        "command": "node verify-verification-routing.mjs",
+        "exitCode": 0,
+        "seconds": 127.016
+      },
+      {
+        "command": "node verify-verification-routing.mjs --native-route-ownership-only",
+        "exitCode": 0,
+        "seconds": 0.347
+      },
+      {
+        "command": "node verify-verification-routing.mjs --native-route-ownership-only --base-native-route",
+        "exitCode": 1,
+        "seconds": 0.384
+      },
+      {
+        "command": "node verify-verification-routing.mjs",
+        "exitCode": 0,
+        "seconds": 159.225
+      },
+      {
+        "command": "node verify-independent-run-verification.mjs",
+        "exitCode": 0,
+        "seconds": 446.435
+      },
+      {
+        "command": "node --check (all 13 changed .js and .mjs files)",
+        "exitCode": 0,
+        "seconds": 0.785
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance; deployment; prohibited long-running suites.",
+      "A separate scheduled native regression execution was not run; the added scheduled control executes a native failure test through the shared deferred execution owner."
+    ]
+  }
+]
