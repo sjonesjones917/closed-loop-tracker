@@ -336,6 +336,7 @@ function contextContentAuthorization(state,{stage,operation,family,record,scope=
   }
   const runRole=independentRunContextRole(number,operation);
   if(runRole){
+    if(runRole==='EXECUTION'&&['propositions','propositionEquivalenceReviews','applicabilityRecords','proofExpressions','proofObligations'].includes(family))return {allowed:false,independenceViolation:false,reason:'Proof criteria are outside the authorized production execution inputs.'};
     if(INDEPENDENT_RUN_FORBIDDEN_FAMILIES[runRole].has(family))return {allowed:false,reason:'This record family contains findings prohibited from the independent run context.'};
     const observation=family==='entailmentReviews'?safe(state.projectData?.observationRecords).find(row=>recordId(row,'observationRecords')===String(value(record,'OBSERVATION_ID')||record.relationships?.OBSERVATION_ID||'')):null;
     if(observation){const origin=contextContentAuthorization(state,{stage,operation,family:'observationRecords',record:observation,scope});if(!origin.allowed)return {allowed:false,...(origin.independenceViolation===false?{independenceViolation:false}:{}),reason:'The entailment carries a withheld observation conclusion.'};}

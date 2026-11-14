@@ -14,7 +14,7 @@ const roles=[[11,'EXECUTE_RUN'],[12,'VERIFY'],[17,'EXECUTE_RUN'],[17,'VERIFY'],[
 // Prerequisites below are explicitly synthetic, as in the existing relation
 // fixture. Only the BLOCKED response, admission and operator commit are real
 // production operations; no browser, storage or full prerequisite gate claim.
-export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilter=null,onlyCorrectionFeedback=false,onlyDiagnosticFeedback=false,onlyHistoricalFeedback=false,onlyStageSummaryFeedback=false}={}){
+export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilter=null,onlyCorrectionFeedback=false,onlyDiagnosticFeedback=false,onlyHistoricalFeedback=false,onlyStageSummaryFeedback=false,onlyProofScope=false}={}){
  sourceOverrides=Object.fromEntries(['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'].map(file=>[file,sourceOverrides[file]??fs.readFileSync(file,'utf8')]));
  const testSourceSha256=digest(fs.readFileSync(import.meta.filename));
  const r=projectStoreRuntime({sourceOverrides}),{core,engine,prompts,ingestion}=r,schema=r.runtime.closedLoopWorkflowSchema,cases=[];
@@ -146,9 +146,26 @@ export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilte
   if(f.operation==='VERIFY'){contaminated.projectData.generatedPrompts.push(badPrompt);contaminated.projectData.history.push(r.copy({type:'INSTRUCTION_PACKAGE_EXPORTED',promptId:badPrompt.instructionId}));assert.equal(engine.currentVerificationContext(contaminated,f.stage,f.slots[1].runId,badPrompt.scope.contextId),null,'RUN_FEEDBACK_LEGACY_EXPOSED_FUTURE_CONTEXT_ORACLE');futureContext='REJECTED_AFTER_SYNTHETIC_EXPORT_EVENT';}
   return {preFeedbackEquivalent:true,clean:cleanResult,blocked:blockedResult,correction:correctionResult,diagnostic,progressControls,futureContext,rawAndPacketHistoryPreserved:true};
  }
+ function proofScopeControl(f){
+  const p=engine.clone(f.p),families=['propositions','propositionEquivalenceReviews','applicabilityRecords','proofExpressions','proofObligations'],markers=[];
+  for(const family of families){const marker='WITHHELD_PROOF_'+family;markers.push(marker);p.projectData[family].push(record(family,6,{SATISFACTION_MEANING:marker+'_SATISFACTION',FAILURE_MEANING:marker+'_FAILURE',REQUIRED_TEST_IDS:[marker+'_TEST'],REQUIRED_EVIDENCE_CLASSES:[marker+'_EVIDENCE'],SEMANTIC_RATIONALE:marker+'_RATIONALE'},marker,f.scope));}
+  const before=JSON.stringify(f.p),prompt=promptFor(p,f,0),joined=[prompt.prompt,...prompts.materializePromptContextFiles(prompt,p).map(file=>file.text)].join('\n');
+  for(const marker of markers)assert.equal(joined.includes(marker),f.operation==='VERIFY','RUN_PROOF_SCOPE_ORACLE '+f.stage+':'+f.operation+' '+marker);
+  assert(joined.includes(p.job.EXACT_USER_OBJECTIVE_VERBATIM),'RUN_PROOF_AUTHORITY_ORACLE');
+  if(f.operation==='EXECUTE_RUN')for(const id of [f.scope.candidateId,f.slots[0].runId,prompt.scope.contextId])assert(joined.includes(id),'RUN_PROOF_IDENTITY_ORACLE '+id);
+  if(f.operation==='EXECUTE_RUN')assert(joined.includes('candidate.bin'),'RUN_PROOF_MANIFEST_ORACLE');
+  // Restore the old content selector only, to assess an actually emitted legacy prompt.
+  const guard="    if(runRole==='EXECUTION'&&['propositions','propositionEquivalenceReviews','applicabilityRecords','proofExpressions','proofObligations'].includes(family))return {allowed:false,independenceViolation:false,reason:'Proof criteria are outside the authorized production execution inputs.'};\n";
+  const old=projectStoreRuntime({sourceOverrides:{...sourceOverrides,'prompt-engine.js':sourceOverrides['prompt-engine.js'].replace(guard,'')}}),legacy=promptFor(old.copy(p),f,0,old.prompts);
+  if(f.operation==='EXECUTE_RUN')assert(legacy.prompt.includes(markers[0]),'RUN_PROOF_LEGACY_SETUP_ORACLE');
+  assert.notEqual(prompts.runPromptContextIsolation(p,legacy).determination,'VIOLATED','RUN_PROOF_LEGACY_COMPATIBILITY_ORACLE');
+  assert.equal(JSON.stringify(f.p),before,'RUN_PROOF_RETAINED_STATE_ORACLE');
+  for(const stage of [17,19])assert(schema.operationContract(stage,'EXECUTE_RUN').agentWritableCollections.includes('runs'),'RUN_PROOF_EXECUTOR_WRITES_ORACLE');
+  return {proofWithheld:f.operation==='EXECUTE_RUN',reviewRetained:f.operation==='VERIFY',legacyNotViolated:true};
+ }
  for(const [stage,operation]of roles){
   const caseId=stage+':'+operation;if(caseFilter&&caseFilter!==caseId)continue;
-  const f=fixture(stage,operation);if(onlyStageSummaryFeedback){cases.push({caseId,passed:true,stageSummaryControl:stageSummaryControl(f)});continue;}const blocked=blockFirstRun(f),governing=governingControl(blocked.p,f),before=plain({rawResponses:blocked.p.projectData.rawResponses,blockers:blocked.p.projectData.blockers}),prompt=promptFor(blocked.p,f,1),files=prompts.materializePromptContextFiles(prompt,blocked.p),manifest=prompts.promptFileManifest(prompt),carriers=[{name:'instruction.txt',text:prompt.prompt},...files.map(file=>({name:file.path,text:file.text})),{name:'manifest.json',text:JSON.stringify(manifest)}],joined=carriers.map(row=>row.text).join('\n');
+  const f=fixture(stage,operation);if(onlyProofScope){cases.push({caseId,passed:true,proofScopeControl:proofScopeControl(f)});continue;}if(onlyStageSummaryFeedback){cases.push({caseId,passed:true,stageSummaryControl:stageSummaryControl(f)});continue;}const blocked=blockFirstRun(f),governing=governingControl(blocked.p,f),before=plain({rawResponses:blocked.p.projectData.rawResponses,blockers:blocked.p.projectData.blockers}),prompt=promptFor(blocked.p,f,1),files=prompts.materializePromptContextFiles(prompt,blocked.p),manifest=prompts.promptFileManifest(prompt),carriers=[{name:'instruction.txt',text:prompt.prompt},...files.map(file=>({name:file.path,text:file.text})),{name:'manifest.json',text:JSON.stringify(manifest)}],joined=carriers.map(row=>row.text).join('\n');
   if(onlyHistoricalFeedback){cases.push({caseId,passed:true,historicalControls:historicalControls(f,blocked)});continue;}
   const diagnostic=onlyCorrectionFeedback?null:diagnosticControl(f,blocked);
   if(onlyDiagnosticFeedback){cases.push({caseId,passed:true,diagnosticControl:diagnostic});continue;}
@@ -180,4 +197,4 @@ export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilte
  assert(cases.length>0,'RUN_FEEDBACK_NONEMPTY_CASE_SELECTION_ORACLE');
  return {suite:'independent-run-feedback',synthetic:true,actualBrowser:false,boundary:'Production BLOCKED ingestion and operator commit, invalid-response diagnostics, rejection/replacement, then generated instruction/context/manifest and retained legacy-carrier assessment; prerequisite readiness, governing HUMAN record, accepted-change/gate input for stage-summary projection and historical export event explicitly synthetic. No storage, exported ZIP, real-agent or physical-device claim.',testSourceSha256,sourceSha256:Object.fromEntries(Object.entries(sourceOverrides).map(([file,source])=>[file,digest(source)])),cases};
 }
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){const path=process.argv.find(arg=>arg.startsWith('--prompt-source='))?.slice(16),sourceOverrides=path?{'prompt-engine.js':fs.readFileSync(path,'utf8')}:{},caseFilter=process.argv.find(arg=>arg.startsWith('--case='))?.slice(7)||null;console.log(JSON.stringify(await verifyIndependentRunFeedback({sourceOverrides,caseFilter,onlyCorrectionFeedback:process.argv.includes('--corrections-only'),onlyDiagnosticFeedback:process.argv.includes('--diagnostics-only'),onlyHistoricalFeedback:process.argv.includes('--historical-only'),onlyStageSummaryFeedback:process.argv.includes('--stage-summary-only')}),null,2));}
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){const path=process.argv.find(arg=>arg.startsWith('--prompt-source='))?.slice(16),sourceOverrides=path?{'prompt-engine.js':fs.readFileSync(path,'utf8')}:{},caseFilter=process.argv.find(arg=>arg.startsWith('--case='))?.slice(7)||null;console.log(JSON.stringify(await verifyIndependentRunFeedback({sourceOverrides,caseFilter,onlyCorrectionFeedback:process.argv.includes('--corrections-only'),onlyDiagnosticFeedback:process.argv.includes('--diagnostics-only'),onlyHistoricalFeedback:process.argv.includes('--historical-only'),onlyStageSummaryFeedback:process.argv.includes('--stage-summary-only'),onlyProofScope:process.argv.includes('--proof-scope-only')}),null,2));}
