@@ -9,10 +9,11 @@ import vm from 'node:vm';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {deferredDefinitionRestorationFixture} from './test-fixtures.mjs';
-import {appMarkup,verifyBackupCustodyMarkup} from './test-app-markup.mjs';
+import {appMarkup,verifyBackupCustodyMarkup,verifyStageExportHeading} from './test-app-markup.mjs';
 const {createBrowserReadiness}=await import(process.env.OPERATOR_DRIVER_MODULE||'./operator-browser-driver.mjs');
 
 await verifyBackupCustodyMarkup();
+await verifyStageExportHeading();
 
 // Execute the real UI bindings with a deliberately delayed storage boundary.
 // The oracle is the operator contract: one action, immediate duplicate lockout,
@@ -198,7 +199,7 @@ vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=fal
     history:available=>{projectStore={HISTORY_LIMITS:{maxCheckpoints:2048}};historyState={entries:[],undoId:available?'SAVED-PREVIOUS':null};historyBrowseState=null;recoveryProjects=[];quarantinedProjects=[];paintHistory();},
     action:fn=>runOperatorAction('Restoring version',fn),
     markup:(action,stage=1)=>{
-      current={job:{JOB_ID:'DISPOSABLE-UI',CURRENT_STATE:'IN PROGRESS',CURRENT_STAGE:String(stage)},activeStage:stage,stages:{[stage]:{status:'IN PROGRESS'}}};
+      current={job:{JOB_ID:'DISPOSABLE-UI',CURRENT_STATE:'IN PROGRESS',CURRENT_STAGE:String(stage)},projectData:{generatedPrompts:[],history:[]},activeStage:stage,stages:{[stage]:{status:'IN PROGRESS'}}};
       displayedStageAction=()=>action;nativeStage22Tests=()=>[{}];selectedOperation=()=> 'COMPLETE';
       stagePlanItems=()=>[{executionMode:'AI_REVIEW',operatorAction:'REVIEW'}];
       const call=${JSON.stringify(workflowActionCall)};

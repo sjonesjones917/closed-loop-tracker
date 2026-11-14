@@ -115,3 +115,17 @@ export async function verifyBackupCustodyMarkup({source=fs.readFileSync(process.
  return {passed:true,actualDownload:false,byteIdentical:true};
 }
 if(process.argv.includes('--backup-custody'))console.log(JSON.stringify(await verifyBackupCustodyMarkup()));
+
+export async function verifyStageExportHeading({source=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8')}={}){
+ const {projectStoreRuntime}=await import('./test-project-store-runtime.mjs'),{stage02AcceptanceFixture}=await import('./test-fixtures.mjs');
+ const r=projectStoreRuntime(),p=stage02AcceptanceFixture({...r,schema:r.runtime.closedLoopWorkflowSchema},'JOB-EXPORT-HEADING');
+ const action=r.engine.operationalNextAction(p,3),before=JSON.stringify(p);assert.equal(action.actionType,'SELECT_RESPONSE_JSON_FILE');
+ const first=appMarkup(r.runtime,p,{source});assert.match(first,/<h2[^>]*>Export the Stage 03 files<\/h2>/,'STAGE_EXPORT_FIRST_HEADING_ORACLE');assert.match(first,/id="next-export-prompt-file"[^>]*>Export stage files<\/button>/);assert.equal(JSON.stringify(p),before,'STAGE_EXPORT_PRESENTATION_ONLY_ORACLE');
+ const prompt=r.prompts.reserveAndBuildPromptRecord(p,3,{operation:'COMPLETE'}).prompt;
+ // Synthetic export observation exercises the existing presentation predicate;
+ // no download or real operator action is claimed by this rendering unit test.
+ r.engine.addHistory(p,'INSTRUCTION_PACKAGE_EXPORTED',{promptId:prompt.instructionId,packageId:prompt.packageId,operationReservationId:prompt.operationReservationId});
+ const exportedBefore=JSON.stringify(p),second=appMarkup(r.runtime,p,{source});assert.match(second,/<h2[^>]*>Select the final response JSON file<\/h2>/,'STAGE_EXPORTED_SELECT_HEADING_ORACLE');assert.match(second,/id="next-export-prompt-file"[^>]*>Export stage files again<\/button>/,'STAGE_EXPORT_REPEAT_LABEL_ORACLE');assert.equal(JSON.stringify(p),exportedBefore);assert.equal(r.engine.operationalNextAction(p,3).actionType,action.actionType);
+ return {passed:true,synthetic:true,actualDownload:false,persistedActionUnchanged:true};
+}
+if(process.argv.includes('--stage-export-heading'))console.log(JSON.stringify(await verifyStageExportHeading()));
