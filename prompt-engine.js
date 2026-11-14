@@ -334,7 +334,7 @@ function contextContentAuthorization(state,{stage,operation,family,record,scope=
     // conclusions merely because a different carrier contains them.
     if(!explicitInput&&(family==='regressionExecutions'||priorExecution))return {allowed:false,reason:'Prior deferred-review conclusions and their supporting content are withheld from this independent execution.'};
   }
-  const runRole=independentRunContextRole(number,operation);
+  const runRole=independentRunContextRole(number,operation)||(number===21&&operation==='COMPLETE'&&!deferred?'EXECUTION':null);
   if(runRole){
     if(runRole==='EXECUTION'&&['propositions','propositionEquivalenceReviews','applicabilityRecords','proofExpressions','proofObligations'].includes(family))return {allowed:false,independenceViolation:false,reason:'Proof criteria are outside the authorized production execution inputs.'};
     if(INDEPENDENT_RUN_FORBIDDEN_FAMILIES[runRole].has(family))return {allowed:false,reason:'This record family contains findings prohibited from the independent run context.'};
@@ -353,7 +353,7 @@ function contextContentAuthorization(state,{stage,operation,family,record,scope=
       if(!governingSource&&!declaredInput)return {allowed:false,independenceViolation:false,reason:'Secondary content is not a referenced governing input for this operation.'};
     }
     if(family==='artifacts'){
-      const id=recordId(record,'artifacts'),candidateId=String(scope.candidateId||state.job?.CURRENT_CANDIDATE_ID||''),candidate=workflow.recordsForCurrentScope(state,'candidateFreezes').find(row=>recordId(row,'candidateFreezes')===candidateId),frozenComponent=safe(value(candidate,'COMPONENT_MANIFEST')).some(row=>row.artifactId===id&&row.sha256===String(value(record,'SHA256'))&&Number(row.byteSize)===Number(value(record,'BYTE_SIZE')));
+      const id=recordId(record,'artifacts'),baseline=number===21?(workflow.recordsForCurrentScope(state,'baselines').find(row=>recordId(row,'baselines')===String(scope.baselineId||state.job?.CURRENT_BASELINE_ID||''))||workflow.recordsForCurrentScope(state,'baselines').at(-1)):null,candidateId=String((number===21?value(baseline,'APPROVED_VERSIONS')?.candidateId:scope.candidateId)||state.job?.CURRENT_CANDIDATE_ID||''),candidate=workflow.recordsForCurrentScope(state,'candidateFreezes').find(row=>recordId(row,'candidateFreezes')===candidateId),frozenComponent=safe(value(candidate,'COMPONENT_MANIFEST')).some(row=>row.artifactId===id&&row.sha256===String(value(record,'SHA256'))&&Number(row.byteSize)===Number(value(record,'BYTE_SIZE')));
       // Exact selected bytes remain the governing package even when CORRECT
       // authored them. Unselected returned review files have no such authority.
       {

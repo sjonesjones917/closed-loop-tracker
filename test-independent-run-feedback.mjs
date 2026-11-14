@@ -14,7 +14,7 @@ const roles=[[11,'EXECUTE_RUN'],[12,'VERIFY'],[17,'EXECUTE_RUN'],[17,'VERIFY'],[
 // Prerequisites below are explicitly synthetic, as in the existing relation
 // fixture. Only the BLOCKED response, admission and operator commit are real
 // production operations; no browser, storage or full prerequisite gate claim.
-export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilter=null,onlyCorrectionFeedback=false,onlyDiagnosticFeedback=false,onlyHistoricalFeedback=false,onlyStageSummaryFeedback=false,onlyProofScope=false}={}){
+export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilter=null,onlyCorrectionFeedback=false,onlyDiagnosticFeedback=false,onlyHistoricalFeedback=false,onlyStageSummaryFeedback=false,onlyProofScope=false,onlyProductionScope=false}={}){
  sourceOverrides=Object.fromEntries(['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'].map(file=>[file,sourceOverrides[file]??fs.readFileSync(file,'utf8')]));
  const testSourceSha256=digest(fs.readFileSync(import.meta.filename));
  const r=projectStoreRuntime({sourceOverrides}),{core,engine,prompts,ingestion}=r,schema=r.runtime.closedLoopWorkflowSchema,cases=[];
@@ -163,6 +163,25 @@ export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilte
   for(const stage of [17,19])assert(schema.operationContract(stage,'EXECUTE_RUN').agentWritableCollections.includes('runs'),'RUN_PROOF_EXECUTOR_WRITES_ORACLE');
   return {proofWithheld:f.operation==='EXECUTE_RUN',reviewRetained:f.operation==='VERIFY',legacyNotViolated:true};
  }
+ if(onlyProductionScope){
+  const f=fixture(11,'EXECUTE_RUN'),p=f.p,candidate=p.projectData.candidateFreezes[0],manifest=engine.recordValue(candidate,'COMPONENT_MANIFEST'),baselineId='BASELINE-PRODUCTION-SCOPE';
+  p.job.CURRENT_BASELINE_ID=baselineId;p.job.CURRENT_PRODUCT_ID='PRODUCT-PRODUCTION-SCOPE';p.activeStage=21;syntheticPrerequisites(p,21);
+  p.projectData.baselines.push(record('baselines',20,{APPROVED_VERSIONS:{...f.scope,candidateId:f.scope.candidateId},IMMUTABLE_ARTIFACT_RECORDS:manifest,INSTRUCTION_VERSION:p.job.CURRENT_INSTRUCTION_VERSION},baselineId,{...f.scope,candidateId:null,iterationId:null,baselineId}));
+  const originalArtifact=p.projectData.artifacts.find(row=>row.id===manifest[0].artifactId);originalArtifact.lineage={stage:17};originalArtifact.operation='CORRECT';
+  p.projectData.instructions.push(record('instructions',8,{INSTRUCTION_TEXT:'AUTHORIZED_BASELINE_INSTRUCTION'},'INSTRUCTION-BASELINE',f.scope));
+  const markers=[];
+  for(const stage of [12,19])for(const family of ['observationRecords','entailmentReviews','semanticReviews','proofObligations','propositions']){const marker='PRIOR_PRODUCTION_'+stage+'_'+family;markers.push(marker);p.projectData[family].push(record(family,stage,{EXTERNAL_OR_AGENT_OBSERVED_VALUE:marker,REASONING:marker,SATISFACTION_STATE:marker,TRUTH_VALUE:marker,SATISFACTION_MEANING:marker},marker,f.scope));}
+  const output=record('artifacts',11,{FILENAME:'PRIOR_RUN_OUTPUT_MARKER',SHA256:'b'.repeat(64),BYTE_SIZE:1},'ARTIFACT-PRIOR-RUN-OUTPUT',f.scope);output.lineage={stage:11};output.operation='EXECUTE_RUN';p.projectData.artifacts.push(output);markers.push('PRIOR_RUN_OUTPUT_MARKER');
+  // Current candidate differs from baseline; selected corrected bytes still belong to the baseline.
+  p.job.CURRENT_CANDIDATE_ID='CANDIDATE-OTHER';
+  const oldSource=sourceOverrides['prompt-engine.js'].replace("||(number===21&&operation==='COMPLETE'&&!deferred?'EXECUTION':null)",''),old=projectStoreRuntime({sourceOverrides:{...sourceOverrides,'prompt-engine.js':oldSource}});
+  const before=old.engine.executionHandoff(old.copy(p),{stage:21,operation:'COMPLETE'}).send;
+  const prompt=prompts.buildPromptRecord(21,p,{operation:'COMPLETE',scope:{baselineId,productId:'PRODUCT-PRODUCTION-SCOPE'}}),joined=[prompt.prompt,...prompts.materializePromptContextFiles(prompt,p).map(file=>file.text)].join('\n');
+  for(const marker of markers)assert(!joined.includes(marker),'PRODUCTION_BASELINE_ONLY_ORACLE '+marker);
+  for(const marker of [baselineId,'AUTHORIZED_BASELINE_INSTRUCTION',p.job.EXACT_USER_OBJECTIVE_VERBATIM,originalArtifact.id,'candidate.bin'])assert(joined.includes(marker),'PRODUCTION_BASELINE_RETAINED_ORACLE '+marker);
+  const after=engine.executionHandoff(p,{stage:21,operation:'COMPLETE'}).send;assert.deepEqual(plain(after),plain(before),'PRODUCTION_BASELINE_HANDOFF_UNCHANGED_ORACLE');assert.deepEqual(after.map(row=>row.artifactId),manifest.map(row=>row.artifactId),'PRODUCTION_BASELINE_HANDOFF_EXACT_ORACLE');
+  return {passed:true,productionBaselineOnly:true,baselineHandoffUnchanged:true,synthetic:true};
+ }
  for(const [stage,operation]of roles){
   const caseId=stage+':'+operation;if(caseFilter&&caseFilter!==caseId)continue;
   const f=fixture(stage,operation);if(onlyProofScope){cases.push({caseId,passed:true,proofScopeControl:proofScopeControl(f)});continue;}if(onlyStageSummaryFeedback){cases.push({caseId,passed:true,stageSummaryControl:stageSummaryControl(f)});continue;}const blocked=blockFirstRun(f),governing=governingControl(blocked.p,f),before=plain({rawResponses:blocked.p.projectData.rawResponses,blockers:blocked.p.projectData.blockers}),prompt=promptFor(blocked.p,f,1),files=prompts.materializePromptContextFiles(prompt,blocked.p),manifest=prompts.promptFileManifest(prompt),carriers=[{name:'instruction.txt',text:prompt.prompt},...files.map(file=>({name:file.path,text:file.text})),{name:'manifest.json',text:JSON.stringify(manifest)}],joined=carriers.map(row=>row.text).join('\n');
@@ -197,4 +216,4 @@ export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilte
  assert(cases.length>0,'RUN_FEEDBACK_NONEMPTY_CASE_SELECTION_ORACLE');
  return {suite:'independent-run-feedback',synthetic:true,actualBrowser:false,boundary:'Production BLOCKED ingestion and operator commit, invalid-response diagnostics, rejection/replacement, then generated instruction/context/manifest and retained legacy-carrier assessment; prerequisite readiness, governing HUMAN record, accepted-change/gate input for stage-summary projection and historical export event explicitly synthetic. No storage, exported ZIP, real-agent or physical-device claim.',testSourceSha256,sourceSha256:Object.fromEntries(Object.entries(sourceOverrides).map(([file,source])=>[file,digest(source)])),cases};
 }
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){const path=process.argv.find(arg=>arg.startsWith('--prompt-source='))?.slice(16),sourceOverrides=path?{'prompt-engine.js':fs.readFileSync(path,'utf8')}:{},caseFilter=process.argv.find(arg=>arg.startsWith('--case='))?.slice(7)||null;console.log(JSON.stringify(await verifyIndependentRunFeedback({sourceOverrides,caseFilter,onlyCorrectionFeedback:process.argv.includes('--corrections-only'),onlyDiagnosticFeedback:process.argv.includes('--diagnostics-only'),onlyHistoricalFeedback:process.argv.includes('--historical-only'),onlyStageSummaryFeedback:process.argv.includes('--stage-summary-only'),onlyProofScope:process.argv.includes('--proof-scope-only')}),null,2));}
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){const path=process.argv.find(arg=>arg.startsWith('--prompt-source='))?.slice(16),sourceOverrides=path?{'prompt-engine.js':fs.readFileSync(path,'utf8')}:{},caseFilter=process.argv.find(arg=>arg.startsWith('--case='))?.slice(7)||null;console.log(JSON.stringify(await verifyIndependentRunFeedback({sourceOverrides,caseFilter,onlyCorrectionFeedback:process.argv.includes('--corrections-only'),onlyDiagnosticFeedback:process.argv.includes('--diagnostics-only'),onlyHistoricalFeedback:process.argv.includes('--historical-only'),onlyStageSummaryFeedback:process.argv.includes('--stage-summary-only'),onlyProofScope:process.argv.includes('--proof-scope-only'),onlyProductionScope:process.argv.includes('--production-scope-only')}),null,2));}

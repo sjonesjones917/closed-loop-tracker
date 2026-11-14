@@ -37,7 +37,7 @@ function pendingCellControl(f){
  return {caseId:f.stage+':pending-cell-recovery',passed:true,synthetic:true,actualBrowser:false,validCellsExcluded:true,invalidCellsIncluded:true,duplicateCellsIncluded:true,foreignCellsExcluded:true,expectedOrderPreserved:true,missingAndCoveragePreserved:true,automaticRunSelectsInvalidCell:true};
 }
 function legacyPacketControls(f){
- const source=sourceOverrides['prompt-engine.js']??fs.readFileSync('prompt-engine.js','utf8'),roleAnchor="const runRole=independentRunContextRole(number,operation);",tagAnchor='...(independentRunContextRole(stage,operation)?{independentRunContextVersion:INDEPENDENT_RUN_CONTEXT_VERSION}:{}),';
+ const source=sourceOverrides['prompt-engine.js']??fs.readFileSync('prompt-engine.js','utf8'),roleAnchor="const runRole=independentRunContextRole(number,operation)||(number===21&&operation==='COMPLETE'&&!deferred?'EXECUTION':null);",tagAnchor='...(independentRunContextRole(stage,operation)?{independentRunContextVersion:INDEPENDENT_RUN_CONTEXT_VERSION}:{}),';
  assert.equal(source.split(roleAnchor).length,2,'VERIFIER_LEGACY_ROLE_ANCHOR');assert.equal(source.split(tagAnchor).length,2,'VERIFIER_LEGACY_TAG_ANCHOR');
  // This documented pre-projection equivalent changes only the former missing
  // secondary-carrier policy and its producer epoch/tag, not saved packet bytes.
