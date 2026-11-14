@@ -1,0 +1,573 @@
+[
+  {
+    "id": "P6",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The form omitted optional requests, and DATA_PROPOSAL acceptance dropped them. The form now offers every active OPEN request in the stage, required first, with optional labels and type-appropriate skip/deferral help. Blank optional form values are omitted. Accepted data proposals preserve optional requests in the existing request collection. Blocking gates are unchanged.",
+    "specificationText": [
+      "L593: \"\"Nonblocking\" never means \"skip the question.\"\"",
+      "L1623: \"humanInputRequests is the final structured fallback, not the normal conversation format.\"",
+      "L1646: \"False only makes this particular fallback request optional\""
+    ],
+    "codeEvidence": [
+      "app-core.js: `clarificationMarkup` filters OPEN requests and orders blocking questions first.",
+      "app-core.js: `saveHumanAnswers` filters missing optional answers from the submitted map.",
+      "response-ingestion.js: DATA_PROPOSAL commit appends `status:'OPEN'` request records after `commitEvidence`.",
+      "workflow-engine.js: `unresolvedHumanRequests` remains blocking-only."
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Offer human-only questions without adding a mandatory step. No class-name field is necessary. LATER_RESOLVABLE reason requirements remain unchanged to avoid re-evaluating historical intake captures. P8 owns lifecycle closure after an actual save. Tests use explicitly synthetic inputs and v22.23.5. Verification limits: the first broad ingestion run failed in the incomplete synthetic UI fixture; P36 corrected that fixture without changing assertions. The rerun ended after 302.889 seconds with no exit code and no final verdict; its cause was not captured, so no whole-ingestion pass is claimed. Expected negative-control exits are identified by the regression oracle. All reported executable checks used v22.23.5. The selected-operation fault control intentionally exits 1 at SELECTED_OPERATION_HANDOFF_ORACLE; the full operator-action lifecycle verifier exits 0.",
+    "commit": "8edc904624b86acc22e2418ca2d070cad92d6722",
+    "filesChanged": [
+      "app-core.js",
+      "response-ingestion.js",
+      "test-human-fallback-controls.mjs",
+      "verify-ingestion.mjs"
+    ],
+    "regression": {
+      "verifier": "test-human-fallback-controls.mjs --optional-questions; invoked by verify-ingestion.mjs",
+      "oracle": "OPTIONAL_FALLBACK_VISIBLE_ORACLE; OPTIONAL_DATA_PROPOSAL_PRESERVED_ORACLE; OPTIONAL_FALLBACK_BLANK_UI_ORACLE; OPTIONAL_ONLY_PANEL_ORACLE",
+      "shownToFailOnOldCodeBy": "APP_SOURCE=../base/app-core.js node test-human-fallback-controls.mjs --optional-questions -> exit 1, OPTIONAL_FALLBACK_VISIBLE_ORACLE; node optional-question regression with sourceOverrides response-ingestion.js=../base/response-ingestion.js -> exit 1, OPTIONAL_DATA_PROPOSAL_PRESERVED_ORACLE"
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No migration or on-load rewrite. Existing OPEN optional requests become visible. Future DATA_PROPOSAL acceptance retains optional requests; previously dropped questions are not backfilled. Gate algorithms and historical stage results remain unchanged.",
+    "checksRun": [
+      {
+        "command": "node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.093
+      },
+      {
+        "command": "node --check response-ingestion.js",
+        "exitCode": 0,
+        "seconds": 0.074
+      },
+      {
+        "command": "node --check test-human-fallback-controls.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-ingestion.mjs",
+        "exitCode": 0,
+        "seconds": 0.085
+      },
+      {
+        "command": "node --check test-app-markup.mjs",
+        "exitCode": 0,
+        "seconds": 0.097
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-file-first-operator.mjs",
+        "exitCode": 0,
+        "seconds": 0.096
+      },
+      {
+        "command": "node test-human-fallback-controls.mjs --optional-questions",
+        "exitCode": 0,
+        "seconds": 1.888
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": 1,
+        "seconds": 67.54
+      },
+      {
+        "command": "node --check workflow-schema.js",
+        "exitCode": 0,
+        "seconds": 0.079
+      },
+      {
+        "command": "node --check verification-evidence-catalog.mjs",
+        "exitCode": 0,
+        "seconds": 0.076
+      },
+      {
+        "command": "node --check test-normative-catalog-consumers.mjs",
+        "exitCode": 0,
+        "seconds": 0.219
+      },
+      {
+        "command": "node --check test-envelope-digest-admission.mjs",
+        "exitCode": 0,
+        "seconds": 0.051
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.062
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": null,
+        "seconds": 302.889
+      },
+      {
+        "command": "node test-human-fallback-controls.mjs --optional-questions",
+        "exitCode": 0,
+        "seconds": 0.942,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 20.781,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-file-first-operator.mjs --file-first-component=core --fault=selected-operation",
+        "exitCode": 1,
+        "seconds": 1.917,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "APP_SOURCE=../base/app-core.js node test-human-fallback-controls.mjs --optional-questions",
+        "exitCode": 1,
+        "seconds": 0.517
+      },
+      {
+        "command": "node optional-question regression with sourceOverrides response-ingestion.js=../base/response-ingestion.js",
+        "exitCode": 1,
+        "seconds": 0.81
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance.",
+      "Live browser/download-cancellation verification.",
+      "The packet-prohibited long-running suites."
+    ]
+  },
+  {
+    "id": "P8",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Missing optional answers previously became human answer records, and unanswered optional requests survived prompt replacement. Missing values now produce neither answer nor clarification. OPEN optional requests owned by prompts invalidated in the save transaction become INVALIDATED with that input-version identity; answered requests remain ANSWERED. Replacement instructions no longer repeat those retired questions.",
+    "specificationText": [
+      "L1648: \"are invalidated by the owning input/prompt lifecycle under §18\"",
+      "L1650: \"Optional unanswered requests confer no factual assertion.\"",
+      "L1653-L1658: \"create a new User Job Input version\"; \"invalidate the old prompt\"; \"invalidate the old proposal\"; \"recalculate state\"; \"generate a replacement prompt for the same stage\"; \"require a new current response.\""
+    ],
+    "codeEvidence": [
+      "response-ingestion.js: `validateHumanAnswer(request,value,next);if(request.blocking===false` skips missing values.",
+      "response-ingestion.js: request retirement requires a matching prompt with `prompt.invalidatedBy===version.inputVersionId`."
+    ],
+    "reachableInNormalUse": "RARELY",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "P6 supplies presentation and DATA_PROPOSAL retention for the shared defect. Lifecycle closure follows the actual prompt invalidation, including omitted optional controls, and never asserts a human value. Required-answer validation retains its error code, message and order. The renderer-only approach would leave the direct command defective. Verification limits: the first broad ingestion run failed in the incomplete synthetic UI fixture; P36 corrected that fixture without changing assertions. The rerun ended after 302.889 seconds with no exit code and no final verdict; its cause was not captured, so no whole-ingestion pass is claimed. Expected negative-control exits are identified by the regression oracle. All reported executable checks used v22.23.5. The selected-operation fault control intentionally exits 1 at SELECTED_OPERATION_HANDOFF_ORACLE; the full operator-action lifecycle verifier exits 0.",
+    "commit": "43920540480878368b5234252c912b18fdc6f48e",
+    "filesChanged": [
+      "response-ingestion.js",
+      "test-human-fallback-controls.mjs"
+    ],
+    "regression": {
+      "verifier": "test-human-fallback-controls.mjs --optional-questions; invoked by verify-ingestion.mjs",
+      "oracle": "OPTIONAL_UNANSWERED_NO_ASSERTION_ORACLE; OPTIONAL_PROMPT_LIFECYCLE_ORACLE; OPTIONAL_REPLACEMENT_PROMPT_ORACLE",
+      "shownToFailOnOldCodeBy": "node optional-question regression with sourceOverrides response-ingestion.js=../base/p6-response-ingestion.js -> exit 1, OPTIONAL_UNANSWERED_NO_ASSERTION_ORACLE"
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No migration or on-load rewrite. On future SAVE_HUMAN_INPUT, blank/null/absent/empty-multiple-choice optional values no longer create answers or clarifications; unanswered optional requests with newly invalidated owning prompts close. The replacement prompt omits them. Existing saved answers, including historical blanks, remain intact; ordinary save invalidation and recalculation still apply.",
+    "checksRun": [
+      {
+        "command": "node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.093
+      },
+      {
+        "command": "node --check response-ingestion.js",
+        "exitCode": 0,
+        "seconds": 0.074
+      },
+      {
+        "command": "node --check test-human-fallback-controls.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-ingestion.mjs",
+        "exitCode": 0,
+        "seconds": 0.085
+      },
+      {
+        "command": "node --check test-app-markup.mjs",
+        "exitCode": 0,
+        "seconds": 0.097
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-file-first-operator.mjs",
+        "exitCode": 0,
+        "seconds": 0.096
+      },
+      {
+        "command": "node test-human-fallback-controls.mjs --optional-questions",
+        "exitCode": 0,
+        "seconds": 1.888
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": 1,
+        "seconds": 67.54
+      },
+      {
+        "command": "node --check workflow-schema.js",
+        "exitCode": 0,
+        "seconds": 0.079
+      },
+      {
+        "command": "node --check verification-evidence-catalog.mjs",
+        "exitCode": 0,
+        "seconds": 0.076
+      },
+      {
+        "command": "node --check test-normative-catalog-consumers.mjs",
+        "exitCode": 0,
+        "seconds": 0.219
+      },
+      {
+        "command": "node --check test-envelope-digest-admission.mjs",
+        "exitCode": 0,
+        "seconds": 0.051
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.062
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": null,
+        "seconds": 302.889
+      },
+      {
+        "command": "node test-human-fallback-controls.mjs --optional-questions",
+        "exitCode": 0,
+        "seconds": 0.942,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 20.781,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-file-first-operator.mjs --file-first-component=core --fault=selected-operation",
+        "exitCode": 1,
+        "seconds": 1.917,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node optional-question regression with sourceOverrides response-ingestion.js=../base/p6-response-ingestion.js",
+        "exitCode": 1,
+        "seconds": 1.644
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance.",
+      "Live browser/download-cancellation verification.",
+      "The packet-prohibited long-running suites."
+    ]
+  },
+  {
+    "id": "P34",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "LAST_COMPLETE_BACKUP used the timestamp of in-browser package generation. Project properties now says LAST_BACKUP_PACKAGE_GENERATED and explicitly says the external backup copy is not confirmed by the application. Export generation metadata and download announcements remain unchanged. Stronger custody states deliberately remain unavailable without an observational producer.",
+    "specificationText": [
+      "L3200-L3206: \"Backup status is separated into:\"; \"BACKUP_PACKAGE_GENERATED\"; \"BACKUP_EXPORT_ACTION_COMPLETED\"; \"EXTERNAL_COPY_CONFIRMED\"; \"RESTORE_TESTED_FROM_EXPORTED_COPY\"; \"Each state records its actual evidence and epistemic basis.\"",
+      "L3206: \"A package generated or duplicated inside the same IndexedDB origin is not an external backup\"",
+      "L3210: \"the checkpoint custody state is at least BACKUP_EXPORT_ACTION_COMPLETED\""
+    ],
+    "codeEvidence": [
+      "app-core.js: `LAST_BACKUP_PACKAGE_GENERATED:lastBackup?.at||'NONE',EXTERNAL_BACKUP_COPY:'Not confirmed by the application'`",
+      "project-store.js: `exportPackage` records `lastVerifiedExport` before returning the package.",
+      "workflow-engine.js: \"Stronger custody admission remains unavailable until its factual observation and producer contracts are registered.\""
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Correct the observation claim without requiring the human to reselect or restore every backup. Optional export-action tracking was not added. The regression generates a real package through the existing storage test adapter, renders properties, and compares export bytes before/after rendering with a fixed export clock; it does not claim an actual browser download. Verification limits: the first broad ingestion run failed in the incomplete synthetic UI fixture; P36 corrected that fixture without changing assertions. The rerun ended after 302.889 seconds with no exit code and no final verdict; its cause was not captured, so no whole-ingestion pass is claimed. Expected negative-control exits are identified by the regression oracle. All reported executable checks used v22.23.5. The selected-operation fault control intentionally exits 1 at SELECTED_OPERATION_HANDOFF_ORACLE; the full operator-action lifecycle verifier exits 0.",
+    "commit": "c53cd95be6fe6b990ec0a163147a8fc1cc11b635",
+    "filesChanged": [
+      "app-core.js",
+      "test-app-markup.mjs",
+      "verify-operator-action-lifecycle.mjs"
+    ],
+    "regression": {
+      "verifier": "test-app-markup.mjs --backup-custody; invoked by verify-operator-action-lifecycle.mjs",
+      "oracle": "BACKUP_GENERATION_NOT_COMPLETION_ORACLE; BACKUP_GENERATION_LABEL_ORACLE; BACKUP_EXTERNAL_COPY_UNKNOWN_ORACLE; BACKUP_RENDER_BYTE_IDENTITY_ORACLE",
+      "shownToFailOnOldCodeBy": "APP_SOURCE=../base/app-core.js node test-app-markup.mjs --backup-custody -> exit 1, BACKUP_GENERATION_NOT_COMPLETION_ORACLE"
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No. Presentation-only; existing export metadata, canonical state, custody gates and package serialization are unchanged.",
+    "checksRun": [
+      {
+        "command": "node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.093
+      },
+      {
+        "command": "node --check response-ingestion.js",
+        "exitCode": 0,
+        "seconds": 0.074
+      },
+      {
+        "command": "node --check test-human-fallback-controls.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-ingestion.mjs",
+        "exitCode": 0,
+        "seconds": 0.085
+      },
+      {
+        "command": "node --check test-app-markup.mjs",
+        "exitCode": 0,
+        "seconds": 0.097
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-file-first-operator.mjs",
+        "exitCode": 0,
+        "seconds": 0.096
+      },
+      {
+        "command": "node test-app-markup.mjs --backup-custody --stage-export-heading",
+        "exitCode": 0,
+        "seconds": 2.283
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": 1,
+        "seconds": 67.54
+      },
+      {
+        "command": "node --check workflow-schema.js",
+        "exitCode": 0,
+        "seconds": 0.079
+      },
+      {
+        "command": "node --check verification-evidence-catalog.mjs",
+        "exitCode": 0,
+        "seconds": 0.076
+      },
+      {
+        "command": "node --check test-normative-catalog-consumers.mjs",
+        "exitCode": 0,
+        "seconds": 0.219
+      },
+      {
+        "command": "node --check test-envelope-digest-admission.mjs",
+        "exitCode": 0,
+        "seconds": 0.051
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.062
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": null,
+        "seconds": 302.889
+      },
+      {
+        "command": "node test-app-markup.mjs --backup-custody --stage-export-heading",
+        "exitCode": 0,
+        "seconds": 1.652,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 20.781,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-file-first-operator.mjs --file-first-component=core --fault=selected-operation",
+        "exitCode": 1,
+        "seconds": 1.917,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "APP_SOURCE=../base/app-core.js node test-app-markup.mjs --backup-custody",
+        "exitCode": 1,
+        "seconds": 0.809
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance.",
+      "Live browser/download-cancellation verification.",
+      "The packet-prohibited long-running suites."
+    ]
+  },
+  {
+    "id": "P36",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "A fresh external stage displayed a select-response heading above its export button. The display adapter now says Export the Stage NN files for the plain SELECT_RESPONSE_JSON_FILE action before the current instruction package is exported. After export it retains the select-response heading and labels the export button Export stage files again. Persisted engine action types and NEXT_REQUIRED_ACTION are unchanged.",
+    "specificationText": [
+      "L4222: \"The renderer does not reverse-engineer actions from prose.\"",
+      "recovery-amendment-20260914.txt L78: \"Consolidate every stage's required exports into one user action in the supported file-transport format; enforce isolation before assembly.\"",
+      "L4198-L4203: \"EXPORT_PROMPT_FILE\"; \"EXPORT_EXECUTION_PACKAGE\"; \"SELECT_RESPONSE_JSON_FILE\"; \"SELECT_RETURNED_FILES\"; \"REVIEW_FILE_RESPONSE_PROPOSAL\"; \"REVIEW_PROPOSAL\""
+    ],
+    "codeEvidence": [
+      "app-core.js: display override requires `action.actionType==='SELECT_RESPONSE_JSON_FILE'&&!action.pendingOperation&&!currentInstructionPackageExported(stage)`.",
+      "app-core.js: export button uses the existing `currentInstructionPackageExported(stage)` predicate.",
+      "verify-file-first-operator.mjs: selected-operation fault anchor updated to the changed exact substring.",
+      "verify-operator-action-lifecycle.mjs: synthetic primary-control fixture now includes empty generatedPrompts/history; assertions unchanged."
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": false,
+    "addsHumanWork": false,
+    "reason": "Fix the visible contradiction without changing receipt-validated engine outputs or adding enum-only behavior. The existing button-label comparison remains outside scope. Required action-name prose and secondaryAction remain unchanged under the no-specification-edit rule; single-export semantics are governed by UX-03. The heading regression reaches Stage 03 through the existing accepted Stage 01/02 fixture and declares its export observation synthetic. Verification limits: the first broad ingestion run failed in the incomplete synthetic UI fixture; P36 corrected that fixture without changing assertions. The rerun ended after 302.889 seconds with no exit code and no final verdict; its cause was not captured, so no whole-ingestion pass is claimed. Expected negative-control exits are identified by the regression oracle. All reported executable checks used v22.23.5. The selected-operation fault control intentionally exits 1 at SELECTED_OPERATION_HANDOFF_ORACLE; the full operator-action lifecycle verifier exits 0.",
+    "commit": "d16376b83e0b0c417f9fad876a9c20423a9363a2",
+    "filesChanged": [
+      "app-core.js",
+      "test-app-markup.mjs",
+      "verify-file-first-operator.mjs",
+      "verify-operator-action-lifecycle.mjs"
+    ],
+    "regression": {
+      "verifier": "test-app-markup.mjs --stage-export-heading; invoked by verify-operator-action-lifecycle.mjs",
+      "oracle": "STAGE_EXPORT_FIRST_HEADING_ORACLE; STAGE_EXPORTED_SELECT_HEADING_ORACLE; STAGE_EXPORT_REPEAT_LABEL_ORACLE; STAGE_EXPORT_PRESENTATION_ONLY_ORACLE",
+      "shownToFailOnOldCodeBy": "APP_SOURCE=../base/app-core.js node test-app-markup.mjs --stage-export-heading -> exit 1, STAGE_EXPORT_FIRST_HEADING_ORACLE"
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No. Only displayed heading/button text changes; stored NEXT_REQUIRED_ACTION, receipt-derived fields and stage status are untouched.",
+    "checksRun": [
+      {
+        "command": "node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.093
+      },
+      {
+        "command": "node --check response-ingestion.js",
+        "exitCode": 0,
+        "seconds": 0.074
+      },
+      {
+        "command": "node --check test-human-fallback-controls.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-ingestion.mjs",
+        "exitCode": 0,
+        "seconds": 0.085
+      },
+      {
+        "command": "node --check test-app-markup.mjs",
+        "exitCode": 0,
+        "seconds": 0.097
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.077
+      },
+      {
+        "command": "node --check verify-file-first-operator.mjs",
+        "exitCode": 0,
+        "seconds": 0.096
+      },
+      {
+        "command": "node test-app-markup.mjs --backup-custody --stage-export-heading",
+        "exitCode": 0,
+        "seconds": 2.283
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": 1,
+        "seconds": 67.54
+      },
+      {
+        "command": "node --check workflow-schema.js",
+        "exitCode": 0,
+        "seconds": 0.079
+      },
+      {
+        "command": "node --check verification-evidence-catalog.mjs",
+        "exitCode": 0,
+        "seconds": 0.076
+      },
+      {
+        "command": "node --check test-normative-catalog-consumers.mjs",
+        "exitCode": 0,
+        "seconds": 0.219
+      },
+      {
+        "command": "node --check test-envelope-digest-admission.mjs",
+        "exitCode": 0,
+        "seconds": 0.051
+      },
+      {
+        "command": "node --check verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 0.062
+      },
+      {
+        "command": "node verify-ingestion.mjs",
+        "exitCode": null,
+        "seconds": 302.889
+      },
+      {
+        "command": "node test-app-markup.mjs --backup-custody --stage-export-heading",
+        "exitCode": 0,
+        "seconds": 1.652,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-operator-action-lifecycle.mjs",
+        "exitCode": 0,
+        "seconds": 20.781,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "node verify-file-first-operator.mjs --file-first-component=core --fault=selected-operation",
+        "exitCode": 1,
+        "seconds": 1.917,
+        "signal": null,
+        "error": null
+      },
+      {
+        "command": "APP_SOURCE=../base/app-core.js node test-app-markup.mjs --stage-export-heading",
+        "exitCode": 1,
+        "seconds": 0.925
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance.",
+      "Live browser/download-cancellation verification.",
+      "The packet-prohibited long-running suites."
+    ]
+  }
+]
