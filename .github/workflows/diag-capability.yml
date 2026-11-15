@@ -17,18 +17,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [streamhash, typedfixture, both]
-        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        code: [storetyped, base]
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         include:
-          - code: streamhash
-            sha: 6af453767045bdaa8feac17affa651f2a15e5de4
+          - code: storetyped
+            sha: 9a3853c3160822f66f2c1877c82508ccf8aa0000
             typed: 'no'
-          - code: typedfixture
+          - code: base
             sha: 9ed60f013fde487c84984c212727abfc19fc9f56
-            typed: 'yes'
-          - code: both
-            sha: 6af453767045bdaa8feac17affa651f2a15e5de4
-            typed: 'yes'
+            typed: 'no'
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
