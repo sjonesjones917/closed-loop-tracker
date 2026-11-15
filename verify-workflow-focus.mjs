@@ -22,7 +22,7 @@ vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=fal
  const previous={current,engine,projectStore,persistReplacement,downloadBlob,recordMobileExport,render};
  current=fixture.project;engine=fixture.engine;projectStore=fixture.store;persistReplacement=async next=>{await fixture.commit(next);current=next;};downloadBlob=fixture.download;recordMobileExport=fixture.mobile;render=fixture.render;
  try{return await runOperatorAction('Preparing and exporting pre-delivery backup',exportPreDeliveryCheckpoint);}finally{({current,engine,projectStore,persistReplacement,downloadBlob,recordMobileExport,render}=previous);}
-},answers:async()=>{const previous={current,ingestion};current={projectData:{humanInputRequests:[]}};ingestion={answerHumanInput(){throw Object.assign(new Error('Correct the required answer.'),{requestId:'REQUIRED-ANSWER'});}};try{await saveHumanAnswers();}finally{({current,ingestion}=previous);}},capture:fn=>{captureCurrentView=fn;},storage:withStorageActivity,focus:focusAfterAction,prompt:setPromptExpanded,run:runOperatorAction,fail:reportActionFailure,announce,retry:async()=>{const previous={current,savePromptRecord,render,selectedOperation};current={job:{JOB_ID:'FOCUS-DISPOSABLE'},activeStage:1};savePromptRecord=async()=>{};render=()=>{};selectedOperation=()=> 'COMPLETE';try{await prepareReplacementAttempt();await Promise.resolve();}finally{({current,savePromptRecord,render,selectedOperation}=previous);}},accept:async fixture=>{const previous={current,engine,recordMobileOperation,render,replacementReview};current=fixture.project;engine=fixture.engine;recordMobileOperation=async()=>{};render=()=>{};replacementReview={};try{await finishAcceptedProposal({proposalId:'P1',rawResponseId:'R1',stage:1,continuationInstructionId:null});}finally{({current,engine,recordMobileOperation,render,replacementReview}=previous);}}};})();`,c,{filename:'app-core.js'});
+},answers:async()=>{const previous={current,ingestion};current={projectData:{humanInputRequests:[]}};ingestion={answerHumanInput(){throw Object.assign(new Error('Correct the required answer.'),{requestId:'REQUIRED-ANSWER'});}};try{await saveHumanAnswers();}finally{({current,ingestion}=previous);}},capture:fn=>{captureCurrentView=fn;},bind:bindAction,bindFile:bindFileAction,storage:withStorageActivity,focus:focusAfterAction,prompt:setPromptExpanded,run:runOperatorAction,fail:reportActionFailure,announce,retry:async()=>{const previous={current,savePromptRecord,render,selectedOperation};current={job:{JOB_ID:'FOCUS-DISPOSABLE'},activeStage:1};savePromptRecord=async()=>{};render=()=>{};selectedOperation=()=> 'COMPLETE';try{await prepareReplacementAttempt();await Promise.resolve();}finally{({current,savePromptRecord,render,selectedOperation}=previous);}},accept:async fixture=>{const previous={current,engine,recordMobileOperation,render,replacementReview};current=fixture.project;engine=fixture.engine;recordMobileOperation=async()=>{};render=()=>{};replacementReview={};try{await finishAcceptedProposal({proposalId:'P1',rawResponseId:'R1',stage:1,continuationInstructionId:null});}finally{({current,engine,recordMobileOperation,render,replacementReview}=previous);}}};})();`,c,{filename:'app-core.js'});
 // Saved result headings are rendered from canonical native receipts, not pending worker output.
 {
  const rows=[{id:'NATIVE-1',stage:22,source:'APPLICATION_TEST_RUNTIME',fields:{RESULT:'SATISFIED'}}],seen=[];
@@ -32,6 +32,17 @@ vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=fal
  assert.equal(seen[0].rows[0].determination,'UNDETERMINED');assert.equal(seen[0].open,true);
  assert.equal(vm.runInContext('nativeResultMarkup(24)',r),'');
  cases.push({caseId:'NATIVE-RESULT-RENDERED-FROM-SAVED-RECEIPTS',result:'PASS'});
+}
+// Plain view buttons expose their toggle state with a valid button attribute.
+{
+ const nodes=new Map(),project={activeView:'Workflow',job:{JOB_ID:'VIEW-STATE'}},r=vm.createContext({current:project,projects:[project],views:['Overview','Workflow'],projectIsArchived:()=>false,projectDisplayName:()=> 'Project',esc:String,engine:{workflowProgressState:()=>({completedStageCount:0,resolvedHistoricalStages:[],accountedStageCount:0,stageCount:30})},$:selector=>{if(!nodes.has(selector))nodes.set(selector,{dataset:{},style:{}});return nodes.get(selector);}});
+ vm.runInContext(source.slice(source.indexOf('function header(){'),source.indexOf('function stageList(')),r);r.header();
+ assert.match(nodes.get('#view-tabs').innerHTML,/data-view="Workflow" aria-pressed="true"/,'VIEW_BUTTON_STATE_ORACLE');
+ assert.match(nodes.get('#view-tabs').innerHTML,/data-view="Overview" aria-pressed="false"/,'VIEW_BUTTON_STATE_ORACLE');
+ const action=element('primary-action');action.setAttribute('aria-describedby','existing-help');c.ui.bind(action,()=>{});c.ui.bind(action,()=>{});
+ assert.equal(action.getAttribute('aria-describedby'),'existing-help operation-error','ACTION_ERROR_RELATIONSHIP_ORACLE');
+ const file=element('primary-file');c.ui.bindFile(file,()=>{});assert.equal(file.getAttribute('aria-describedby'),'operation-error','ACTION_ERROR_RELATIONSHIP_ORACLE');
+ cases.push({caseId:'PRIMARY-ACTION-ERROR-RELATIONSHIP-AND-VIEW-STATE',result:'PASS'});
 }
 async function paint(){for(let i=0;i<3;i++){frames.splice(0).forEach(fn=>fn());await Promise.resolve();}}
 const target=element('visible-next-control');c.ui.focus(target);
@@ -182,7 +193,7 @@ human.scrollIntoView=options=>{calls.push({type:'scroll',id:human.id,options});h
 try{
  const action=c.ui.run('Validating human answers',async()=>{c.ui.focus(nodes.get('#save-prompt'));await c.ui.answers();});await paint();await action;await paint();
  assert.equal(calls.filter(call=>call.type==='focus').at(-1)?.id,human.id,'HUMAN_ANSWER_RECOVERY_TARGET_ORACLE: the actual answer-validation caller lost its corrective input identity.');
- assert.ok(humanRect.bottom<=c.innerHeight);
+ assert.ok(humanRect.bottom<=c.innerHeight);assert.equal(human.getAttribute('aria-invalid'),'true','HUMAN_ANSWER_INVALID_STATE_ORACLE');assert.equal(human.getAttribute('aria-errormessage'),'operation-error','HUMAN_ANSWER_ERROR_RELATIONSHIP_ORACLE');assert.equal(human.getAttribute('aria-describedby'),'operation-error');c.ui.announce('Retrying human answers');assert.equal(human.getAttribute('aria-invalid'),undefined,'HUMAN_ANSWER_RETRY_STATE_ORACLE');
  cases.push({caseId:'FOCUS-HUMAN-ANSWER-ERROR-CALLER',result:'PASS'});
 }catch(error){retryFailures.push(String(error.stack||error));cases.push({caseId:'FOCUS-HUMAN-ANSWER-ERROR-CALLER',result:'FAIL',error:String(error.stack||error)});}
 finally{humanFields=[];nodes.delete('[data-human-answer="REQUIRED-ANSWER"]');calls.length=0;}
