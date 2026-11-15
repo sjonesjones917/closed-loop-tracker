@@ -17,13 +17,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [batch2, old]
-        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        code: [streamhash, typedfixture, both]
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
         include:
-          - code: batch2
+          - code: streamhash
+            sha: 6af453767045bdaa8feac17affa651f2a15e5de4
+            typed: 'no'
+          - code: typedfixture
             sha: 9ed60f013fde487c84984c212727abfc19fc9f56
-          - code: old
-            sha: 87eec714dfd8b987b244507f92f06e09b378babb
+            typed: 'yes'
+          - code: both
+            sha: 6af453767045bdaa8feac17affa651f2a15e5de4
+            typed: 'yes'
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
@@ -42,6 +47,8 @@ jobs:
           NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
         run: node build-static-site.mjs --out _site --source-commit "${{ matrix.sha }}" --workflow-run "$GITHUB_RUN_ID"
       - name: Add step markers to the one scenario that stops answering
+        env:
+          TYPED_FIXTURE: ${{ matrix.typed }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/diag
@@ -69,6 +76,8 @@ jobs:
           const tail = "abortAtRead:abortReads};\n  })()`)";
           const probe = ".then(value=>{const marks=__marks();console.error('DIAG_CONTEXT_OK slices='+marks.filter(s=>/slice#/.test(s)).length+' blobOfBlob='+marks.filter(s=>/blob-of-blob/.test(s)).length+' phases='+JSON.stringify(marks.filter(s=>!/slice#|blob-of-blob/.test(s))));return value;}).catch(error=>{const marks=__marks(),other=cdp.events.slice(__evStart).map(e=>e.method||'').filter(m=>/crash|detach|Inspector/i.test(m));console.error('DIAG_CONTEXT_HANG marks='+marks.length+' slices='+marks.filter(s=>/slice#/.test(s)).length+' blobOfBlob='+marks.filter(s=>/blob-of-blob/.test(s)).length+' phases='+JSON.stringify(marks.filter(s=>!/slice#|blob-of-blob/.test(s)))+' last='+JSON.stringify(marks.slice(-12))+' crashEvents='+JSON.stringify(other));throw error;})";
           after(tail, probe);
+          if (process.env.TYPED_FIXTURE === 'yes') after("blob=new Blob([text]),", '');
+          if (process.env.TYPED_FIXTURE === 'yes') region = region.replace("blob=new Blob([text]),", "blob=new Blob([text],{type:'application/json'}),");
           text = text.slice(0, start) + region + text.slice(end);
           fs.writeFileSync(file, text);
           console.log('DIAG_PATCH written');
