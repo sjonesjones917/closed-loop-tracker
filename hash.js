@@ -456,7 +456,24 @@ function readWithDeadline(promise,label='Reading data',abort=null){
 async function sha256Bytes(bytes){
   if(bytes instanceof Blob){
     const digest=createSha256();let lastYield=Date.now();
-    for(let offset=0;offset<bytes.size;offset+=65536){digest.update(new Uint8Array(await readWithDeadline(bytes.slice(offset,offset+65536).arrayBuffer(),'Reading artifact bytes')));if(Date.now()-lastYield>=48){await new Promise(resolve=>setTimeout(resolve,0));lastYield=Date.now();}}
+    const pause=async()=>{if(Date.now()-lastYield>=48){await new Promise(resolve=>setTimeout(resolve,0));lastYield=Date.now();}};
+    // Read the Blob's own byte stream where one is offered. A slice is a second
+    // Blob that refers to the first, and a browser can end the page when the
+    // first came from IndexedDB and the browser has stopped tracking it. The
+    // digest still takes at most 65536 bytes at a time and yields as before.
+    if(typeof bytes.stream==='function'){
+      const reader=bytes.stream().getReader();
+      try{
+        for(;;){
+          const {done,value}=await readWithDeadline(reader.read(),'Reading artifact bytes',error=>reader.cancel(error));
+          if(done)break;
+          for(let offset=0;offset<value.byteLength;offset+=65536){digest.update(value.subarray(offset,offset+65536));await pause();}
+        }
+      }catch(error){try{void reader.cancel(error).catch(()=>{});}catch{}throw error;}
+      finally{try{reader.releaseLock();}catch{}}
+      return digest.digest();
+    }
+    for(let offset=0;offset<bytes.size;offset+=65536){digest.update(new Uint8Array(await readWithDeadline(bytes.slice(offset,offset+65536).arrayBuffer(),'Reading artifact bytes')));await pause();}
     return digest.digest();
   }
   let view;if(bytes instanceof ArrayBuffer)view=new Uint8Array(bytes);else if(ArrayBuffer.isView(bytes))view=new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength);else throw new TypeError('sha256Bytes requires an ArrayBuffer, ArrayBuffer view, or Blob.');
