@@ -25,7 +25,7 @@ export function assertFileFirstResponseContract({appSource=app,promptSource=prom
   assert.match(appSource,/stageResponseFile\(/,'Application must stage selected response bytes before ingestion.');
   assert.match(appSource,/readStagedResponseFile\(/,'Application must read back and reverify staged response bytes.');
   assert.match(appSource,/new TextDecoder\('utf-8',\{fatal:true\}\)/,'Authoritative response bytes must use strict UTF-8 decoding.');
-  assert.match(appSource,/RESPONSE_FILE_BOM/,'BOM mutation must be rejected.');
+  assert.match(ingestionSource,/if\(responseContract&&raw\.charCodeAt\(0\)===0xFEFF\)throw Object\.assign\(new Error\('[^']*'\),\{code:'RESPONSE_FILE_BOM'\}\)/,'BOM mutation must be rejected.');
   assert.match(storeSource,/closed-loop-response-staging\/1/,'Project store must use one durable response-staging contract.');
   assert.match(storeSource,/HASHED_AND_REVERIFIED/,'Staging must record hash/read-back verification state.');
   assert.match(storeSource,/RESPONSE_STAGE_REHASH_MISMATCH/,'Read-back byte mismatch must fail closed.');

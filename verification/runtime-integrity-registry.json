@@ -5,11 +5,11 @@
   "registryDigests": [
     {
       "constant": "OPERATION_REGISTRY_SHA256",
-      "previousSha256": "d4f11645f43b2a76f0c8a866a7458908b55014577932bea0b051ff4116ce94d1",
-      "sha256": "aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d",
+      "previousSha256": "aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d",
+      "sha256": "790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89",
       "descriptor": {
         "version": "closed-loop-test-ir-operations/1",
-        "revision": "2026-10-27.xml-json-regex-contract.1",
+        "revision": "2026-11-14.invalid-data-disposition-selector-inputs.1",
         "rules": [
           "named-port data is never unwrapped by member name",
           "canonical transport wrappers are resolved only at their declared binding boundary",
@@ -35,10 +35,50 @@
           "SELECT_XML rejects every wholly empty segment including a final attribute selection as XML_PATH_MISSING with UNDETERMINED; existing empty text or attribute strings and nonempty partial matches retain exact document order",
           "PARSE_JSON validates every decoded string value and member name with the shared Unicode scalar authority before admitting the parsed value; lone surrogates are MALFORMED_JSON with UNDETERMINED and valid pairs remain accepted",
           "REGEX and ASSERT_MATCH distinguish finite outer quantifiers from unbounded outer quantifiers; actual nested unbounded repetition remains rejected under unchanged pattern, input, quantifier-count and worker limits",
-          "retained prior-registry compatibility excludes PARSE_JSON, SELECT_XML, REGEX and ASSERT_MATCH so affected earlier definitions require explicit migration and reverification; no old receipt is relabeled as current"
+          "retained prior-registry compatibility excludes PARSE_JSON, SELECT_XML, REGEX and ASSERT_MATCH so affected earlier definitions require explicit migration and reverification; no old receipt is relabeled as current",
+          "malformed or unsupported CSV and XML content and a resolved input of the wrong value type are invalid data: MALFORMED_CSV, MALFORMED_XML, UNSUPPORTED_XML_DECLARATION, UNSUPPORTED_XML_ENTITY, UNSAFE_XML, INVALID_INPUT_TYPE and XML_NODE_REQUIRED are UNDETERMINED from one published code list; registered limits and platform or worker failures remain EXECUTION_FAILED",
+          "SELECT_XML accepts the PARSE_XML node or one parsed element node that SELECT_JSON_PATH explicitly extracted from that parse in the same execution; arrays, literals and lookalike objects never acquire node provenance and other prior outputs are refused at definition admission",
+          "SELECT_JSON_PATH requires canonical structured data; a byte-backed artifact transport or bytes input is INVALID_INPUT_TYPE and transport metadata is never selectable",
+          "COUNT applies the collection-size limit to arrays only; string UTF-16 code-unit length and byte length are bounded by the text and input byte limits",
+          "retained prior-registry compatibility gains no exclusion from this revision: SELECT_JSON_PATH and SELECT_XML were already excluded, the disposition change leaves each affected determination UNDETERMINED, and COUNT differs only where a former limit failure now yields the declared length"
         ]
       },
       "priorRevisions": [
+        {
+          "sha256": "aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d",
+          "previousSha256": "d4f11645f43b2a76f0c8a866a7458908b55014577932bea0b051ff4116ce94d1",
+          "descriptor": {
+            "version": "closed-loop-test-ir-operations/1",
+            "revision": "2026-10-27.xml-json-regex-contract.1",
+            "rules": [
+              "named-port data is never unwrapped by member name",
+              "canonical transport wrappers are resolved only at their declared binding boundary",
+              "only registered assertion outputs determine results",
+              "first violated assertion is terminal and cannot be masked by result selection",
+              "literal types, closed options and selector grammar validate before execution",
+              "exact approximate tolerances are explicit, nonnegative and alias-consistent",
+              "parsers preserve the selected complete data and fail closed",
+              "CSV Unicode scalar separators, final empty records and post-quote state are explicit",
+              "structured literal and immutable canonical object wildcard order follows unsigned Unicode scalar key ordering; parsed JSON and CSV header order remain parser-owned",
+              "native execution receipts bind the actually executed step prefix, selected assertion port, normalized DAG and all used operation, parser, selector and regex registry identities",
+              "release-bearing native receipts retain the loaded build identity, exact worker digest, worker protocol and device-time provenance; missing, altered or stale identities never establish current proof",
+              "a failed execution retains its exact loaded target identity and explicit inconclusive failure without fabricating completed steps or release-bearing observations",
+              "completed native evidence agrees with the executed observation prefix, selected assertion values and determination; canonical result fields cannot contradict retained execution evidence",
+              "invalid specifications stop before traversing more than the registered step limit; closed-shape and binding violations return bounded precise diagnostics with surrogate-safe 256-UTF-16-unit value previews, leaving submitted source unchanged",
+              "approximate operands and tolerances use only safe integer numbers without negative zero, canonical plain decimal strings, or closed typed DECIMAL objects with a string value; both aliases for a tolerance component must normalize to exactly the same mathematical value",
+              "tolerance arguments are admitted only for APPROXIMATE COMPARE EQ/NE or ASSERT_EQ; ordered COMPARE rejects APPROXIMATE and every tolerance argument at definition admission",
+              "retained prior-registry compatibility excludes COMPARE and ASSERT_EQ carrying APPROXIMATE or any tolerance input so affected numeric definitions require explicit migration and reverification",
+              "DECIMAL_STRING equality and all ordered decimal-string comparisons accept only string operands and remove only surrounding ASCII U+0009 through U+000D and U+0020 whitespace; no nonstring coercion or Unicode trim expansion",
+              "ordered COMPARE with explicit DECIMAL_STRING restricts both operands to the exact plain-decimal string domain; omitted mode and INTEGER retain safe-integer or plain-decimal-string ordering",
+              "SORT DECIMAL validates every item as the closed canonical typed DECIMAL representation including singleton collections; exact stable ASC order, reversed DESC order and original values are preserved; malformed typed domains use SORT_DOMAIN with UNDETERMINED",
+              "retained prior-registry compatibility also excludes DECIMAL_STRING equality, ordered comparisons and DECIMAL or inferred-domain SORT; unaffected ordinary exact comparisons and explicit nondecimal SORT retain their prior identity",
+              "SELECT_XML rejects every wholly empty segment including a final attribute selection as XML_PATH_MISSING with UNDETERMINED; existing empty text or attribute strings and nonempty partial matches retain exact document order",
+              "PARSE_JSON validates every decoded string value and member name with the shared Unicode scalar authority before admitting the parsed value; lone surrogates are MALFORMED_JSON with UNDETERMINED and valid pairs remain accepted",
+              "REGEX and ASSERT_MATCH distinguish finite outer quantifiers from unbounded outer quantifiers; actual nested unbounded repetition remains rejected under unchanged pattern, input, quantifier-count and worker limits",
+              "retained prior-registry compatibility excludes PARSE_JSON, SELECT_XML, REGEX and ASSERT_MATCH so affected earlier definitions require explicit migration and reverification; no old receipt is relabeled as current"
+            ]
+          }
+        },
         {
           "sha256": "d4f11645f43b2a76f0c8a866a7458908b55014577932bea0b051ff4116ce94d1",
           "previousSha256": "77e7b900e5f7f5ac66033564cc0cb4f323cc76b7f7dd95ac6d173c0f649f655d",
@@ -135,20 +175,37 @@
     },
     {
       "constant": "JSON_SELECTOR_REGISTRY_SHA256",
-      "previousSha256": "dcaae48728eedb33c284b219f258e0fdd09f1b6e645ccb9ce649d0a07373eff9",
-      "sha256": "3136dbd1f69ee7039a178a1c682bcf1f21da94f11e89bbddc2fd0f8eb668fbc3",
+      "previousSha256": "3136dbd1f69ee7039a178a1c682bcf1f21da94f11e89bbddc2fd0f8eb668fbc3",
+      "sha256": "ff0e2738a562db79c632a8f7f6c94f17d87839a62771adedb883b11ca18d2dfe",
       "descriptor": {
         "version": "closed-loop-json-selector/1",
-        "revision": "2026-10-07.canonical-object-order.1",
+        "revision": "2026-11-14.object-member-access.1",
         "rules": [
           "nonnegative safe-integer indexes",
           "single-quote and backslash bracket-name escapes",
           "wildcards preserve parser-recorded document order",
           "unsupported syntax fails ingestion",
-          "without parser-owned source order, object wildcards use unsigned Unicode scalar key order; CSV header order is retained separately from canonical structured values"
+          "without parser-owned source order, object wildcards use unsigned Unicode scalar key order; CSV header order is retained separately from canonical structured values",
+          "child access addresses object members only; an array contributes no match to a child segment, so its length and numeric-string names never resolve, and index access addresses arrays only",
+          "byte-backed artifact transports and bytes are not selectable structured values"
         ]
       },
       "priorRevisions": [
+        {
+          "sha256": "3136dbd1f69ee7039a178a1c682bcf1f21da94f11e89bbddc2fd0f8eb668fbc3",
+          "previousSha256": "dcaae48728eedb33c284b219f258e0fdd09f1b6e645ccb9ce649d0a07373eff9",
+          "descriptor": {
+            "version": "closed-loop-json-selector/1",
+            "revision": "2026-10-07.canonical-object-order.1",
+            "rules": [
+              "nonnegative safe-integer indexes",
+              "single-quote and backslash bracket-name escapes",
+              "wildcards preserve parser-recorded document order",
+              "unsupported syntax fails ingestion",
+              "without parser-owned source order, object wildcards use unsigned Unicode scalar key order; CSV header order is retained separately from canonical structured values"
+            ]
+          }
+        },
         {
           "sha256": "dcaae48728eedb33c284b219f258e0fdd09f1b6e645ccb9ce649d0a07373eff9",
           "previousSha256": "546daaa22cccdbbdb10ba55da859b21b09c852781f42726cd5fb4f8356cd1ee5",
@@ -167,11 +224,11 @@
     },
     {
       "constant": "XML_SELECTOR_REGISTRY_SHA256",
-      "previousSha256": "29c6c2698d789f185619a6e1a3493982f1ac96f4d5416c7e3221f9c63c5c5c79",
-      "sha256": "5acde5bb0468acc83a53f3ba66819e2af85d8a1d5d77fb11f45e97ca7f716659",
+      "previousSha256": "5acde5bb0468acc83a53f3ba66819e2af85d8a1d5d77fb11f45e97ca7f716659",
+      "sha256": "3f90e8937632ca03ce747d066b93968100ca3f74d663e26e1889521f6279f0e4",
       "descriptor": {
         "version": "closed-loop-xml-selector/1",
-        "revision": "2026-10-27.empty-selection.1",
+        "revision": "2026-11-14.extracted-element-node.1",
         "rules": [
           "absolute child paths with positive safe-integer positions",
           "attributes are own literal names",
@@ -179,10 +236,29 @@
           "only nodes produced by the restricted XML parser are selectable",
           "XML 1.0 legal characters, document structure, entities, quotes and comments are checked",
           "every globally empty segment including final attribute selection is XML_PATH_MISSING with UNDETERMINED before a dependent operation can consume it",
-          "existing empty attribute values and selected elements with no text remain empty strings; missing per-parent matches do not discard nonempty global matches or document order"
+          "existing empty attribute values and selected elements with no text remain empty strings; missing per-parent matches do not discard nonempty global matches or document order",
+          "the input is the PARSE_XML document element or one parsed element node explicitly extracted from an element-result array; the first segment matches that input node at position 1",
+          "an input that is not a parsed node is XML_NODE_REQUIRED with UNDETERMINED"
         ]
       },
       "priorRevisions": [
+        {
+          "sha256": "5acde5bb0468acc83a53f3ba66819e2af85d8a1d5d77fb11f45e97ca7f716659",
+          "previousSha256": "29c6c2698d789f185619a6e1a3493982f1ac96f4d5416c7e3221f9c63c5c5c79",
+          "descriptor": {
+            "version": "closed-loop-xml-selector/1",
+            "revision": "2026-10-27.empty-selection.1",
+            "rules": [
+              "absolute child paths with positive safe-integer positions",
+              "attributes are own literal names",
+              "text extraction traverses ordered mixed content",
+              "only nodes produced by the restricted XML parser are selectable",
+              "XML 1.0 legal characters, document structure, entities, quotes and comments are checked",
+              "every globally empty segment including final attribute selection is XML_PATH_MISSING with UNDETERMINED before a dependent operation can consume it",
+              "existing empty attribute values and selected elements with no text remain empty strings; missing per-parent matches do not discard nonempty global matches or document order"
+            ]
+          }
+        },
         {
           "sha256": "29c6c2698d789f185619a6e1a3493982f1ac96f4d5416c7e3221f9c63c5c5c79",
           "previousSha256": "83077fa4cfae3a215852e01728cde32f943c46ae7ba4bc5e845b2347b4a0a903",

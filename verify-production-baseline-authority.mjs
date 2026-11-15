@@ -34,6 +34,35 @@ for(const purpose of Object.keys(globalThis.closedLoopWorkflowSchema.HUMAN_DECIS
  currentHumanDecisionAssurance.push({purpose,rejected,defaultAndExplicitSelfAssertedAccepted:true,receiptsSelfAsserted:true,noMutationOnRejection:true,saveReloadPreserved:true});
 }
 console.log(JSON.stringify({humanDecisionCurrentAssurance:true,synthetic:true,actualBrowser:false,verificationObservations:[{checkId:'CURRENT-HUMAN-DECISION-ASSURANCE',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:4322','specification/closed-loop-reliability-controlling-implementation-specification.txt:4325'],boundary:'Production registered human-decision command, history receipt, serialization, transaction-adapter save/reload; synthetic operator and non-gating purpose targets',expected:{allCurrentPurposesCovered:true,strongerUnavailableAssurancesRejected:true,rejectionPreservesState:true,defaultAndExplicitSelfAssertedProgress:true,savedReceiptsAndRecordsSelfAsserted:true},observed:{allCurrentPurposesCovered:true,strongerUnavailableAssurancesRejected:true,rejectionPreservesState:true,defaultAndExplicitSelfAssertedProgress:true,savedReceiptsAndRecordsSelfAsserted:true},passed:true}],currentHumanDecisionAssurance}));
+// Section39.13: CAPTURE_DELIVERY_INTENT declares its own minimum identity assurance. The shared comparison accepts the
+// current SELF_ASSERTED level, and a declared minimum above the available level blocks the capture before any identity,
+// decision or receipt is created. Delivery intent stays outside the response-selectable purpose registry.
+{
+ const anchor="operation:'28:CAPTURE_DELIVERY_INTENT',minimumIdentityAssurance:'SELF_ASSERTED'",schemaSource=fs.readFileSync('workflow-schema.js','utf8');
+ nodeAssert.equal(schemaSource.split(anchor).length,2,'DELIVERY_INTENT_ASSURANCE_DECLARATION_ORACLE: the delivery-intent minimum must be declared exactly once.');
+ const deliveryIntentFixture=(label,sourceOverrides)=>{
+  const r=projectStoreRuntime(sourceOverrides?{sourceOverrides}:{}),e=r.engine,s=r.runtime.closedLoopWorkflowSchema,p=r.core.createBlankState('SYNTHETIC-DELIVERY-INTENT-ASSURANCE-'+label);e.ensureShape(p);
+  p.projectData.deliveryCandidateSets.push(r.copy({id:'SYNTHETIC-DELIVERY-CANDIDATE',stage:25,active:true,scope:e.currentScope(p),fields:{DELIVERY_CANDIDATE_SET_ID:'SYNTHETIC-DELIVERY-CANDIDATE'}}));p.job.CURRENT_DELIVERY_CANDIDATE_SET_ID='SYNTHETIC-DELIVERY-CANDIDATE';
+  e.recordReleaseDetermination(p);
+  p.projectData.artifactIdentities.push(r.copy({id:'SYNTHETIC-ARTIFACT-IDENTITY',stage:28,active:true,scope:e.currentScope(p),fields:{ARTIFACT_IDENTITY_ID:'SYNTHETIC-ARTIFACT-IDENTITY'}}));
+  const release=e.records(p,'releaseRecords').at(-1);nodeAssert.equal(e.releaseRecordMatchesBinding(release,e.releaseBinding(p)),true,'DELIVERY_INTENT_ASSURANCE_FIXTURE_ORACLE: the synthetic capture prerequisites must be current.');
+  return {e,s,p,command:{value:r.copy({deliveryCandidateSetId:'SYNTHETIC-DELIVERY-CANDIDATE',releaseId:e.recordId(release,'releaseRecords')}),operatorLabel:'SYNTHETIC OPERATOR'}};
+ };
+ const today=deliveryIntentFixture('TODAY');
+ nodeAssert.deepEqual({...today.s.identityAssuranceSatisfies('DELIVERY_INTENT','SELF_ASSERTED')},{allowed:true,reason:null},'DELIVERY_INTENT_ASSURANCE_DECLARATION_ORACLE: the declared delivery-intent minimum must accept the current available assurance.');
+ nodeAssert.equal(today.s.identityAssuranceSatisfies('DELIVERY_INTENT','NONE').allowed,false,'DELIVERY_INTENT_ASSURANCE_DECLARATION_ORACLE: an unknown assurance level must reject.');
+ nodeAssert.equal(Object.hasOwn(today.s.HUMAN_DECISION_PURPOSE_REGISTRY,'DELIVERY_INTENT'),false,'DELIVERY_INTENT_ASSURANCE_DECLARATION_ORACLE: delivery intent must not become a response-selectable human-decision purpose.');
+ nodeAssert.throws(()=>today.e.recordRegisteredHumanDecision(today.p,{stage:28,purpose:'DELIVERY_INTENT',targetFamily:'job',targetId:today.p.job.JOB_ID,value:'AUTHORIZED',operatorLabel:'SYNTHETIC OPERATOR'}),/UNKNOWN_HUMAN_DECISION_PURPOSE/,'DELIVERY_INTENT_ASSURANCE_DECLARATION_ORACLE: the generic human-decision command must still refuse delivery intent.');
+ today.e.captureDeliveryIntent(today.p,today.command);
+ const captured=today.e.records(today.p,'humanDecisions').at(-1);
+ nodeAssert.equal(today.e.recordValue(captured,'PURPOSE'),'DELIVERY_INTENT','DELIVERY_INTENT_ASSURANCE_CURRENT_ORACLE: capture at the current minimum must still record the decision.');
+ nodeAssert.equal(today.e.recordValue(captured,'IDENTITY_ASSURANCE'),'SELF_ASSERTED','DELIVERY_INTENT_ASSURANCE_CURRENT_ORACLE: the decision must carry its actual assurance.');
+ const raised=deliveryIntentFixture('RAISED',{'workflow-schema.js':schemaSource.replace(anchor,anchor.replace("'SELF_ASSERTED'","'AUTHENTICATED'"))}),before=JSON.stringify(raised.p);
+ nodeAssert.equal(raised.s.identityAssuranceSatisfies('DELIVERY_INTENT','SELF_ASSERTED').reason,'IDENTITY_ASSURANCE_BELOW_MINIMUM','DELIVERY_INTENT_ASSURANCE_BLOCK_ORACLE: a raised declared minimum must exceed the available assurance.');
+ nodeAssert.equal(raised.s.identityAssuranceSatisfies('BASELINE_AUTHORIZATION','SELF_ASSERTED').allowed,true,'DELIVERY_INTENT_ASSURANCE_BLOCK_ORACLE: the delivery-intent declaration must not alter a human-decision purpose.');
+ nodeAssert.throws(()=>raised.e.captureDeliveryIntent(raised.p,raised.command),error=>error.message==='IDENTITY_ASSURANCE_BELOW_MINIMUM','DELIVERY_INTENT_ASSURANCE_BLOCK_ORACLE: delivery intent must be blocked when its declared minimum exceeds the available assurance.');
+ nodeAssert.equal(JSON.stringify(raised.p),before,'DELIVERY_INTENT_ASSURANCE_BLOCK_ORACLE: a blocked capture changed canonical state, identities or history.');
+}
 const humanDecisionTargets=[];
 function targetFixture(label){const r=projectStoreRuntime(),p=r.core.createBlankState('SYNTHETIC-HUMAN-TARGET-'+label),e=r.engine,s=r.runtime.closedLoopWorkflowSchema;p.job.CURRENT_INPUT_VERSION='INPUT-v001';e.ensureShape(p);const source=canonicalFixtureRecord({engine:e,schema:s},p,'sources',{SOURCE_NAME:'Controlled current target',SOURCE_LOCATION:'fixture://human-target',STATUS:'CURRENT'},{stage:2});e.registerStageVersion(p,2,'SYNTHETIC_HUMAN_TARGET_SOURCE');return {r,p,e,s,source,command:{stage:2,purpose:'TRADEOFF_OR_SCOPE_DECISION',targetFamily:'sources',targetId:e.recordId(source,'sources'),value:'Controlled explicit human choice',operatorLabel:'SYNTHETIC OPERATOR'}};}
 for(const [label,alter,expected] of [

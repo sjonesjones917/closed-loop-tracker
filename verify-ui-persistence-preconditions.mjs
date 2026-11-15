@@ -27,7 +27,7 @@ const appFunction=name=>{const match=new RegExp(`(?:async )?function ${name}\\(`
 const artifactIdFor=source.split('\n').find(line=>line.startsWith('const artifactIdFor='));assert.ok(artifactIdFor);
 Object.assign(runtime,{core,engine,schema:runtime.closedLoopWorkflowSchema,safe:engine.safe,announce:()=>{},render:()=>{},recordMobileOperation:async()=>{},failures:[]});
 runtime.reportActionFailure=error=>runtime.failures.push(String(error?.message||error));
-vm.runInContext(artifactIdFor+'\n'+['logicalFilePath','storeArtifactFile','registerStageFiles'].map(appFunction).join('\n')+'\nglobalThis.intake=registerStageFiles;',runtime);
+vm.runInContext(artifactIdFor+'\n'+['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','registerStageFiles'].map(appFunction).join('\n')+'\nglobalThis.intake=registerStageFiles;',runtime);
 const intakeProject=async jobId=>{let project=core.createBlankState(jobId);engine.ensureShape(project);engine.recalculate(project);project=await store.writeProject(project,{expectedProjectRevision:0,incrementRevision:false,createOnly:true});runtime.current=project;runtime.projects=[project];runtime.failures=[];return project;};
 const inputFile=name=>{const blob=new Blob(['Exact retained input bytes é🙂'],{type:'text/plain'});Object.defineProperty(blob,'name',{value:name});return blob;};
 const faultProject=await intakeProject('UI-POST-COMMIT-FILE');await runtime.intake([inputFile('fault.txt')]);

@@ -100,7 +100,7 @@ export async function verifyIndependentRunFeedback({sourceOverrides={},caseFilte
   // admission and identities; restore only the old standalone feedback paths
   // and their producer epoch. Never modify the saved carrier after generation.
   const mutations=[
-   ["const INDEPENDENT_RUN_PROMPT_VERSION='closed-loop-prompt-engine/95';","const INDEPENDENT_RUN_PROMPT_VERSION='closed-loop-prompt-engine/94';"],
+   ["const INDEPENDENT_RUN_PROMPT_VERSION='closed-loop-prompt-engine/101';","const INDEPENDENT_RUN_PROMPT_VERSION='closed-loop-prompt-engine/94';"],
    ["const INDEPENDENT_RUN_CONTEXT_VERSION='closed-loop-independent-run-context/2';","const INDEPENDENT_RUN_CONTEXT_VERSION='closed-loop-independent-run-context/1';"],
    ["const authorizedOpen=open.flatMap(record=>{const authorization=contextContentAuthorization(state,{stage,operation,family:'blockers',record,scope});return authorization.allowed?[authorization.record]:[];});","const authorizedOpen=open;"],
    ['const isolated=Boolean(independentFeedbackContextRole(stage,operation)||deferredExecutionContextPolicy(state,stage,operation)?.independentReview),validationFailures=','const isolated=false,validationFailures=']

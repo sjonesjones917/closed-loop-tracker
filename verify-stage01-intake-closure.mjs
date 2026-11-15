@@ -99,6 +99,45 @@ assert(validation.issues.some(issue=>issue.code==='INCOMPLETE_INTAKE_ACCOUNTING'
 let valid=envelope(capture);validation=ingestion.validateEnvelope(p,valid,{stage:1,promptRecord:prompt,rawSha256:hash.sha256Value(valid),files:[]});
 assert(!validation.issues.some(issue=>issue.code==='INCOMPLETE_INTAKE_ACCOUNTING'),`Stage 01 ingestion rejected repaired intake accounting: ${JSON.stringify(validation.issues)}`);
 
+// Specification 6.5: Stage 01 completion is rejected when "a required human-only issue was neither asked nor explicitly
+// deferred". The application compares what it holds: a unit the agent leaves as UNRESOLVED_HUMAN_AUTHORITY is admitted
+// when the response asks the human (humanInputRequests), reports the human's answer from the conversation
+// (humanAuthorityCandidates), Stage 01 already holds a question or a human answer, or the unit states its reason.
+// Otherwise the response is returned to the agent. The stored accounting gate is unchanged, so no accepted intake is
+// re-evaluated, and nothing here asks the human anything.
+function humanOnlyIssueOracle(runtime){
+ const ing=runtime.closedLoopResponseIngestion,h=runtime.closedLoopHash,e=runtime.closedLoopWorkflowEngine,observations=[];
+ // The runtime under test receives plain data created in its own realm.
+ const local=value=>(runtime===globalThis?JSON:vm.runInContext('JSON',runtime)).parse(JSON.stringify(value));
+ const refusals=(project,value,extra={})=>{const response=local({...envelope(value),...extra});return ing.validateEnvelope(local(project),response,{stage:1,promptRecord:local(prompt),rawSha256:h.sha256Value(response),files:[]}).issues.filter(issue=>issue.code==='HUMAN_ONLY_ISSUE_NOT_ASKED');};
+ const expect=(caseId,project,value,extra,expected)=>{const found=refusals(project,value,extra).map(issue=>issue.path);assert(JSON.stringify(found)===JSON.stringify(expected),'STAGE01_HUMAN_ONLY_ISSUE_ORACLE: '+caseId+' expected '+JSON.stringify(expected)+' observed '+JSON.stringify(found));observations.push({caseId,refusedUnits:found.length});};
+ const unresolved=structuredClone(capture);unresolved.units[0].disposition='UNRESOLVED_HUMAN_AUTHORITY';delete unresolved.units[0].reason;const path='/stageData/INPUT_SET_CONTENTS/units/0';
+ assert(e.evaluateIntakeAccounting(local(p),{capture:JSON.stringify(unresolved)}).complete,'STAGE01_HUMAN_ONLY_ISSUE_SETUP_ORACLE: the accounting of the unresolved unit is otherwise complete');
+ expect('unasked-and-unexplained',p,unresolved,{},[path]);
+ const message=refusals(p,unresolved)[0].message;assert(message.includes(unresolved.units[0].sourceUnitId)&&message.includes('humanAuthorityCandidates')&&message.includes('humanInputRequests')&&message.includes('blocking:false')&&message.includes("unit's reason"),'STAGE01_HUMAN_ONLY_ISSUE_MESSAGE_ORACLE: the agent is told each way to correct it: '+message);
+ const blank=structuredClone(unresolved);blank.units[0].reason='  \n';expect('blank-reason',p,blank,{},[path]);
+ const two=structuredClone(unresolved);two.units[1].disposition='UNRESOLVED_HUMAN_AUTHORITY';delete two.units[1].reason;expect('each-unit-reported',p,two,{},[path,'/stageData/INPUT_SET_CONTENTS/units/1']);
+ const explained=structuredClone(unresolved);explained.units[0].reason='The human input itself states that this choice will be made later.';expect('reason-stated',p,explained,{},[]);
+ expect('optional-question-asked',p,unresolved,{humanInputRequests:[{temporaryKey:'synthetic-optional',question:'Synthetic optional question?',whyRequired:'Synthetic control.',affectedStageFields:[],affectedRecords:[],answerType:'TEXT',allowedValues:[],blocking:false}]},[]);
+ expect('conversation-answer-reported',p,unresolved,{humanAuthorityCandidates:[{temporaryKey:'synthetic-answer',label:'Synthetic deferred choice',value:'deferred',authorityClass:'HUMAN',claimedConversationBasis:'Synthetic control: the human said this is deferred.',externalResponsePointer:'conversation-message-1',affectedStageFields:['UNKNOWN_INFORMATION'],affectedRecords:[]}]},[]);
+ for(const family of ['humanInputRequests','humanInputAnswers','humanAuthorityConfirmations']){
+  const asked=structuredClone(p);asked.projectData[family]=[...(asked.projectData[family]||[]),{stage:1,synthetic:true}];expect('stage-01-'+family+'-recorded',asked,unresolved,{},[]);
+  const elsewhere=structuredClone(p);elsewhere.projectData[family]=[...(elsewhere.projectData[family]||[]),{stage:2,synthetic:true}];expect('other-stage-'+family+'-does-not-count',elsewhere,unresolved,{},[path]);
+ }
+ const later=structuredClone(capture);later.units[0].disposition='LATER_RESOLVABLE';delete later.units[0].reason;expect('other-dispositions-untouched',p,later,{},[]);
+ expect('conforming-capture',p,capture,{},[]);
+ return observations;
+}
+{
+ const observed=humanOnlyIssueOracle(globalThis);assert(observed.length===14,'STAGE01_HUMAN_ONLY_ISSUE_POPULATION_ORACLE: '+observed.length);
+ const source=fs.readFileSync('response-ingestion.js','utf8'),before="if(!safe(envelope.humanInputRequests).length&&!safe(envelope.humanAuthorityCandidates).length&&![",after="if(false&&![";
+ assert(source.split(before).length===2,'STAGE01_HUMAN_ONLY_ISSUE_FAULT_ANCHOR');
+ const faulty=createVerifierRuntime({Event:class Event{},dispatchEvent(){}});
+ for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'])createVerifierRuntime.loadScript(faulty,file==='response-ingestion.js'?source.replace(before,after):fs.readFileSync(file,'utf8'),{filename:file});
+ let message='';try{humanOnlyIssueOracle(faulty);}catch(error){message=String(error?.message||error);}
+ assert(message.startsWith('STAGE01_HUMAN_ONLY_ISSUE_ORACLE: unasked-and-unexplained expected ')&&message.endsWith(' observed []'),'STAGE01_HUMAN_ONLY_ISSUE_FAULT_NOT_DETECTED: '+(message||'an unasked, unexplained human-only issue was admitted'));
+}
+
 // A valid partial proposal and human confirmation cannot define a missing
 // deliverable. Exercise the actual accepted-state gate, not JSON spelling.
 const deliverableCompletionCases=[];
@@ -199,6 +238,95 @@ for(const testCase of challengeCases){
   }
   fileChallengeCases.push({id,count,required,complete:gate.complete,result:'PASS'});
 }
+// Specification 6.5A: "A material uncovered unit, broad exclusion, INACCESSIBLE_OR_BLOCKED material, material
+// uncertainty, contradiction, or operator request triggers regardless of size." The broad exclusion the application
+// itself can observe is a supplied file whose whole content the accepted accounting disposes as
+// NO_PROJECT_RELEVANT_INFORMATION. It is recorded on the accepted author change and requires the independent challenge
+// whatever the size of the intake. A partial exclusion, an excluded identical copy of bytes that are otherwise used, an
+// excluded human-entered unit, and intake accepted before this rule existed require nothing.
+async function exclusionChallengeOracle(rt){
+ const {core:c,engine:e,prompts:pr,ingestion:ing,schema:s,hash:h}=rt,local=value=>rt.parse(JSON.stringify(value)),observations=[];
+ const note='Unrelated line one.\nUnrelated line two.\n',text=(name,value=note)=>({name,mediaType:'text/plain',bytes:new TextEncoder().encode(value),text:value}),isFile=unit=>Boolean(unit.artifactId);
+ const cases=[
+  {id:'whole-text-file-excluded',files:[text('note.txt')],exclude:isFile,required:true},
+  {id:'file-content-excluded-inventory-kept',files:[text('note.txt')],exclude:unit=>unit.kind==='SUPPLIED_MATERIAL_CONTENT',required:true},
+  {id:'file-without-subdivision-excluded',files:[{name:'scan.bin',mediaType:'application/octet-stream',bytes:Uint8Array.from([0,1,2,3,255,254]),text:null}],exclude:isFile,required:true},
+  {id:'every-identical-copy-excluded',files:[text('note.txt'),text('note-copy.txt')],exclude:isFile,required:true},
+  {id:'one-of-two-files-excluded',files:[text('used.txt','A used statement.\n'),text('note.txt')],exclude:(unit,ids)=>unit.artifactId===ids[1],required:true},
+  {id:'one-line-excluded',files:[text('note.txt')],exclude:(unit,ids,units)=>unit===units.find(row=>row.kind==='SUPPLIED_MATERIAL_CONTENT'),required:false},
+  {id:'inventory-only-excluded',files:[text('note.txt')],exclude:unit=>unit.kind==='SUPPLIED_MATERIAL',required:false},
+  {id:'identical-copy-excluded-original-used',files:[text('note.txt'),text('note-copy.txt')],exclude:(unit,ids)=>unit.artifactId===ids[1],required:false},
+  {id:'human-entered-unit-excluded',files:[text('note.txt')],exclude:(unit,ids,units)=>unit===units.find(row=>!row.artifactId),required:false},
+  {id:'nothing-excluded',files:[text('note.txt')],exclude:()=>false,required:false}
+ ];
+ for(const testCase of cases){
+  const {id,required}=testCase;
+  let project=c.createBlankState('JOB-EXCLUSION-CHALLENGE-'+id);
+  Object.assign(project.job,{JOB_TITLE:'Exclusion challenge',EXACT_USER_OBJECTIVE_VERBATIM:'Produce a checklist.',EXPLICIT_USER_REQUIREMENTS:'Preserve the supplied statements.',CURRENT_INPUT_VERSION:'INPUT-v001'});
+  e.ensureShape(project);
+  const members=[];
+  for(const [index,file]of testCase.files.entries()){
+   const artifactId=artifactFixtureId(e,project,'excluded-'+index);
+   members.push({stage:1,artifactId,filename:file.name,mediaType:file.mediaType,byteSize:file.bytes.length,sha256:await h.sha256Bytes(file.bytes),role:'HUMAN_INPUT'});
+   if(file.text!==null){project.projectData.userEntered.suppliedArtifactText??=local({});project.projectData.userEntered.suppliedArtifactText[artifactId]=local({...members.at(-1),text:file.text});}
+  }
+  e.registerArtifactBytesBatch(project,local(members));
+  project.stages[1].authorizedFiles=local(members.map(({artifactId})=>({artifactId})));
+  const current=e.intakeCoverageManifest(project),ids=members.map(member=>member.artifactId);
+  assert(testCase.files.every((file,index)=>current.units.some(unit=>unit.artifactId===ids[index]&&unit.kind==='SUPPLIED_MATERIAL_CONTENT')===(file.text!==null)),'STAGE01_EXCLUSION_SETUP_ORACLE: '+id+': text files have content units and a file without subdivision has none');
+  const accounting={...structuredClone(capture),inputVersion:current.inputVersion,manifestSha256:current.manifestSha256,units:current.units.map((unit,index)=>testCase.exclude(unit,ids,current.units)?{sourceUnitId:unit.unitId,sourceRawValueSha256:unit.rawValueSha256,disposition:'NO_PROJECT_RELEVANT_INFORMATION',reason:'Unrelated to the requested checklist.',externalInspectionClaimed:unit.kind==='SUPPLIED_MATERIAL'?true:undefined,extractedStatements:[]}:{sourceUnitId:unit.unitId,sourceRawValueSha256:unit.rawValueSha256,disposition:'RETAINED_AS_CONTEXT',reason:'Preserve supplied statements.',externalInspectionClaimed:unit.kind==='SUPPLIED_MATERIAL'?true:undefined,extractedStatements:[{statementKey:'excluded-'+index,text:unit.rawValueText,statementClass:'CONTEXT',sourceLocation:unit.sourceLocation}]})};
+  assert(e.evaluateIntakeAccounting(project,{capture:JSON.stringify(accounting)}).complete,'STAGE01_EXCLUSION_SETUP_ORACLE: '+id+': complete accounting is required: '+JSON.stringify(e.evaluateIntakeAccounting(project,{capture:JSON.stringify(accounting)}).reasons));
+  const preparedContext=e.preparePromptContext(project,1,local({operation:'COMPLETE'})),instruction=pr.buildPromptRecord(1,project,preparedContext.options);
+  project.projectData.generatedPrompts.push(instruction);
+  const response={...envelope(accounting),jobId:project.job.JOB_ID,operation:instruction.operation,promptIdentity:{instructionId:instruction.instructionId,bodySha256:instruction.bodySha256,contractSha256:instruction.contractSha256,contextSignature:instruction.contextSignature},scope:instruction.scope};
+  const prepared=ing.prepare(project,{stage:1,text:JSON.stringify(response),promptRecord:instruction});
+  assert(prepared.validation.valid,'STAGE01_EXCLUSION_SETUP_ORACLE: '+id+': '+JSON.stringify(prepared.validation.issues));
+  const committed=ing.commit(prepared.project,prepared.proposal.proposalId,local({operator:'EXCLUSION_FIXTURE'}));project=committed.project;
+  const recorded=JSON.stringify(committed.acceptedChange.omissionChallengeTriggers||[]);
+  assert(recorded===JSON.stringify(required?['SUPPLIED_FILE_WITHOUT_PROJECT_RELEVANT_INFORMATION']:[]),'STAGE01_EXCLUSION_TRIGGER_RECORD_ORACLE: '+id+': recorded '+recorded);
+  assert(Object.hasOwn(committed.acceptedChange,'omissionChallengeTriggers')===required,'STAGE01_EXCLUSION_TRIGGER_RECORD_ORACLE: '+id+': an accepted change without an observed trigger keeps its former shape');
+  e.recordStageConfirmation(project,1,true,'The represented intake matches the supplied intent.','EXCLUSION_FIXTURE',local({acceptedChangeId:committed.acceptedChange.changeId,inputVersion:project.job.CURRENT_INPUT_VERSION,instructionId:instruction.instructionId,contextSignature:instruction.contextSignature}));
+  const gate=e.gate(1,project);
+  assert(gate.complete===!required,'STAGE01_EXCLUSION_CHALLENGE_ORACLE: '+id+': '+JSON.stringify(gate.reasons));
+  e.recalculate(project);
+  assert(project.stages[1].derivedData.SEMANTIC_CHALLENGE_STATUS===(required?'REQUIRED_REVIEW_PENDING':'NOT_REQUESTED'),'STAGE01_EXCLUSION_STATUS_ORACLE: '+id+': '+project.stages[1].derivedData.SEMANTIC_CHALLENGE_STATUS);
+  if(required){
+   assert(gate.reasons.includes('Stage 01 requires current independent SEMANTIC_CHALLENGE after its authored decisions.'),'STAGE01_EXCLUSION_REASON_ORACLE: '+id);
+   assert(e.operationalNextAction(project,1).operation==='SEMANTIC_CHALLENGE','STAGE01_EXCLUSION_NEXT_ACTION_ORACLE: '+id);
+   // Intake accepted before this rule existed carries no recorded trigger and is not reopened.
+   const earlier=local(project);delete e.acceptedChanges(earlier,1).at(-1).omissionChallengeTriggers;
+   assert(e.gate(1,earlier).complete,'STAGE01_EXCLUSION_EARLIER_ACCEPTANCE_ORACLE: '+id+': '+JSON.stringify(e.gate(1,earlier).reasons));
+   const continuation=ing.prepareStageContinuation(project,local({stage:1}));
+   assert(continuation?.prompt.operation==='SEMANTIC_CHALLENGE'&&continuation.prompt.contextManifest.semanticReviewBinding.bindingStatus==='BOUND','STAGE01_EXCLUSION_CONTINUATION_ORACLE: '+id);
+   project=continuation.project||project;
+   const challenge=continuation.prompt,review={...response,promptIdentity:{instructionId:challenge.instructionId,bodySha256:challenge.bodySha256,contractSha256:challenge.contractSha256,contextSignature:challenge.contextSignature},operation:challenge.operation,scope:challenge.scope,stageData:{},records:{semanticChallenges:[recordProposal(s,'semanticChallenges',{tempKey:'exclusion-review',overrides:{FINDINGS:'The excluded supplied file holds nothing relevant to the requested checklist.',DISPOSITION:'ACCEPTED',REASONING:'An independent context read the supplied file and compared it with the accepted accounting.'}})]},packageId:challenge.packageId,operationReservationId:challenge.operationReservationId,challengeNonce:challenge.challengeNonce};
+   const reviewed=ing.prepare(project,local({stage:1,text:JSON.stringify(review),promptRecord:challenge,transport:{authority:'NONAUTHORITATIVE_TEXT_FALLBACK',materializedAsResponseFile:true,packageId:challenge.packageId,operationReservationId:challenge.operationReservationId,challengeNonce:challenge.challengeNonce,promptIdentity:review.promptIdentity}}));
+   assert(reviewed.validation.valid,'STAGE01_EXCLUSION_REVIEW_SETUP_ORACLE: '+id+': '+JSON.stringify(reviewed.validation.issues));
+   const acceptedReview=ing.commit(reviewed.project,reviewed.proposal.proposalId,{operator:'EXCLUSION_FIXTURE',replacementConfirmation:ing.acceptanceImpact(reviewed.project,reviewed.proposal.proposalId)});project=acceptedReview.project;
+   e.recordStageConfirmation(project,1,true,'The reviewed intake matches the supplied intent.','EXCLUSION_FIXTURE',local({acceptedChangeId:acceptedReview.acceptedChange.changeId,inputVersion:project.job.CURRENT_INPUT_VERSION}));
+   assert(e.gate(1,project).complete,'STAGE01_EXCLUSION_COMPLETION_ORACLE: '+id+': a current accepted independent review must close the challenge: '+JSON.stringify(e.gate(1,project).reasons));
+  }
+  observations.push({id,files:testCase.files.length,required,result:'PASS'});
+ }
+ return observations;
+}
+const exclusionChallengeCases=await exclusionChallengeOracle({core,engine,prompts,ingestion,schema,hash,parse:JSON.parse});
+assert(exclusionChallengeCases.length===10,'STAGE01_EXCLUSION_POPULATION_ORACLE: '+exclusionChallengeCases.length);
+// Detecting controls: the same oracle against the actual engine source with one part of the rule changed.
+const exclusionChallengeFaults=[];
+for(const [name,before,after,oracle]of [
+ ['excluded-file-requires-nothing',"if([...excludedBytes.values()].some(Boolean))triggers.push('SUPPLIED_FILE_WITHOUT_PROJECT_RELEVANT_INFORMATION');",'','STAGE01_EXCLUSION_TRIGGER_RECORD_ORACLE: whole-text-file-excluded'],
+ ['only-the-inventory-unit-counts',"(content.length?content:[file]).every(","[file].every(",'STAGE01_EXCLUSION_TRIGGER_RECORD_ORACLE: file-content-excluded-inventory-kept'],
+ ['identical-copies-counted-separately',"(excludedBytes.get(bytes)??true)&&excluded","(excludedBytes.get(bytes)??false)||excluded",'STAGE01_EXCLUSION_TRIGGER_RECORD_ORACLE: identical-copy-excluded-original-used'],
+ ['recorded-trigger-ignored-by-the-gate',"if((n===1||n===3)&&author&&safe(author.omissionChallengeTriggers).length)requested.add('SEMANTIC_CHALLENGE');","if(n===3&&author&&safe(author.omissionChallengeTriggers).length)requested.add('SEMANTIC_CHALLENGE');",'STAGE01_EXCLUSION_CHALLENGE_ORACLE: whole-text-file-excluded']
+]){
+ const source=fs.readFileSync('workflow-engine.js','utf8');assert(source.split(before).length===2,'STAGE01_EXCLUSION_FAULT_ANCHOR: '+name);
+ const faulty=createVerifierRuntime({Event:class Event{},dispatchEvent(){}});
+ for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'])createVerifierRuntime.loadScript(faulty,file==='workflow-engine.js'?source.replace(before,after):fs.readFileSync(file,'utf8'),{filename:file});
+ let message='';try{await exclusionChallengeOracle({core:faulty.closedLoopCore,engine:faulty.closedLoopWorkflowEngine,prompts:faulty.closedLoopPromptEngine,ingestion:faulty.closedLoopResponseIngestion,schema:faulty.closedLoopWorkflowSchema,hash:faulty.closedLoopHash,parse:vm.runInContext('JSON',faulty).parse});}catch(error){message=String(error?.message||error);}
+ assert(message.startsWith(oracle),'STAGE01_EXCLUSION_FAULT_NOT_DETECTED: '+name+': '+(message||'the changed rule passed every case'));
+ exclusionChallengeFaults.push(name);
+}
 function selectHumanAuthorityReports(reports){
   const save=reports.filter(row=>Object.hasOwn(row,'humanStageSave'));
   const authority=reports.filter(row=>Object.hasOwn(row,'humanAuthorityRoundTrip'));
@@ -213,4 +341,4 @@ for(const [name,reports] of [
   ['missing-stage-save',humanAuthorityReports.filter(row=>row!==humanStageSave)]
 ]){let rejected=false;try{selectHumanAuthorityReports(reports);}catch(error){rejected=error.message.includes('HUMAN_AUTHORITY_REPORT_ORACLE');}assert(rejected,'HUMAN_AUTHORITY_REPORT_MUTATION_ORACLE: '+name+' was accepted.');}
 assert(humanStageSave.humanStageSave==='PASS'&&humanStageSave.actualStoreAndReload===true&&humanAuthorityRoundTrip.humanAuthorityRoundTrip==='PASS'&&humanAuthorityRoundTrip.atomicCoAcceptanceStable===true&&humanAuthorityRoundTrip.unrelatedMutationFailsClosed===true&&humanAuthorityRoundTrip.returnedAttachmentNotRawInput===true,'Integrated Stage 01 human-authority regression did not report every repaired-path proof.');
-console.log(JSON.stringify({stage01IntakeClosure:true,verificationObservations,artifactIdentityBound:true,currentManifestBound:true,incompleteAccountingRejected:true,missingInspectionClaimRejected:true,missingHandoffRejected:true,legacyCaptureRejected:true,missingPassOneRejected:true,missingPassTwoRejected:true,incompleteChallengeCategoriesRejected:true,humanAuthorityRoundTripIntegrated:true,fileChallengeCases,deliverableCompletionCases}));
+console.log(JSON.stringify({stage01IntakeClosure:true,verificationObservations,artifactIdentityBound:true,currentManifestBound:true,incompleteAccountingRejected:true,missingInspectionClaimRejected:true,missingHandoffRejected:true,legacyCaptureRejected:true,missingPassOneRejected:true,missingPassTwoRejected:true,incompleteChallengeCategoriesRejected:true,humanAuthorityRoundTripIntegrated:true,fileChallengeCases,exclusionChallengeCases,exclusionChallengeFaults,deliverableCompletionCases}));

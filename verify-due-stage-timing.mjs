@@ -1230,7 +1230,7 @@ for(const caseId of caseIds) {
  assert.equal(omission.valid,false,'DEFERRED_RETURNED_REVERIFY_OMISSION_ORACLE');assert(omission.issues.some(row=>row.code==='RETURNED_ARTIFACT_BYTES_UNVERIFIED'),'DEFERRED_RETURNED_REVERIFY_OMISSION_ORACLE');assert.equal(JSON.stringify(saved),beforeOmission,'DEFERRED_RETURNED_OMISSION_STATE_PRESERVATION_ORACLE');
  if(caseId==='SATISFIED'){
   const before=JSON.stringify(saved),body=storedArtifactBody(r,artifactId),original=body.blob;body.blob=new Blob([new Uint8Array(original.size)],{type:stored.mediaType});
-  try{await assert.rejects(()=>reverifyFixtureReturnedFiles(r,saved,captured.rawRecord.rawResponseId),error=>error.message===`Returned file ${stored.filename} is missing or changed. Select the original bytes in its named slot.`,'DEFERRED_RETURNED_CORRUPTION_REVERIFY_ORACLE');}finally{body.blob=original;}
+  try{await assert.rejects(()=>reverifyFixtureReturnedFiles(r,saved,captured.rawRecord.rawResponseId),error=>error.message===`Returned file ${stored.filename} (${stored.byteSize} bytes, SHA-256 ${stored.sha256}) is missing or changed. Select the original bytes in its named slot. This is only a file action; nothing you entered has to be supplied again.`,'DEFERRED_RETURNED_CORRUPTION_REVERIFY_ORACLE');}finally{body.blob=original;}
   assert.equal(JSON.stringify(saved),before,'DEFERRED_RETURNED_CORRUPTION_STATE_PRESERVATION_ORACLE');
  }
  await reverifyFixtureReturnedFiles(r,saved,captured.rawRecord.rawResponseId);
