@@ -1,0 +1,127 @@
+name: Diagnose the 64 MB phone journey (temporary, never a gate)
+
+# Runs only on this diagnostic branch. It observes one existing browser journey
+# on GitHub's own machines. It is not a required check and is never merged.
+on:
+  push:
+    branches: ['diag/capability-reload-crash']
+
+permissions:
+  contents: read
+
+jobs:
+  journey:
+    name: ${{ matrix.code }} ${{ matrix.mode }} ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [new, old]
+        mode: [solo, sequence]
+        run: [1, 2, 3, 4]
+        include:
+          - code: new
+            sha: 078abac3e662cc9241994385ce5c53865cc83e7a
+          - code: old
+            sha: 87eec714dfd8b987b244507f92f06e09b378babb
+    env:
+      CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
+      CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
+      VERIFIER_CHILD_EVIDENCE_DIRECTORY: ${{ github.workspace }}/../clrt-verifier-children
+      STATIC_SITE_ROOT: _site
+      CLOSED_LOOP_BROWSER_SCOPE: LOCAL
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.3'
+      - name: Build the static application
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
+        run: node build-static-site.mjs --out _site --source-commit "${{ matrix.sha }}" --workflow-run "$GITHUB_RUN_ID"
+      - name: Prepare observation
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/diag
+          cat > /tmp/diag/chrome-wrapper.sh <<'EOF'
+          #!/usr/bin/env bash
+          exec /usr/bin/google-chrome --enable-logging=stderr --log-level=0 "$@" 2>>/tmp/diag/chrome-stderr.log
+          EOF
+          chmod +x /tmp/diag/chrome-wrapper.sh
+          cat > /tmp/diag/patch.mjs <<'EOF'
+          import fs from 'node:fs';
+          let text = fs.readFileSync('verify-mobile-capability-journey.mjs', 'utf8');
+          const failure = "}catch(error){cases.push({name:'journey failure'";
+          const created = 'captureExecution:true}),cases=[];';
+          for (const anchor of [failure, created]) if (text.split(anchor).length !== 2) { console.error('DIAG_PATCH anchor not unique: ' + anchor); process.exit(3); }
+          const report = "}catch(error){console.error('DIAG_ORIGINAL_ERROR '+new Date().toISOString()+' '+(error&&error.stack||error)+' OBS '+JSON.stringify(error&&error.verifierObservation||null));cases.push({name:'journey failure'";
+          const wrap = created + "for(const k of ['click','fill','selectFiles','reload','evaluate','readProject','download','exists']){const f=browser[k];if(typeof f==='function')browser[k]=async(...a)=>{const s=Date.now();let o='ok';try{return await f(...a);}catch(e){o='THREW '+String(e&&e.message).slice(0,300);throw e;}finally{const ms=Date.now()-s;if(ms>2000||o!=='ok'||k==='reload'||k==='click')console.error('DIAG_STEP '+new Date().toISOString()+' '+k+' '+String(a[0]).slice(0,70).replace(/\\s+/g,' ')+' '+ms+'ms '+o);}};}";
+          text = text.replace(failure, report).replace(created, wrap);
+          fs.writeFileSync('diag-capability-journey.mjs', text);
+          console.log('DIAG_PATCH written');
+          EOF
+          node /tmp/diag/patch.mjs
+          cat > /tmp/diag/sample.sh <<'EOF'
+          #!/usr/bin/env bash
+          while true; do
+            echo "T $(date -u +%H:%M:%S) $(free -m | awk 'NR==2{printf "used=%s free=%s avail=%s",$3,$4,$7} NR==3{printf " swapused=%s",$3}') nchrome=$(pgrep -c chrome || true)"
+            ps -eo pid,rss,etimes,args --sort=-rss | grep -E "[c]hrome" | head -4 | awk '{t="browser"; for(i=4;i<=NF;i++) if($i ~ /^--type=/) t=substr($i,8); printf "  P %s %dMB %ss %s\n",$1,$2/1024,$3,t}'
+            sleep 3
+          done
+          EOF
+          chmod +x /tmp/diag/sample.sh
+          nproc; free -m; df -h . | tail -1
+      - name: Journey with observation
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
+          BROWSER: /tmp/diag/chrome-wrapper.sh
+        run: |
+          set -uo pipefail
+          python3 -m http.server 4173 --directory _site >/tmp/diag/http.log 2>&1 &
+          SERVER_PID=$!
+          /tmp/diag/sample.sh > /tmp/diag/mem.log 2>&1 &
+          SAMPLER_PID=$!
+          if [ "${{ matrix.mode }}" = "sequence" ]; then
+            for suite in verify-browser-extra.mjs verify-browser.mjs verify-human-stage-walkthrough.mjs verify-mobile-stage-action.mjs; do
+              started=$(date +%s)
+              timeout --signal=TERM --kill-after=10s 10m node "$PWD/$suite" > "/tmp/diag/$suite.out" 2> "/tmp/diag/$suite.err"
+              echo "DIAG_PRIOR $suite exit $? in $(( $(date +%s) - started )) s; chrome processes left: $(pgrep -c chrome || true)"
+            done
+          fi
+          echo "DIAG_JOURNEY_START $(date -u +%H:%M:%S)"
+          started=$(date +%s)
+          # 14 minutes here, not the gate's 10, only so a stall can be watched to its end.
+          timeout --signal=TERM --kill-after=10s 14m node "$PWD/diag-capability-journey.mjs" > /tmp/diag/journey.out 2> /tmp/diag/journey.err
+          RESULT=$?
+          echo "DIAG_JOURNEY_END $(date -u +%H:%M:%S) exit $RESULT in $(( $(date +%s) - started )) s"
+          kill "$SAMPLER_PID" "$SERVER_PID" 2>/dev/null || true
+          echo "=== steps and original error"
+          grep -E "^DIAG_" /tmp/diag/journey.err | cut -c1-1500 || true
+          echo "=== last lines of the journey that are not observer events"
+          grep -v "BROWSER_EXECUTION_OBSERVER_EVENT" /tmp/diag/journey.err | grep -v "^DIAG_STEP" | tail -15 | cut -c1-600 || true
+          echo "=== worker attach and detach"
+          grep -o -E '"kind":"(attached|detached)".{0,60}"type":"[a-z_]+"|"at":[0-9]+\}$' /tmp/diag/journey.err | paste - - | tail -16 | cut -c1-200 || true
+          echo "=== browser log tail"
+          tail -40 /tmp/diag/chrome-stderr.log 2>/dev/null | cut -c1-400 || true
+          echo "=== kernel"
+          sudo dmesg -T 2>/dev/null | grep -i -E "out of memory|oom|killed process" | tail -12 || true
+          echo "=== memory: lowest available, highest process"
+          grep "^T " /tmp/diag/mem.log | sed -E 's/.*avail=([0-9]+).*/\1/' | sort -n | head -1 || true
+          grep "^  P " /tmp/diag/mem.log | sort -k3 -n -r | head -5 || true
+          echo "=== memory: last two minutes"
+          tail -200 /tmp/diag/mem.log || true
+          cp mobile-capability-evidence/capability.json /tmp/diag/capability.json 2>/dev/null || true
+          exit "$RESULT"
+      - name: Keep the observation
+        if: always()
+        env:
+          NODE_OPTIONS: ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: diag-${{ matrix.code }}-${{ matrix.mode }}-${{ matrix.run }}
+          path: /tmp/diag/
+          if-no-files-found: warn
+          retention-days: 7
