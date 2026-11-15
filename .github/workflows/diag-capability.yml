@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         code: [batch2, old]
-        run: [1, 2, 3, 4, 5, 6, 7, 8]
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         include:
           - code: batch2
             sha: 9ed60f013fde487c84984c212727abfc19fc9f56
@@ -57,7 +57,8 @@ jobs:
             if (count !== 1) { console.error('DIAG_PATCH anchor count ' + count + ': ' + anchor.slice(0, 70)); process.exit(3); }
             region = region.replace(anchor, () => anchor + addition);
           };
-          after("jobId='CONTEXT-BROWSER-READS',files=[];", "const __d=globalThis.__diag=[],__m=s=>__d.push(Math.round(performance.now())+' '+s);__m('start');");
+          after("prompt-context-read-snapshot');", "await cdp.send('Runtime.enable').catch(()=>{});const __evStart=cdp.events.length,__marks=()=>cdp.events.slice(__evStart).filter(e=>e.method==='Runtime.consoleAPICalled').map(e=>(e.params.args||[]).map(a=>a.value).join(' ')).filter(s=>String(s).startsWith('DIAG_MARK'));");
+          after("jobId='CONTEXT-BROWSER-READS',files=[];", "const __m=s=>console.log('DIAG_MARK '+Math.round(performance.now())+' '+s),__B=globalThis.Blob,__slice=__B.prototype.slice;let __sn=0;__B.prototype.slice=function(...a){__m('slice#'+(++__sn)+' size='+this.size+' '+a.join(','));return __slice.apply(this,a);};globalThis.Blob=new Proxy(__B,{construct(target,args){const parts=args[0];if(Array.isArray(parts)&&parts.some(p=>p instanceof __B))__m('blob-of-blob parts='+parts.length+' sizes='+parts.filter(p=>p instanceof __B).map(p=>p.size).join('/'));return new target(...args);}});__m('start');");
           after("createOnly:true,selectProject:false});", "__m('project written');");
           after("seed=db.transaction('artifacts','readwrite');", "__m('database open');");
           after("await seeded;", "__m('seeded');");
@@ -66,7 +67,7 @@ jobs:
           after("const available=(await store.listArtifacts(jobId)).length;", "__m('listed '+available);");
           after("await store.removeProject(jobId);", "__m('removed');");
           const tail = "abortAtRead:abortReads};\n  })()`)";
-          const probe = ".catch(async error=>{let probe;try{probe=await Promise.race([evalValue(cdp,`(async()=>JSON.stringify({steps:globalThis.__diag,now:Math.round(performance.now()),visibility:document.visibilityState,busy:document.querySelector('#app')?.getAttribute('aria-busy')||null,appError:String(globalThis.closedLoopAppError||''),locks:await (navigator.locks&&navigator.locks.query?navigator.locks.query().then(s=>({held:s.held.map(l=>l.name+':'+l.mode),pending:s.pending.map(l=>l.name+':'+l.mode)})).catch(e=>String(e)):'no lock api'),status:document.querySelector('#storage-status')?.textContent||'',live:document.querySelector('#app-live-status')?.textContent||''}))()`),new Promise(resolve=>setTimeout(()=>resolve('NO ANSWER IN 30 s'),30000))]);}catch(e){probe='probe failed: '+e.message;}console.error('DIAG_CONTEXT_HANG '+probe);throw error;})";
+          const probe = ".then(value=>{const marks=__marks();console.error('DIAG_CONTEXT_OK slices='+marks.filter(s=>/slice#/.test(s)).length+' blobOfBlob='+marks.filter(s=>/blob-of-blob/.test(s)).length+' phases='+JSON.stringify(marks.filter(s=>!/slice#|blob-of-blob/.test(s))));return value;}).catch(error=>{const marks=__marks(),other=cdp.events.slice(__evStart).map(e=>e.method||'').filter(m=>/crash|detach|Inspector/i.test(m));console.error('DIAG_CONTEXT_HANG marks='+marks.length+' slices='+marks.filter(s=>/slice#/.test(s)).length+' blobOfBlob='+marks.filter(s=>/blob-of-blob/.test(s)).length+' phases='+JSON.stringify(marks.filter(s=>!/slice#|blob-of-blob/.test(s)))+' last='+JSON.stringify(marks.slice(-12))+' crashEvents='+JSON.stringify(other));throw error;})";
           after(tail, probe);
           text = text.slice(0, start) + region + text.slice(end);
           fs.writeFileSync(file, text);
@@ -91,7 +92,7 @@ jobs:
           kill "$SERVER_PID" 2>/dev/null || true
           grep -v "BROWSER_EXECUTION_OBSERVER_EVENT" /tmp/diag/extra.err > /tmp/diag/extra-err.txt || true
           echo "=== what the page reported when the scenario stopped"
-          grep -h -o -E "DIAG_CONTEXT_HANG.{0,3000}" /tmp/diag/extra-err.txt | head -3 || true
+          grep -h -o -E "DIAG_CONTEXT_(HANG|OK).{0,4000}" /tmp/diag/extra-err.txt | head -3 || true
           echo "=== errors"
           grep -n -E "^Error:|^AssertionError|BROWSER_EXTRA_AGGREGATE_ORACLE: lane|did not respond|Observed" /tmp/diag/extra-err.txt | cut -c1-400 | head -8 || true
           mkdir -p /tmp/diag/children
