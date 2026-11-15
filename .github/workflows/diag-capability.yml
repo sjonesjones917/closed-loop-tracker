@@ -1,6 +1,6 @@
-name: Diagnose two intermittent browser checks (temporary, never a gate)
+name: Diagnose intermittent browser checks (temporary, never a gate)
 
-# Runs only on this diagnostic branch. It observes existing browser suites on
+# Runs only on this diagnostic branch. It observes an existing browser suite on
 # GitHub's own machines. It is not a required check and is never merged.
 on:
   push:
@@ -10,22 +10,20 @@ permissions:
   contents: read
 
 jobs:
-  extra:
-    name: extra ${{ matrix.code }} ${{ matrix.run }}
+  browser:
+    name: browser ${{ matrix.code }} ${{ matrix.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        code: [storetyped, base]
+        code: [batchone, live]
         run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         include:
-          - code: storetyped
-            sha: 9a3853c3160822f66f2c1877c82508ccf8aa0000
-            typed: 'no'
-          - code: base
-            sha: 9ed60f013fde487c84984c212727abfc19fc9f56
-            typed: 'no'
+          - code: batchone
+            sha: 078abac3e662cc9241994385ce5c53865cc83e7a
+          - code: live
+            sha: 87eec714dfd8b987b244507f92f06e09b378babb
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
@@ -43,44 +41,24 @@ jobs:
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
         run: node build-static-site.mjs --out _site --source-commit "${{ matrix.sha }}" --workflow-run "$GITHUB_RUN_ID"
-      - name: Add step markers to the one scenario that stops answering
-        env:
-          TYPED_FIXTURE: ${{ matrix.typed }}
+      - name: Keep the report of the one check that failed once
         run: |
           set -euo pipefail
           mkdir -p /tmp/diag
-          cat > /tmp/diag/patch-extra.mjs <<'EOF'
+          cat > /tmp/diag/patch-browser.mjs <<'PATCH'
           import fs from 'node:fs';
-          const file = 'verify-browser-extra.mjs';
-          let text = fs.readFileSync(file, 'utf8');
-          const start = text.indexOf("prompt-context-read-snapshot');"), end = text.indexOf('assert(contextReadProof.reads===129', start);
-          if (start < 0 || end < 0) { console.error('DIAG_PATCH region missing'); process.exit(3); }
-          let region = text.slice(start, end);
-          const after = (anchor, addition) => {
-            const count = region.split(anchor).length - 1;
-            if (count !== 1) { console.error('DIAG_PATCH anchor count ' + count + ': ' + anchor.slice(0, 70)); process.exit(3); }
-            region = region.replace(anchor, () => anchor + addition);
-          };
-          after("prompt-context-read-snapshot');", "await cdp.send('Runtime.enable').catch(()=>{});const __evStart=cdp.events.length,__marks=()=>cdp.events.slice(__evStart).filter(e=>e.method==='Runtime.consoleAPICalled').map(e=>(e.params.args||[]).map(a=>a.value).join(' ')).filter(s=>String(s).startsWith('DIAG_MARK'));");
-          after("jobId='CONTEXT-BROWSER-READS',files=[];", "const __m=s=>console.log('DIAG_MARK '+Math.round(performance.now())+' '+s),__B=globalThis.Blob,__slice=__B.prototype.slice;let __sn=0;__B.prototype.slice=function(...a){__m('slice#'+(++__sn)+' size='+this.size+' '+a.join(','));return __slice.apply(this,a);};globalThis.Blob=new Proxy(__B,{construct(target,args){const parts=args[0];if(Array.isArray(parts)&&parts.some(p=>p instanceof __B))__m('blob-of-blob parts='+parts.length+' sizes='+parts.filter(p=>p instanceof __B).map(p=>p.size).join('/'));return new target(...args);}});__m('start');");
-          after("createOnly:true,selectProject:false});", "__m('project written');");
-          after("seed=db.transaction('artifacts','readwrite');", "__m('database open');");
-          after("await seeded;", "__m('seeded');");
-          after("finally{IDBObjectStore.prototype.get=nativeGet;IDBDatabase.prototype.transaction=nativeTransaction;}", "__m('first persist done reads='+reads+' pending='+pending);");
-          after("catch(error){aborted=true;}finally{IDBObjectStore.prototype.get=nativeGet;}", "__m('second persist done aborted='+aborted+' abortReads='+abortReads);");
-          after("const available=(await store.listArtifacts(jobId)).length;", "__m('listed '+available);");
-          after("await store.removeProject(jobId);", "__m('removed');");
-          const tail = "abortAtRead:abortReads};\n  })()`)";
-          const probe = ".then(value=>{const marks=__marks();console.error('DIAG_CONTEXT_OK slices='+marks.filter(s=>/slice#/.test(s)).length+' blobOfBlob='+marks.filter(s=>/blob-of-blob/.test(s)).length+' phases='+JSON.stringify(marks.filter(s=>!/slice#|blob-of-blob/.test(s))));return value;}).catch(error=>{const marks=__marks(),other=cdp.events.slice(__evStart).map(e=>e.method||'').filter(m=>/crash|detach|Inspector/i.test(m));console.error('DIAG_CONTEXT_HANG marks='+marks.length+' slices='+marks.filter(s=>/slice#/.test(s)).length+' blobOfBlob='+marks.filter(s=>/blob-of-blob/.test(s)).length+' phases='+JSON.stringify(marks.filter(s=>!/slice#|blob-of-blob/.test(s)))+' last='+JSON.stringify(marks.slice(-12))+' crashEvents='+JSON.stringify(other));throw error;})";
-          after(tail, probe);
-          if (process.env.TYPED_FIXTURE === 'yes') after("blob=new Blob([text]),", '');
-          if (process.env.TYPED_FIXTURE === 'yes') region = region.replace("blob=new Blob([text]),", "blob=new Blob([text],{type:'application/json'}),");
-          text = text.slice(0, start) + region + text.slice(end);
-          fs.writeFileSync(file, text);
+          // Observation only, in this runner's copy: ask the existing test to write
+          // the report it already builds, so a failing report can be read afterwards.
+          const file = 'verify-browser.mjs';
+          const text = fs.readFileSync(file, 'utf8');
+          const anchor = 'verifyHumanCombinedNative({createTarget:createNativeTarget})';
+          const count = text.split(anchor).length - 1;
+          if (count !== 1) { console.error('DIAG_PATCH anchor count ' + count); process.exit(3); }
+          fs.writeFileSync(file, text.replace(anchor, () => "verifyHumanCombinedNative({createTarget:createNativeTarget,reportPath:'/tmp/diag/human-report.json'})"));
           console.log('DIAG_PATCH written');
-          EOF
-          node /tmp/diag/patch-extra.mjs
-      - name: Extra browser suite with observation
+          PATCH
+          node /tmp/diag/patch-browser.mjs
+      - name: Browser suite with observation
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
           BROWSER: /usr/bin/google-chrome
@@ -92,15 +70,26 @@ jobs:
           python3 -m http.server 4173 --directory _site >/tmp/diag/http.log 2>&1 &
           SERVER_PID=$!
           started=$(date +%s)
-          timeout --signal=TERM --kill-after=10s 10m node "$PWD/verify-browser-extra.mjs" > /tmp/diag/extra.out 2> /tmp/diag/extra.err
+          timeout --signal=TERM --kill-after=10s 10m node "$PWD/verify-browser.mjs" > /tmp/diag/browser.out 2> /tmp/diag/browser.err
           RESULT=$?
-          echo "DIAG_EXTRA_END exit $RESULT in $(( $(date +%s) - started )) s"
+          echo "DIAG_BROWSER_END exit $RESULT in $(( $(date +%s) - started )) s"
           kill "$SERVER_PID" 2>/dev/null || true
-          grep -v "BROWSER_EXECUTION_OBSERVER_EVENT" /tmp/diag/extra.err > /tmp/diag/extra-err.txt || true
-          echo "=== what the page reported when the scenario stopped"
-          grep -h -o -E "DIAG_CONTEXT_(HANG|OK).{0,4000}" /tmp/diag/extra-err.txt | head -3 || true
+          grep -v "BROWSER_EXECUTION_OBSERVER_EVENT" /tmp/diag/browser.err > /tmp/diag/browser-err.txt || true
           echo "=== errors"
-          grep -n -E "^Error:|^AssertionError|BROWSER_EXTRA_AGGREGATE_ORACLE: lane|did not respond|Observed" /tmp/diag/extra-err.txt | cut -c1-400 | head -8 || true
+          grep -n -E "^Error:|AssertionError|ORACLE|did not respond" /tmp/diag/browser-err.txt | cut -c1-400 | head -8 || true
+          echo "=== the report's cases"
+          python3 -I -c "
+          import json
+          try:
+              r=json.load(open('/tmp/diag/human-report.json'))
+              print('DIAG_HUMAN status',r.get('status'),'caseCount',r.get('caseCount'),'elapsed',r.get('launcherElapsedMs'))
+              for c in r.get('checks') or []:
+                  print('DIAG_HUMAN_CASE',c.get('mode'),c.get('result'),json.dumps({k:c.get(k) for k in ('error','actualNativeCompletionCount','actualNativeAbortCount','alreadyCommittedCompletePair','injectedDeadlineMs','lateObservationMs','exactStatePreserved','exactTransactionStatePreserved','expiredNativeRequestError') if k in c})[:600])
+              for k in ('error','failure','events'):
+                  if k in r: print('DIAG_HUMAN_'+k.upper(),json.dumps(r[k])[:1500])
+          except Exception as e:
+              print('DIAG_HUMAN no report',e)
+          " || true
           mkdir -p /tmp/diag/children
           cp -r ../clrt-verifier-children/. /tmp/diag/children/ 2>/dev/null || true
           find /tmp/diag/children -name "*.png" -delete 2>/dev/null || true
@@ -109,7 +98,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diag-extra-${{ matrix.code }}-${{ matrix.run }}
+          name: diag-browser-${{ matrix.code }}-${{ matrix.run }}
           path: /tmp/diag/
           if-no-files-found: warn
           retention-days: 7
