@@ -1,0 +1,448 @@
+[
+  {
+    "id": "m59",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Both native completion paths previously focused the next-action panel. They now focus a real saved-results heading after persistence and rendering. The result view reads canonical native receipts and uses the engine determination. Failures retain recovery focus.",
+    "specificationText": [
+      "L4227: \"Run tests\"",
+      "L4228: \"→ review results\"",
+      "L4229: \"No external prompt or JSON handoff.\"",
+      "L4351: \"- native result ready → result heading;\""
+    ],
+    "codeEvidence": [
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `if(current.job.JOB_ID===jobId){render();focusAfterAction($('#next-required-action'));}`",
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `announce('scheduled test result saved');render();focusAfterAction($('#next-required-action'));`",
+      "app-core.js (fixed): `id=\"native-result-heading\" tabindex=\"-1\"`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Makes saved test results reachable immediately without adding a human approval or changing test acceptance.",
+    "commit": "41757edfd8e350f3fa33e42e946852ffde642c3e",
+    "filesChanged": [
+      "app-core.js",
+      "verify-io-boundary-faults.mjs",
+      "verify-workflow-focus.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-workflow-focus.mjs; existing fault anchor in verify-io-boundary-faults.mjs",
+      "oracle": "NATIVE_RESULT_HEADING_ORACLE and NATIVE_RESULT_RENDER_ORACLE; success/failure and held commit boundaries at Stages 22 and 24.",
+      "shownToFailOnOldCodeBy": "APP_SOURCE=../base-app-core.js node verify-workflow-focus.mjs failed with NATIVE_RESULT_HEADING_ORACLE on the specified base source before the additional renderer check was added. The current verifier passes."
+    },
+    "testsConverted": [
+      "Native completion assertions now require native-result-heading instead of next-required-action; the fault-row anchor and oracle were updated."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stored stage status, gate, determination or readiness value is rewritten. No migration or serialization code changes. Display values are derived on render only.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/node/bin/node ../focused-final.mjs",
+        "exitCode": 0,
+        "seconds": 1.366
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 3.729
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-io-boundary-faults.mjs",
+        "exitCode": 0,
+        "seconds": 0.057
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 0.07
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance, merge and deployment: outside this packet.",
+      "The headless viewport attempt stalled before the application loaded and was interrupted; browser experiments are not claimed as passed.",
+      "The prohibited long-running full-cycle and final-acceptance suites were not run."
+    ]
+  },
+  {
+    "id": "m60",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The original panel used raw RESULT words, always labeled definitions COMPLETE, and appeared only at Stage 15. It now checks required definition fields and existing compatibility, uses effective evidence determinations, restricts post-correction proof to current scope, and remains available at later stages. The latest-applicable identity remains a regression execution identity; the cited specification does not prescribe a particular identity family.",
+    "specificationText": [
+      "L4306: \"For every regression, show:\"",
+      "L4307: \"\"",
+      "L4308: \"Definition                COMPLETE / INCOMPLETE\"",
+      "L4309: \"Failure reproduced        YES / NO\"",
+      "L4310: \"Pre-correction evidence   <identity>\"",
+      "L4311: \"Correction verified       YES / NO\"",
+      "L4312: \"Latest applicable run     <identity>\"",
+      "L4313: \"Permanent status          ACTIVE / RETIRED\"",
+      "L4314: \"\""
+    ],
+    "codeEvidence": [
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `function regressionLifecycleMarkup(n){if(n!==15)return '';`",
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `definition:'COMPLETE'`",
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `correctionVerified:post&&['SATISFIED','SUCCESS','PASSED'].includes(String(engine.recordValue(post,'RESULT')||'').toUpperCase())?'YES':'NO'`",
+      "workflow-engine.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `if(!evidence.sufficient)return {determination:'UNDETERMINED',reasons:evidence.reasons};`",
+      "app-core.js (fixed): `posts.length===1&&engine.effectiveDetermination('regressionExecutions',post,null,current)==='SATISFIED'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Prevents unsupported success from being presented as verified, reusing the existing evidence authority and retaining bounded disclosure rendering.",
+    "commit": "b356294329416969bdc31f290e9118eb319749dc",
+    "filesChanged": [
+      "app-core.js",
+      "verify-project-lifecycle-full.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-project-lifecycle-full.mjs: regressionDisplayControls",
+      "oracle": "Bare SATISFIED and VIOLATED claims with insufficient evidence show NO; absent required definition fields show INCOMPLETE; later stages expose the panel; old-scope success does not verify current correction.",
+      "shownToFailOnOldCodeBy": "Four permanent fault rows restore the raw-result rule, hard-coded COMPLETE, Stage-15-only restriction and unscoped execution selection. Each fails its named oracle."
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stored stage status, gate, determination or readiness value is rewritten. No migration or serialization code changes. Display values are derived on render only.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/node/bin/node ../focused-final.mjs",
+        "exitCode": 0,
+        "seconds": 1.366
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 3.729
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-project-lifecycle-full.mjs",
+        "exitCode": 0,
+        "seconds": 0.053
+      },
+      {
+        "command": "node verify-project-lifecycle-full.mjs",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance, merge and deployment: outside this packet.",
+      "The headless viewport attempt stalled before the application loaded and was interrupted; browser experiments are not claimed as passed.",
+      "The prohibited long-running full-cycle and final-acceptance suites were not run.",
+      "The full lifecycle run began with the m61 source snapshot and finished successfully while later packet edits continued. Final-source display checks and fault rows were rerun separately. An earlier lifecycle attempt was killed with exit 137; it is not counted as a pass. Elapsed time of the successful full run was not measured."
+    ]
+  },
+  {
+    "id": "m61",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The normal diff hid values behind individual record toggles, and long proposals also began collapsed. Normal proposal review now starts open with current and proposed values inline, still limited to 20 records per page. Stage 01 retains its summary and advanced extraction exception. SATISFIED was reasonable for a uniformly validated pending proposal; stale proposals now show STALE instead of the constant status.",
+    "specificationText": [
+      "L4278: \"The normal proposal diff shows:\"",
+      "L4279: \"- record type;\"",
+      "L4280: \"- response temporary key;\"",
+      "L4281: \"- canonical ID to be assigned;\"",
+      "L4282: \"- field or relationship;\"",
+      "L4283: \"- current value;\"",
+      "L4284: \"- proposed value;\"",
+      "L4285: \"- exact JSON pointer;\"",
+      "L4286: \"- evidence reference;\"",
+      "L4287: \"- validation status.\"",
+      "L4288: \"\"",
+      "L4289: \"The current-value column is mandatory.\"",
+      "L4290: \"Stage 01 does not force line-by-line review of information already supplied.\""
+    ],
+    "codeEvidence": [
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `details('Proposal diff',rows,!longProposal,projectRow)`",
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `validation:'SATISFIED'`",
+      "app-core.js (fixed): `details('Proposal diff',rows,true,projectRow,false,true)`",
+      "app-core.js (fixed): `validation:proposalVersionCurrent(p)?'SATISFIED':'STALE'`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Reduces review clicks and makes comparison visible without introducing another validator, forcing line-by-line Stage 01 review, or removing pagination limits.",
+    "commit": "0cfad2e02956e8737a2e5969e4b80cf570a1c284",
+    "filesChanged": [
+      "app-core.js",
+      "verify-project-lifecycle-full.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-project-lifecycle-full.mjs: proposalDisplayControls",
+      "oracle": "51-row proposal opens its normal diff; the first page contains 20 visible current/proposed pairs; current and stale validation labels differ.",
+      "shownToFailOnOldCodeBy": "Three permanent fault rows restore collapsed normal review, remove inline rows, and restore constant SATISFIED. Each fails the intended assertion."
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stored stage status, gate, determination or readiness value is rewritten. No migration or serialization code changes. Display values are derived on render only.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/node/bin/node ../focused-final.mjs",
+        "exitCode": 0,
+        "seconds": 1.366
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 3.729
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-project-lifecycle-full.mjs",
+        "exitCode": 0,
+        "seconds": 0.053
+      },
+      {
+        "command": "node verify-project-lifecycle-full.mjs",
+        "exitCode": 0,
+        "seconds": null
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance, merge and deployment: outside this packet.",
+      "The headless viewport attempt stalled before the application loaded and was interrupted; browser experiments are not claimed as passed.",
+      "The prohibited long-running full-cycle and final-acceptance suites were not run.",
+      "The full lifecycle run began with the m61 source snapshot and finished successfully while later packet edits continued. Final-source display checks and fault rows were rerun separately. An earlier lifecycle attempt was killed with exit 137; it is not counted as a pass. Elapsed time of the successful full run was not measured."
+    ]
+  },
+  {
+    "id": "m62",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The global alert was not linked to primary controls, and plain view buttons used aria-selected. Bound action/file controls now reference the error surface while preserving existing help references. Invalid human fields receive aria-invalid and aria-errormessage; retry clears the invalid state. View buttons and their styling use aria-pressed.",
+    "specificationText": [
+      "L4352: \"- invalid human answer → first invalid control;\"",
+      "L4358: \"Keyboard operation follows DOM order, has no focus trap outside a modal, and preserves visible focus. Every primary action has an accessible name, role, state, and error relationship.\""
+    ],
+    "codeEvidence": [
+      "index.html @ef78c7928f6f35ed6ff4be91abe081c35b371235: `<div id=\"operation-error\" class=\"notice danger\" role=\"alert\" tabindex=\"-1\" hidden></div>`",
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `<button data-view=\"${v}\" aria-selected=\"${current.activeView===v}\">`",
+      "app-core.js (fixed): `control.setAttribute('aria-invalid','true');control.setAttribute('aria-errormessage','operation-error');`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Associates existing errors with their controls and makes selected-view state accessible without extra interaction or altered refusal text.",
+    "commit": "cbecb095599a8fc6d51169645a8ba3aa6bf1370c",
+    "filesChanged": [
+      "app-core.js",
+      "index.html",
+      "verify-action-viewport.mjs",
+      "verify-complete-operator-journey.mjs",
+      "verify-workflow-focus.mjs"
+    ],
+    "regression": {
+      "verifier": "verify-workflow-focus.mjs; existing view selectors in verify-action-viewport.mjs and verify-complete-operator-journey.mjs",
+      "oracle": "Primary action and file controls retain error relationships; invalid human answer retains focused control and invalid state; retry clears it; view buttons expose true/false pressed state.",
+      "shownToFailOnOldCodeBy": "APP_SOURCE=../pre-m62-app.js node verify-workflow-focus.mjs exits 1 at VIEW_BUTTON_STATE_ORACLE. The fixed source passes all focus and error-relationship assertions."
+    },
+    "testsConverted": [
+      "Viewport and operator-journey selectors changed from aria-selected to aria-pressed; their selected-view expectation is unchanged. The operator-journey suite was not run."
+    ],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stored stage status, gate, determination or readiness value is rewritten. No migration or serialization code changes. Display values are derived on render only.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/node/bin/node ../focused-final.mjs",
+        "exitCode": 0,
+        "seconds": 1.366
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 3.729
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-action-viewport.mjs",
+        "exitCode": 0,
+        "seconds": 0.055
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-complete-operator-journey.mjs",
+        "exitCode": 0,
+        "seconds": 0.046
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 0.07
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance, merge and deployment: outside this packet.",
+      "The headless viewport attempt stalled before the application loaded and was interrupted; browser experiments are not claimed as passed.",
+      "The prohibited long-running full-cycle and final-acceptance suites were not run."
+    ]
+  },
+  {
+    "id": "m63",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "Delivery intent previously bypassed the minimum-assurance comparison. FIELD_REGISTRY now declares each current purpose minimum on the existing identity-assurance field and binds delivery intent to its dedicated operation. Both the shared checker and delivery capture consult that declaration. The generic human-decision purpose registry still excludes delivery intent. Current SELF_ASSERTED capture is unchanged.",
+    "specificationText": [
+      "L4364: \"Until authentication exists:\"",
+      "L4365: \"- display an Operator label;\"",
+      "L4366: \"- store identityAssurance = SELF_ASSERTED;\"",
+      "L4367: \"- do not imply authentication.\"",
+      "L4369: \"Every HUMAN_DECISION purpose and CAPTURE_DELIVERY_INTENT declares its minimum identityAssurance in FIELD_REGISTRY. Until authentication exists, SELF_ASSERTED is the only available level and is explicitly accepted for every current purpose; every recorded decision carries its actual assurance. A purpose whose declared minimum exceeds the available assurance is BLOCKED.\""
+    ],
+    "codeEvidence": [
+      "workflow-schema.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `const c=HUMAN_DECISION_PURPOSE_REGISTRY[purpose];if(!c)return Object.freeze({allowed:false,reason:'UNKNOWN_HUMAN_DECISION_PURPOSE'});`",
+      "workflow-engine.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `PURPOSE:'DELIVERY_INTENT',VALUE:clone(input)`",
+      "workflow-engine.js (fixed): `const assurance=schema.identityAssuranceSatisfies('DELIVERY_INTENT','SELF_ASSERTED');if(!assurance.allowed)throw new Error(assurance.reason||'IDENTITY_ASSURANCE_BELOW_MINIMUM');`"
+    ],
+    "reachableInNormalUse": "NO",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Closes the declared-assurance bypass without adding authentication claims, a new record field, or human work. The check follows existing candidate/release prerequisite refusals and precedes identity allocation.",
+    "commit": "fab3453b3e1c0fced06ac604fd0a07ff49e97736",
+    "filesChanged": [
+      "verify-contract-closure.mjs",
+      "workflow-engine.js",
+      "workflow-schema.js"
+    ],
+    "regression": {
+      "verifier": "verify-contract-closure.mjs: verifyDeliveryIntentAssurance",
+      "oracle": "Current assurance records unchanged; a stronger declared delivery minimum blocks capture and writes no decision; all current generic purposes are declared; delivery remains dedicated-only.",
+      "shownToFailOnOldCodeBy": "A permanent fault row removes the capture check and must fail DELIVERY_ASSURANCE_BLOCK_ORACLE. A schema mutation raises only the delivery minimum and the shared checker must reject SELF_ASSERTED."
+    },
+    "testsConverted": [
+      "The existing minimum-assurance mutation now changes the purpose minimum map rather than its former inline literal; the expected baseline-authority assertion is unchanged."
+    ],
+    "refusalChanges": [
+      "No current prerequisite refusal changes. If the declared delivery minimum is raised above SELF_ASSERTED, capture now throws IDENTITY_ASSURANCE_BELOW_MINIMUM before allocation. The shared checker now recognizes DELIVERY_INTENT instead of returning UNKNOWN_HUMAN_DECISION_PURPOSE."
+    ],
+    "storedResultsChanged": "No stored result changes for current SELF_ASSERTED purposes. The new check applies to delivery-intent capture before allocation; stored projects and existing decisions are not migrated.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/node/bin/node ../focused-final.mjs",
+        "exitCode": 0,
+        "seconds": 1.366
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 3.729
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-contract-closure.mjs",
+        "exitCode": 0,
+        "seconds": 0.064
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check workflow-engine.js",
+        "exitCode": 0,
+        "seconds": 0.082
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check workflow-schema.js",
+        "exitCode": 0,
+        "seconds": 0.08
+      },
+      {
+        "command": "node verify-contract-closure.mjs",
+        "exitCode": 0,
+        "seconds": 309.23
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance, merge and deployment: outside this packet.",
+      "The headless viewport attempt stalled before the application loaded and was interrupted; browser experiments are not claimed as passed.",
+      "The prohibited long-running full-cycle and final-acceptance suites were not run.",
+      "Earlier contract runs failed first on pre-refresh source pins, then on an obsolete mutation-test anchor. Both were corrected; the focused assurance checks and the exact writer-source metadata check pass."
+    ]
+  },
+  {
+    "id": "m64",
+    "outcome": "FIXED",
+    "whatIsActuallyTrue": "The help mixed unconditional external-handoff instructions with speculative stage-specific artifact advice. It now selects local or external help from the selected operation and blocked state, and lists only named files from the structured action. Stage 22 can legitimately have external work, so the fix does not blanket-disable its handoff. Local Stage 27/28 actions and native Stage 22 work do not show response-file instructions.",
+    "specificationText": [
+      "L4177: \"- What exact files do I send?\"",
+      "L4229: \"No external prompt or JSON handoff.\"",
+      "L4403: \"→ attach or share the exact exported files to the external actor\""
+    ],
+    "codeEvidence": [
+      "index.html @ef78c7928f6f35ed6ff4be91abe081c35b371235: `Export the current stage file package shown by the application.`",
+      "app-core.js @ef78c7928f6f35ed6ff4be91abe081c35b371235: `27:'Include the exact product/evidence artifacts required for the release-gate determination when that determination depends on their contents.'`",
+      "app-core.js (fixed): `external=externalAgentOperation(n)&&action.actionType!=='BLOCKED'`",
+      "app-core.js (fixed): `const names=safe(displayedStageAction(n).filesToSend).map(file=>file.filename||file.canonicalPath||'').filter(Boolean);`"
+    ],
+    "reachableInNormalUse": "YES",
+    "improvesAgentReliability": true,
+    "addsHumanWork": false,
+    "reason": "Removes irrelevant handoff work and contradictory guessed file advice while preserving legitimate external execution.",
+    "commit": "27ec8fb3d7167bbaf170262fad8c80b58b7bd7ee",
+    "filesChanged": [
+      "app-core.js",
+      "index.html",
+      "test-ui-acceptance-contract.mjs",
+      "verify-browser.mjs",
+      "verify-contract-closure.mjs"
+    ],
+    "regression": {
+      "verifier": "test-ui-acceptance-contract.mjs: verifyStageHelpPresentation and verifyStageHelpFaults, invoked by verify-contract-closure.mjs and verify-browser.mjs",
+      "oracle": "Local stages hide external steps; external Stage 22 retains them and names exact files; withheld files are excluded; blocked actions suppress handoff.",
+      "shownToFailOnOldCodeBy": "Three permanent faults force external help everywhere, remove exact filenames, and ignore blocked state. Each is rejected by its intended oracle."
+    },
+    "testsConverted": [],
+    "refusalChanges": [],
+    "storedResultsChanged": "No stored stage status, gate, determination or readiness value is rewritten. No migration or serialization code changes. Display values are derived on render only.",
+    "checksRun": [
+      {
+        "command": "../node22/node_modules/node/bin/node ../focused-final.mjs",
+        "exitCode": 0,
+        "seconds": 1.366
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node verify-workflow-focus.mjs",
+        "exitCode": 0,
+        "seconds": 3.729
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check app-core.js",
+        "exitCode": 0,
+        "seconds": 0.072
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check test-ui-acceptance-contract.mjs",
+        "exitCode": 0,
+        "seconds": 0.045
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-browser.mjs",
+        "exitCode": 0,
+        "seconds": 0.068
+      },
+      {
+        "command": "../node22/node_modules/node/bin/node --check verify-contract-closure.mjs",
+        "exitCode": 0,
+        "seconds": 0.064
+      },
+      {
+        "command": "node verify-contract-closure.mjs",
+        "exitCode": 0,
+        "seconds": 309.23
+      }
+    ],
+    "notRun": [
+      "Physical iPhone Safari acceptance, merge and deployment: outside this packet.",
+      "The headless viewport attempt stalled before the application loaded and was interrupted; browser experiments are not claimed as passed.",
+      "The prohibited long-running full-cycle and final-acceptance suites were not run.",
+      "The full browser verifier was not run. Its permanent help checks were invoked directly and are also wired into the contract verifier."
+    ]
+  }
+]
