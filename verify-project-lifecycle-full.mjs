@@ -470,6 +470,29 @@ vm.runInContext(`globalThis.pendingProposal=()=>({changes:Array.from({length:600
 vm.runInContext(app.slice(app.indexOf('function proposalActionLabel('),app.indexOf('function stageConfirmationMarkup(')),viewRuntime);
 vm.runInContext('proposalMarkup(4)',viewRuntime);
 assert(diffLookups<=20,`Closed proposal details resolved ${diffLookups} records before disclosure.`);
+// Normal proposal review exposes bounded current/proposed pairs without record toggles.
+function proposalDisplayControls(owner=app){
+ const context=lifecycleContext({schema:globalThis.closedLoopWorkflowSchema,engine:{records:()=>[{id:'REQ-1',fields:{OBLIGATION:'before'}}],recordId:row=>row.id,recordValue:(row,key)=>row.fields[key]},ingestion:{classifyHumanAuthorityCandidates:()=>[]},current:{stages:{4:{}}},safe:value=>Array.isArray(value)?value:[],esc:value=>String(value??''),label:value=>String(value),proposalVersionCurrent:()=>true});
+ vm.runInContext(owner.slice(owner.indexOf('const detailViews='),owner.indexOf('function completion(')),context);
+ context.pendingProposal=()=>({changes:Array.from({length:51},()=>({canonicalCollection:'requirements',canonicalRecordId:'REQ-1',canonicalField:'OBLIGATION',normalizedValue:'after'})),envelope:{stageData:{}},humanAuthorityCandidates:[]});
+ vm.runInContext(owner.slice(owner.indexOf('function proposalActionLabel('),owner.indexOf('function stageConfirmationMarkup(')),context);
+ const html=context.proposalMarkup(4),entry=vm.runInContext("[...detailViews.entries()].find(([,entry])=>entry.title==='Proposal diff')",context);
+ assert(html.includes('data-detail-id="'+entry[0]+'" open'),'PROPOSAL_VISIBLE_OPEN_ORACLE');
+ const body={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null,replaceChildren(){}},node={dataset:{detailId:entry[0]},querySelector:()=>body};
+ context.renderDetail(node);
+ assert(body.innerHTML.includes('currentValue')&&body.innerHTML.includes('before')&&body.innerHTML.includes('proposedValue')&&body.innerHTML.includes('after'),'PROPOSAL_VISIBLE_VALUES_ORACLE');
+ assert((body.innerHTML.match(/<h3>Change /g)||[]).length===20,'PROPOSAL_BOUNDED_ROWS_ORACLE');
+ assert(entry[1].projectRow(entry[1].value[0]).validation==='SATISFIED','PROPOSAL_VALIDATED_CONTROL');
+ context.proposalVersionCurrent=()=>false;assert(entry[1].projectRow(entry[1].value[0]).validation==='STALE','PROPOSAL_STALE_STATUS_ORACLE');
+ return true;
+}
+proposalDisplayControls();
+for(const [before,after,oracle]of [
+ ["details('Proposal diff',rows,true,projectRow,false,true)","details('Proposal diff',rows,!longProposal,projectRow)",'PROPOSAL_VISIBLE_OPEN_ORACLE'],
+ ["projectRow,inlineRows});","projectRow,inlineRows:false});",'PROPOSAL_VISIBLE_VALUES_ORACLE'],
+ ["validation:proposalVersionCurrent(p)?'SATISFIED':'STALE'","validation:'SATISFIED'",'PROPOSAL_STALE_STATUS_ORACLE']
+]){assert(app.split(before).length===2,'PROPOSAL_DISPLAY_FAULT_ANCHOR');let caught;try{proposalDisplayControls(app.replace(before,after));}catch(error){caught=error;}assert(caught?.message.includes(oracle),'PROPOSAL_DISPLAY_FAULT_NOT_DETECTED: '+oracle);}
+console.log(JSON.stringify({proposalDisplay:'PASS',faultControls:3,actualBrowser:false}));
 let evidenceLookups=0,regressionLookups=0;
 const accumulatedViewRows=Array.from({length:600},(_,i)=>({id:'VIEW-'+i}));
 viewRuntime.engine={...engine,records:(_p,family)=>{if(family==='regressionExecutions'){regressionLookups++;return [];}return accumulatedViewRows;},evidenceChainExplanation:(_p,chain)=>{evidenceLookups++;return {id:chain.id};}};
