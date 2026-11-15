@@ -25,7 +25,8 @@ async function setWidth(cdp,width,height=844){await cdp.send('Emulation.setDevic
 async function openStage(cdp,stage){await click(cdp,'[data-view="Workflow"]');await evaluate(cdp,`(()=>{const select=document.querySelector('#stage-picker');if(!select)return false;select.value=${JSON.stringify(String(stage))};select.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await waitFor(cdp,`document.body.innerText.includes('Stage ${String(stage).padStart(2,'0')}')`);await waitForIdle(cdp);}
 
 // Synthetic setup writes a chosen current state. Navigate by an ordinary
-// project link; a reload of a saved-version URL must restore that saved version.
+// project link; a saved-version link opened as a new document restores that saved
+// version, and a reload of an entry the tab already presents keeps the active one.
 async function navigateAndWait(cdp,method,params={},options={}){await createBrowserReadiness(cdp,expression=>evaluate(cdp,expression),{timeout:60000}).navigate(method,params,options);}
 async function openStoredFixture(cdp){const url=await evaluate(cdp,`(async()=>{const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.delete('stage');url.searchParams.set('project',await closedLoopProjectStore.metaGet('selectedProject'));return url.href;})()`);await navigateAndWait(cdp,'Page.navigate',{url});}
 let executionObserver;

@@ -197,6 +197,8 @@ vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=fal
     action:fn=>runOperatorAction('Restoring version',fn),
     markup:(action,stage=1)=>{
       current={job:{JOB_ID:'DISPOSABLE-UI',CURRENT_STATE:'IN PROGRESS',CURRENT_STAGE:String(stage)},activeStage:stage,stages:{[stage]:{status:'IN PROGRESS'}}};
+      // The state shown beside the action is read through the workflow engine, as in the application.
+      engine=globalThis.closedLoopWorkflowEngine;
       displayedStageAction=()=>action;nativeStage22Tests=()=>[{}];selectedOperation=()=> 'COMPLETE';
       stagePlanItems=()=>[{executionMode:'AI_REVIEW',operatorAction:'REVIEW'}];
       const call=${JSON.stringify(workflowActionCall)};

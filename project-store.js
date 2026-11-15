@@ -1981,7 +1981,7 @@ async function migrateJobPointerProjection(prior,{project:next,repairs,projectio
   const {projectSha256:digest,workSha256}=historyProjectDigests(next),integrity=verifiedProjectIntegrity(next,digest),preparedProof={read:verifiedRead,integrity,digest};
   const preparedHistory=await prepareHistoryCommit(next,prior,{label:historyLabel||(repairs.length?'Application identities repaired':varianceActivation?'Expected variance contracts established':projectionActivation?'Current projection provenance established':'Unaccepted Job defaults archived'),preserveActiveView:true,verifiedRead,verifiedDigests:[[next,digest,workSha256]],verifiedIntegrity:[verifiedRead,integrity]});
   fault('before-project-transaction');const tx=await openTransaction([PROJECTS,META],'readwrite');
-  try{const saved=await writeProjectRow(next,tx,{expectedProjectRevision:prior.revision,expectedStateSha256:prior.projectSha256,preparedHistory,incrementRevision:true,[VERIFIED_CANONICAL_WRITE]:preparedProof});fault('before-transaction-commit');await complete(tx);notifyProjectChange(saved);return saved;}catch(error){try{tx.abort();}catch{}throw error;}
+  try{const saved=await writeProjectRow(next,tx,{expectedProjectRevision:prior.revision,expectedStateSha256:prior.projectSha256,preparedHistory,incrementRevision:true,selectProject:false,[VERIFIED_CANONICAL_WRITE]:preparedProof});fault('before-transaction-commit');await complete(tx);notifyProjectChange(saved);return saved;}catch(error){try{tx.abort();}catch{}throw error;}
 }
 const PHYSICAL_SOURCE_CAPTURE=Symbol('private physical source capture');
 async function readProject(jobId,{refreshProjection=false,[PHYSICAL_SOURCE_CAPTURE]:physicalCapture=null}={}){if(refreshProjection){const verifiedRead=await readProjectForTransaction(jobId,STARTUP_REFRESH_READ);return verifiedRead?refreshStoredProjectProjection(verifiedRead.project,verifiedRead.canonicalReadIntegrity):null;}const project=await readProjectMetadata(jobId,null,physicalCapture);if(project)await observeProjectArtifactCustody(project);return project;}
@@ -2016,7 +2016,7 @@ function cachedReadinessProjection(project){
 }
 function projectionActivationRequired(project){
  const schema=globalThis.closedLoopWorkflowSchema,id=project.projectData.applicationProjection?.receipt?.derivationId;
- return !Object.hasOwn(project.projectData||{},'applicationProjection')||[schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id].includes(id);
+ return !Object.hasOwn(project.projectData||{},'applicationProjection')||[schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id].includes(id);
 }
 function archiveLegacySourceApplicability(project,sourceProjectSha256){
  const field='SOURCE_APPLICABILITY_DETERMINATION',stage=project.stages?.[2],values=[];
@@ -4067,10 +4067,11 @@ async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256
   if((expectedProjectRevision!==undefined&&Number(project.revision)!==Number(expectedProjectRevision))||(expectedStateSha256&&project.projectSha256!==expectedStateSha256)){
     // A stale tab may preserve its unsubmitted view against its exact retained
     // source. This does not activate that source or overwrite newer project data.
+    // The digest names that source; a revision, when given, must still agree.
     const state=await metaGet(historyKey(jobId)),source=expectedStateSha256&&state?.entries.findLast(entry=>entry.projectSha256===expectedStateSha256);
     if(!view||!source)throw storageError('Project changed before its view could be saved.','STALE_PROJECT_REVISION');
     const saved=await readRetainedCheckpoint(jobId,source.id,state);
-    if(Number(saved.project.revision)!==Number(expectedProjectRevision))throw storageError('The draft does not identify its original project revision.','HISTORY_VERSION_MISMATCH');
+    if(expectedProjectRevision!==undefined&&Number(saved.project.revision)!==Number(expectedProjectRevision))throw storageError('The draft does not identify its original project revision.','HISTORY_VERSION_MISMATCH');
     const files=[...saved.artifacts],byId=new Map(files.map(row=>[row.artifactId,row]));
     for(const selection of Object.values(view.fileSelections||{}))for(const file of selection.files||[]){
       if(byId.has(file.artifactId))continue;
@@ -4975,9 +4976,15 @@ async function removeProjectIndexed(projectsOrJobId,options={}){
   const jobId=String(projectsOrJobId||'').trim(),expected=options?.expectedProjectRevision,replacementSelectedProjectId=String(options?.replacementSelectedProjectId||'').trim(),suppressRetainedProject=Boolean(options?.suppressRetainedProject);
   if(!jobId)throw storageError('JOB_ID is required for project deletion.','PROJECT_DELETE_JOB_ID_REQUIRED');
   if(replacementSelectedProjectId===jobId)throw storageError('The deleted project cannot also be the replacement selected project.','INVALID_PROJECT_DELETE_REPLACEMENT');
-  const payload={jobId,expectedProjectRevision:expected??null,replacementSelectedProjectId,suppressRetainedProject},payloadSha256=hash.sha256Value(payload),idempotencyKey=String(options.idempotencyKey||hash.sha256Value({jobId,expected:expected??null})),receiptKey='deleteReceipt:'+idempotencyKey;
+  // A caller that names no command is identified by the exact saved project it
+  // removes: the stored project or, once that removal has committed, the
+  // project digest its retained History records as removed. A JOB_ID and
+  // revision recur when a removed project is imported again, so they alone
+  // are not one command. A named command is still looked up before any read.
+  const observedPhysical={},unnamed=!options.idempotencyKey,stored=unnamed?await readProject(jobId,{[PHYSICAL_SOURCE_CAPTURE]:observedPhysical}):null,removedHistory=unnamed&&!stored?await metaGet(historyKey(jobId)):null;
+  const payload={jobId,expectedProjectRevision:expected??null,replacementSelectedProjectId,suppressRetainedProject},payloadSha256=hash.sha256Value(payload),idempotencyKey=String(options.idempotencyKey||hash.sha256Value({jobId,expected:expected??null,projectSha256:(stored?stored.projectSha256:removedHistory?.removed?removedHistory.activeProjectSha256:null)??null})),receiptKey='deleteReceipt:'+idempotencyKey;
   const receipt=await metaGet(receiptKey);if(receipt){validateDeleteReceipt(receiptKey,receipt,jobId);if(receipt.payloadSha256!==payloadSha256)throw storageError('The deletion retry has different consequences.','IDEMPOTENCY_PAYLOAD_CONFLICT');return receipt.result;}
-  const observedPhysical={},observed=await readProject(jobId,{[PHYSICAL_SOURCE_CAPTURE]:observedPhysical});if(!observed)return false;
+  const observed=unnamed?stored:await readProject(jobId,{[PHYSICAL_SOURCE_CAPTURE]:observedPhysical});if(!observed)return false;
   if(expected!==undefined&&Number(observed.revision)!==Number(expected))throw storageError('Project changed before deletion.','STALE_PROJECT_REVISION');
   const prepared=await prepareHistoryCommit(observed,observed,{label:'Before removal',view:options.historyView||null});prepared.state.removed=true;
   const deletionReceipt={jobId,commandId:String(options.commandId||'DELETE-'+idempotencyKey),idempotencyKey,payloadSha256,result:true,committedMetadataSequence:prepared.state.generation,retentionExpiry:new Date(Date.now()+30*24*60*60*1000).toISOString()};prepared.state.commandReceipts={...(prepared.state.commandReceipts||{}),[receiptKey]:deletionReceipt};

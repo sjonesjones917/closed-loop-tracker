@@ -802,12 +802,28 @@ function resolveDagInput(ref,outputs,artifacts,canonicalBindings){
 }
 function bytesFrom(value){return bytesOf(value?.bytes??value);}
 function assertion(ok,expected,actual,message){return {determination:ok?STATUS.SATISFIED:STATUS.VIOLATED,expected,actual,message:message||null};}
-function observationValue(value,type){
+/* An observation or returned outcome is evidence about one execution, not a copy of its data: intermediate step outputs
+   exist only for the current execution unless explicitly emitted. A STRING longer than maxValueCodeUnits, or an ARRAY or
+   OBJECT whose closed-loop-canonical-json/1 text is longer, is emitted as its type, size, SHA-256 and a short leading
+   excerpt of that exact text. Every other value is emitted unchanged. This bounds what is retained; it is not an
+   execution limit and it never takes part in a comparison or a determination. */
+const OBSERVATION_VALUE_POLICY=Object.freeze({schema:'closed-loop-observation-value-summary/1',maxValueCodeUnits:1024,excerptCodeUnits:256,measuredText:'STRING: the value itself. ARRAY or OBJECT: its closed-loop-canonical-json/1 text. utf16CodeUnits, utf8Bytes, sha256 (of the UTF-8 encoding) and excerpt all describe that text.'});
+async function boundedObservationValue(value){
+  let text,valueType;
+  if(typeof value==='string'){text=value;valueType='STRING';}
+  else if(value&&typeof value==='object'){try{text=canonical(value);}catch{return value;}valueType=Array.isArray(value)?'ARRAY':'OBJECT';}
+  else return value;
+  if(typeof text!=='string'||text.length<=OBSERVATION_VALUE_POLICY.maxValueCodeUnits)return value;
+  let end=OBSERVATION_VALUE_POLICY.excerptCodeUnits;if(text.charCodeAt(end-1)>=0xd800&&text.charCodeAt(end-1)<=0xdbff)end--;
+  const bytes=encoder.encode(text);
+  return {observationSummary:OBSERVATION_VALUE_POLICY.schema,valueType,utf16CodeUnits:text.length,utf8Bytes:bytes.byteLength,sha256:await sha256(bytes),excerpt:text.slice(0,end)};
+}
+async function observationValue(value,type){
   const bytes=bytesFrom(value);if(bytes)return {kind:'BYTES',byteLength:bytes.byteLength};
-  if(type==='ASSERTION')return {kind:'ASSERTION',determination:value.determination,expected:value.expected,actual:value.actual,message:value.message||null};
+  if(type==='ASSERTION')return {kind:'ASSERTION',determination:value.determination,expected:await boundedObservationValue(value.expected),actual:await boundedObservationValue(value.actual),message:await boundedObservationValue(value.message||null)};
   if(Array.isArray(value))return {kind:'ARRAY',length:value.length};
   if(value&&typeof value==='object')return {kind:'OBJECT',keys:Object.keys(value).slice(0,50)};
-  return {kind:typeof value,value};
+  return {kind:typeof value,value:await boundedObservationValue(value)};
 }
 // Snapshot JSON values without coercion so the receipt hashes the value executed.
 // Null-prototype copies also preserve plain objects received across JS realms.
@@ -864,13 +880,13 @@ async function execute({spec,artifacts={},canonicalBindings={},metadata={}}){
       case 'ASSERT_SET_EQUAL':{const actual=collection(inputs.actual,'ASSERT_SET_EQUAL'),expected=collection(inputs.expected,'ASSERT_SET_EQUAL'),left=[...new Set(actual.map(canonical))].sort(),right=[...new Set(expected.map(canonical))].sort();out={assertion:assertion(canonical(left)===canonical(right),expected,actual,inputs.message)};break;}
       default:fail('UNKNOWN_OPERATION',`Unsupported Test IR operation ${step.op}.`);
     }
-    outputs.set(step.stepId,out);const port=Object.keys(out)[0];observations.push({stepId:step.stepId,op:step.op,outputPort:port,...observationValue(out[port],PORT_CONTRACTS[step.op].outputs[port])});
+    outputs.set(step.stepId,out);const port=Object.keys(out)[0];observations.push({stepId:step.stepId,op:step.op,outputPort:port,...await observationValue(out[port],PORT_CONTRACTS[step.op].outputs[port])});
     if(PORT_CONTRACTS[step.op].outputs.assertion==='ASSERTION'&&out.assertion.determination===STATUS.VIOLATED){decisiveResult={stepRef:step.stepId,output:'assertion'};break;}
   }
   const selectedResult=decisiveResult||normalized.result,selected=outputs.get(selectedResult.stepRef);if(!selected||!hasOwn(selected,selectedResult.output))fail('RESULT_OUTPUT_UNAVAILABLE','The selected Test IR result output was not produced.');const resultValue=selected[selectedResult.output];
   const normalizedDagSha256=await sha256Canonical(normalized),determination=resultValue?.determination||STATUS.UNDETERMINED;
-  const executedStepIds=observations.map(row=>row.stepId),usedIdentities=nativeRegistryIdentity(normalized,executedStepIds);
-  return {testId:metadata.testId||null,testSpecVersion:SPEC_VERSION,testSpecSha256:normalizedDagSha256,normalizedDagSha256,testIrLanguageVersion:TEST_IR_LANGUAGE_VERSION,operationRegistryVersion:normalized.operationRegistryVersion,operationRegistrySha256:normalized.operationRegistrySha256,...usedIdentities,executedStepIds,selectedResultStepId:selectedResult.stepRef,selectedResultPort:selectedResult.output,status:'COMPLETE',determination,expected:resultValue?.expected??null,actual:resultValue?.actual??resultValue,observations,evidence:[{kind:'APPLICATION_NATIVE_RUNTIME_OBSERVATION',testSpecSha256:normalizedDagSha256,inputArtifactIds,inputArtifactSha256Values,inputCanonicalIdentities}],executorVersion:VERSION,runtimeVersion:VERSION,inputArtifactIds,inputArtifactSha256Values,inputCanonicalIdentities};
+  const executedStepIds=observations.map(row=>row.stepId),usedIdentities=nativeRegistryIdentity(normalized,executedStepIds),emittedResult=observations.find(row=>row.stepId===selectedResult.stepRef&&row.outputPort===selectedResult.output);
+  return {testId:metadata.testId||null,testSpecVersion:SPEC_VERSION,testSpecSha256:normalizedDagSha256,normalizedDagSha256,testIrLanguageVersion:TEST_IR_LANGUAGE_VERSION,operationRegistryVersion:normalized.operationRegistryVersion,operationRegistrySha256:normalized.operationRegistrySha256,...usedIdentities,executedStepIds,selectedResultStepId:selectedResult.stepRef,selectedResultPort:selectedResult.output,status:'COMPLETE',determination,expected:emittedResult?.expected??null,actual:emittedResult?.actual??null,observations,evidence:[{kind:'APPLICATION_NATIVE_RUNTIME_OBSERVATION',testSpecSha256:normalizedDagSha256,inputArtifactIds,inputArtifactSha256Values,inputCanonicalIdentities}],executorVersion:VERSION,runtimeVersion:VERSION,inputArtifactIds,inputArtifactSha256Values,inputCanonicalIdentities};
 }
 
 const NATIVE_EXECUTION_IDENTITY_CONTRACT=Object.freeze({
@@ -1027,5 +1043,5 @@ function authoringContract(){
   };
 }
 const capabilities=()=>Object.freeze([CAPABILITY]);
-root.closedLoopTestRuntime=Object.freeze({VERSION,SPEC_VERSION,EXECUTABLE_KIND,CAPABILITY,TEST_IR_LANGUAGE_VERSION,OPERATION_REGISTRY_VERSION,OPERATION_REGISTRY_SHA256,JSON_SELECTOR_REGISTRY_VERSION,JSON_SELECTOR_REGISTRY_SHA256,XML_SELECTOR_REGISTRY_VERSION,XML_SELECTOR_REGISTRY_SHA256,REGEX_REGISTRY_VERSION,REGEX_REGISTRY_SHA256,OPS,OP_DEFINITIONS,PORT_CONTRACTS,INPUT_PORT_TYPES,LIMITS,STATUS,RuntimeError,exactDecimalParts,validateSpec,validateBindings,inputBindingContract,normalizeSpec,normalizeTestSpec,supports,execute,executeTest,capabilities,operationContracts,authoringContract,NORMALIZATION_CONTRACT,NATIVE_EXECUTION_IDENTITY_CONTRACT,nativeExecutionIdentity,nativeExecutionIdentityCurrent,nativeExecutionOutcomeCurrent,executableSpecIdentityCurrent,sha256Canonical,validateResourceEnvelope,validateRegex,parseJsonSelector});
+root.closedLoopTestRuntime=Object.freeze({VERSION,SPEC_VERSION,EXECUTABLE_KIND,CAPABILITY,TEST_IR_LANGUAGE_VERSION,OPERATION_REGISTRY_VERSION,OPERATION_REGISTRY_SHA256,JSON_SELECTOR_REGISTRY_VERSION,JSON_SELECTOR_REGISTRY_SHA256,XML_SELECTOR_REGISTRY_VERSION,XML_SELECTOR_REGISTRY_SHA256,REGEX_REGISTRY_VERSION,REGEX_REGISTRY_SHA256,OPS,OP_DEFINITIONS,PORT_CONTRACTS,INPUT_PORT_TYPES,LIMITS,STATUS,RuntimeError,exactDecimalParts,validateSpec,validateBindings,inputBindingContract,normalizeSpec,normalizeTestSpec,supports,execute,executeTest,capabilities,operationContracts,authoringContract,NORMALIZATION_CONTRACT,NATIVE_EXECUTION_IDENTITY_CONTRACT,OBSERVATION_VALUE_POLICY,nativeExecutionIdentity,nativeExecutionIdentityCurrent,nativeExecutionOutcomeCurrent,executableSpecIdentityCurrent,sha256Canonical,validateResourceEnvelope,validateRegex,parseJsonSelector});
 })();

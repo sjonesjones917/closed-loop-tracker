@@ -17,6 +17,7 @@ try{
  for(const [suite,fault,reason]of [
   ...['refuse-removed','skip-file-inventory'].map(fault=>['verify-history-project-lifecycle.mjs',fault,/MISSING_RETAINED_FILE_ORACLE/]),
   ...['skip-receipt-validation','skip-transaction-receipt-validation','skip-restored-receipt-validation'].map(fault=>['verify-history-project-lifecycle.mjs',fault,/COMMAND_RECEIPT_VALIDATION_ORACLE/]),
+  ['verify-history-project-lifecycle.mjs','derive-key-without-project',/DELETE_REIMPORTED_PROJECT_ORACLE/],
   ['verify-copy-transaction.mjs','skip-clone-receipt-validation',/CLONE_RECEIPT_VALIDATION_ORACLE/]
  ]){const failed=(await execute(suite,['--fault='+fault]));assertDetectedFault(failed,reason,'Deliberate '+fault+' must fail its intended assertion');const restored=(await execute(suite));assert.equal(restored.status,0,restored.stderr);JSON.parse(restored.stdout);results.push({suite,fault,result:'DETECTED',expectedFailure:reason.source,restoredImplementation:'PASS'});}
  assert.equal(digest(),sourceSha256,'Injected fault changed retained production source');

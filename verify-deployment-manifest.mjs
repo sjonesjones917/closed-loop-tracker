@@ -45,6 +45,17 @@ try{
   const manifestBytesB=fs.readFileSync(path.join(second,'closed-loop-deployment-manifest.json'));
   if(!manifestBytesA.equals(manifestBytesB))throw new Error('Two clean builds did not produce the same deployment manifest.');
   const manifest=JSON.parse(manifestBytesA);
+  // A later run of the same commit may restate only the workflow run identity.
+  // Physical acceptance joins the manifest deployed by one run to the site
+  // verified by a later run through exactly this property.
+  const otherRun=path.join(root,'.verify-deployment-other-run'),otherRunIdentity='987654321';
+  try{
+    (await checkedVerifier(process.execPath,['build-static-site.mjs','--out',otherRun,'--source-commit','TEST-COMMIT','--workflow-run',otherRunIdentity],{stdio:'pipe'}));
+    const other=JSON.parse(fs.readFileSync(path.join(otherRun,'closed-loop-deployment-manifest.json'))),otherUnsigned={...other},restated={...manifest,workflowRunIdentity:otherRunIdentity};delete otherUnsigned.manifestDigest;delete restated.manifestDigest;
+    if(manifest.workflowRunIdentity!=='TEST-RUN'||other.workflowRunIdentity!==otherRunIdentity||canonical(otherUnsigned)!==canonical(restated))throw new Error('A different workflow run changed deployment manifest members other than its run identity.');
+    if(canonical(other.manifestDigest??null)!==canonical({hashAlgorithm:'SHA-256',digest:hashAuthority.sha256Value(restated)})||other.manifestDigest.digest===manifest.manifestDigest?.digest)throw new Error('Deployment manifest digest does not bind exactly the workflow run identity across runs.');
+    for(const resource of manifest.runtimeResources)if(!fs.readFileSync(path.join(otherRun,resource.path)).equals(fs.readFileSync(path.join(first,resource.path))))throw new Error(`A different workflow run changed deployed runtime bytes: ${resource.path}`);
+  }finally{fs.rmSync(otherRun,{recursive:true,force:true});}
   const registryIdentityRegression=await verifyDeploymentContractIdentities(first);
   if(manifest.schema!=='closed-loop-deployment-manifest/1')throw new Error('Wrong deployment manifest schema.');
   if(manifest.canonicalOrigin!=='https://sjonesjones917.github.io')throw new Error('Deployment manifest canonical origin is wrong.');

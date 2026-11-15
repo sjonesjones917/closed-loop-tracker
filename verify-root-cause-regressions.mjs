@@ -96,5 +96,96 @@ for(const key of ['CATEGORY','LAYER_TRACE','EARLIEST_DEFECTIVE_LAYER','ROOT_CAUS
 {
   const {p}=await withCurrentRca();p.stages[14].status='COMPLETE';p.projectData.acceptedChanges.push({changeId:'CHANGE-STAGE18-REGRESSION-MISSING',stage:15,status:'COMMITTED',responseType:'DATA_PROPOSAL',scope:initialScope(p)});const gate=engine.gate(15,p);assert(!gate.complete&&gate.reasons.some(reason=>reason.includes('Permanent regression definitions are missing')),'Confirmed defect without permanent regression definition passed Stage 15.');
 }
+// Stage 30 permanent-regression order. Canonical local events are ordered by the monotonic eventSequence, never by device
+// time: the latest applicable execution is the last one committed, and it is before baseline approval when its committing
+// event precedes that baseline's BASELINE_FROZEN event. Every sequenced case stamps device times that contradict the
+// committed order; the two unsequenced cases keep the retained device-time comparison for records with no committing sequence.
+// The two DEFERRED-EVENT cases commit the second execution the way an application-run receipt is committed: no accepted
+// change lists it, and its only committing event is the DEFERRED_TEST_EXECUTED history event naming it as receiptId. The
+// one committed after the freeze is stamped between the first execution and the baseline, so any device-time order would
+// take it for the latest execution before approval.
+const STAGE30_ORDER_CASES=[
+  {caseId:'CONTROL-LATEST-FAILS',first:'SATISFIED',second:'VIOLATED',secondStampOffsetMs:-30000,blocked:true},
+  {caseId:'CONTROL-LATEST-PASSES',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:-30000,blocked:false},
+  {caseId:'CLOCK-BACK-LATEST-FAILS',first:'SATISFIED',second:'VIOLATED',secondStampOffsetMs:-600000,blocked:true},
+  {caseId:'CLOCK-BACK-LATEST-PASSES',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:-600000,blocked:false},
+  {caseId:'CLOCK-AHEAD-PASS-COMMITTED-BEFORE-FREEZE',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:60000,blocked:false},
+  {caseId:'CLOCK-BACK-PASS-COMMITTED-AFTER-FREEZE',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:-600000,secondAfterFreeze:true,blocked:true},
+  {caseId:'UNSEQUENCED-PASS-STAMPED-BEFORE-BASELINE',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:-30000,sequenced:false,blocked:false},
+  {caseId:'UNSEQUENCED-PASS-STAMPED-AFTER-BASELINE',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:60000,sequenced:false,blocked:true},
+  {caseId:'DEFERRED-EVENT-CLOCK-BACK-PASS-COMMITTED-AFTER-FREEZE',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:-30000,secondAfterFreeze:true,secondDeferredEvent:true,blocked:true},
+  {caseId:'DEFERRED-EVENT-CLOCK-AHEAD-PASS-COMMITTED-BEFORE-FREEZE',first:'VIOLATED',second:'SATISFIED',secondStampOffsetMs:60000,secondDeferredEvent:true,blocked:false}
+];
+const stage30BaselineTime=Date.parse('2026-11-01T12:00:00.000Z'),stage30Stamp=offset=>new Date(stage30BaselineTime+offset).toISOString();
+const stage30Projects=[];
+for(const row of STAGE30_ORDER_CASES){
+  const {p}=await withCurrentRca(),{regression}=addRegression(p),scope=initialScope(p),sequenced=row.sequenced!==false;let sequence=p.projectData.eventSequence;
+  const execution=(id,result,createdAt,deferredEvent=false)=>{
+    const evidence=record('evidenceRecords',17,{KIND:'REGRESSION_EXECUTION',AUTHORITY_TYPE:'APPLICATION',DESCRIPTION:'Actual post-correction regression execution observation.',CONTENT:'The preserved fixture executed against the corrected candidate and its controlled outcome was observed.',STATUS:'PRESERVED'},'EVIDENCE-'+id,scope);p.projectData.evidenceRecords.push(evidence);
+    const value=record('regressionExecutions',17,{REG_ID:regression.id,PHASE:'POST_CORRECTION',RESULT:result},id,scope);value.createdAt=createdAt;value.evidenceRefs=[evidence.id];engine.refreshRecordHashes(value,'regressionExecutions');p.projectData.regressionExecutions.push(value);
+    if(deferredEvent)p.projectData.history.push({eventId:'EVENT-'+id,eventSequence:++sequence,deviceTimestamp:createdAt,createdAt,type:'DEFERRED_TEST_EXECUTED',stage:17,operation:'EXECUTE_REGRESSION',subjectId:regression.id,receiptId:id,result});
+    else if(sequenced)p.projectData.acceptedChanges.push({changeId:'CHANGE-'+id,stage:17,status:'COMMITTED',responseType:'DATA_PROPOSAL',eventSequence:++sequence,canonicalRecordIds:[evidence.id,id],scope});
+  };
+  const freeze=()=>{
+    const baseline=record('baselines',20,{STATUS:'FROZEN'},'BASELINE-STAGE30',engine.currentScope(p));baseline.createdAt=stage30Stamp(0);engine.refreshRecordHashes(baseline,'baselines');p.projectData.baselines.push(baseline);
+    if(sequenced)p.projectData.history.push({eventId:'EVENT-STAGE30-BASELINE-FROZEN',eventSequence:++sequence,deviceTimestamp:baseline.createdAt,createdAt:baseline.createdAt,type:'BASELINE_FROZEN',stage:20,baselineId:baseline.id});
+  };
+  execution('REG-EXEC-STAGE30-FIRST',row.first,stage30Stamp(-60000));
+  if(row.secondAfterFreeze)freeze();
+  execution('REG-EXEC-STAGE30-SECOND',row.second,stage30Stamp(row.secondStampOffsetMs),row.secondDeferredEvent===true);
+  if(!row.secondAfterFreeze)freeze();
+  p.projectData.eventSequence=sequence;
+  stage30Projects.push({...row,project:p,reason:`Permanent regression ${regression.id} lacks a successful latest applicable execution before baseline approval.`});
+}
+function verifyStage30RegressionOrder(gateReasons){
+  for(const row of stage30Projects){
+    const reasons=gateReasons(row.project);
+    assert(!reasons.includes('Stage 30 requires the current approved baseline identity and approval time.'),'STAGE30_EVENT_ORDER_ORACLE: '+row.caseId+' lost its current approved baseline.');
+    assert(reasons.includes(row.reason)===row.blocked,'STAGE30_EVENT_ORDER_ORACLE: '+row.caseId+(row.blocked?' did not report':' wrongly reported')+' a missing successful latest applicable execution before baseline approval.');
+  }
+}
+verifyStage30RegressionOrder(p=>engine.gate(30,clone(p)).reasons);
+const stage30EngineSource=fs.readFileSync('workflow-engine.js','utf8'),stage30OrderFaults=[];
+for(const [fault,before,after,caseId]of [
+  ['before-baseline-by-device-time',"const sequence=executionSequence(e);if(sequence!==null&&baselineFreeze)return sequence<baselineFreeze.eventSequence;",'','CLOCK-AHEAD-PASS-COMMITTED-BEFORE-FREEZE'],
+  ['latest-by-device-time',"&&t<=baselineTime;});if(!pre.length)","&&t<=baselineTime;}).sort((a,b)=>Date.parse(String(a.deviceTimestamp||a.createdAt||''))-Date.parse(String(b.deviceTimestamp||b.createdAt||'')));if(!pre.length)",'CLOCK-BACK-LATEST-FAILS'],
+  ['deferred-receipt-by-device-time',"||safe(project.projectData.history).find(row=>row?.type==='DEFERRED_TEST_EXECUTED'&&row.receiptId===id&&Number.isInteger(row.eventSequence))",'','DEFERRED-EVENT-CLOCK-BACK-PASS-COMMITTED-AFTER-FREEZE']
+]){
+  assert(stage30EngineSource.split(before).length===2,'Unique Stage 30 regression-order fault required: '+fault);
+  const altered=createVerifierRuntime({Event:globalThis.Event,dispatchEvent:()=>true});
+  for(const file of ['workbook.js','workflow-schema.js','test-runtime.js'])createVerifierRuntime.loadScript(altered,fs.readFileSync(file,'utf8'),{filename:file});
+  createVerifierRuntime.loadScript(altered,stage30EngineSource.replace(before,after),{filename:'workflow-engine.js'});
+  let detected='';try{verifyStage30RegressionOrder(p=>altered.closedLoopWorkflowEngine.gate(30,altered.structuredClone(p)).reasons);}catch(error){detected=String(error?.message||error);}
+  assert(detected.startsWith('STAGE30_EVENT_ORDER_ORACLE: '+caseId+' '),'STAGE30_EVENT_ORDER_FAULT_DETECTION_ORACLE: '+fault+' was not detected at '+caseId+': '+detected);
+  stage30OrderFaults.push({fault,caseId,result:'DETECTED'});
+}
+// Specification 29.15: defect severity is CRITICAL, MAJOR, MINOR, or UNKNOWN, and
+// UNKNOWN blocks severity-dependent routing. MINOR is therefore the only
+// severity that leaves a confirmed unresolved defect non-blocking; UNKNOWN, a
+// blank and any retained wording outside the vocabulary fail closed. New agent
+// responses must use the published vocabulary; retained records keep their text.
+function defectSeverityOracle(runtime){
+  const e=runtime.closedLoopWorkflowEngine,s=runtime.closedLoopWorkflowSchema,c=runtime.closedLoopCore,observations=[];
+  const vocabulary=['CRITICAL','MAJOR','MINOR','UNKNOWN'],published=s.recordResponseFieldDefinition('defects','SEVERITY').enumValues;
+  assert(JSON.stringify(published)===JSON.stringify(vocabulary),'DEFECT_SEVERITY_RESPONSE_VOCABULARY_ORACLE: '+JSON.stringify(published));
+  assert(s.RECORD_SCHEMAS.defects.fieldDefinitions.SEVERITY.enumValues.length===0,'DEFECT_SEVERITY_RETAINED_RECORD_TEXT_ORACLE');
+  for(const [severity,blocking]of [['CRITICAL',true],['MAJOR',true],['MINOR',false],['minor',false],['UNKNOWN',true],['',true],['HIGH',true],['Sev-1 blocker',true]]){
+    const p=c.createBlankState('JOB-DEFECT-SEVERITY');Object.assign(p.job,{CURRENT_INPUT_VERSION:CURRENT_SCOPE.inputVersion,CURRENT_SOURCE_SET_VERSION:CURRENT_SCOPE.sourceSetVersion,CURRENT_REQUIREMENTS_VERSION:CURRENT_SCOPE.requirementsVersion,CURRENT_TEST_SUITE_VERSION:CURRENT_SCOPE.testSuiteVersion,CURRENT_INSTRUCTION_VERSION:CURRENT_SCOPE.instructionVersion});e.ensureShape(p);
+    p.projectData.defects.push(e.clone({id:'DEFECT-SEVERITY',stage:14,active:true,scope:{...CURRENT_SCOPE},fields:{DEFECT_ID:'DEFECT-SEVERITY',REQ_ID:'REQ-STAGE18',OBSERVED_FAILURE:'A confirmed failure whose severity decides routing.',EXPECTED_CONDITION:'The controlled proposition is satisfied.',EVIDENCE:'Preserved comparison evidence.',SEVERITY:severity,STATUS:'CONFIRMED'}}));e.refreshRecordHashes(p.projectData.defects[0],'defects');
+    const unresolved=e.unresolvedMaterialDefects(p).map(item=>e.recordId(item,'defects'));
+    assert(JSON.stringify(unresolved)===JSON.stringify(blocking?['DEFECT-SEVERITY']:[]),'DEFECT_SEVERITY_FAIL_CLOSED_ORACLE: '+JSON.stringify(severity)+' observed '+JSON.stringify(unresolved));
+    observations.push({severity,blocking});
+  }
+  return observations;
+}
+const defectSeverityCases=defectSeverityOracle(globalThis);
+{
+  const engineSource=fs.readFileSync('workflow-engine.js','utf8'),before="return severity!=='MINOR'&&!['CLOSED','CLOSED VERIFIED'",after="return ['CRITICAL','MAJOR'].includes(severity)&&!['CLOSED','CLOSED VERIFIED'";
+  assert(engineSource.split(before).length===2,'DEFECT_SEVERITY_FAULT_ANCHOR');
+  const faulty=createVerifierRuntime({Event:class Event{},dispatchEvent(){}});
+  for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js'])createVerifierRuntime.loadScript(faulty,file==='workflow-engine.js'?engineSource.replace(before,after):fs.readFileSync(file,'utf8'),{filename:file});
+  let message='';try{defectSeverityOracle(faulty);}catch(error){message=String(error?.message||error);}
+  assert(/DEFECT_SEVERITY_FAIL_CLOSED_ORACLE: "UNKNOWN" observed \[\]/.test(message),'DEFECT_SEVERITY_FAULT_NOT_DETECTED: '+(message||'the fault was not detected'));
+}
 assert(schema.RECORD_SCHEMAS.regressions.commitPolicy==='APPEND_ONLY','Regression registry is not append-only.');assert(schema.RECORD_SCHEMAS.rootCauses.commitPolicy==='APPEND_SCOPED','RCA registry is not scoped append-preserving.');
-console.log(JSON.stringify({controllerStage:'18',applicationStages:[14,15],rootCauseAndRegressions:'PASS',currentScopeRcaEnforced:true,staleRcaRejected:true,completeRcaFieldsEnforced:true,duplicateRcaRejected:true,permanentRegressionAppendOnly:true,actualPreCorrectionExecutionRequired:true,canonicalPreCorrectionEvidenceRequired:true,preCorrectionFailureRequired:true,postCorrectionSuccessNotClaimedAtStage15:true,isolatedDisposableProject:true,initialCandidateByteCustodyNative:true,initialSelectionAndFreezeNative:true,priorStageCompletenessSynthetic:true,runAndRegressionEvidenceSynthetic:true,actualExternalOrHumanExecution:false}));
+console.log(JSON.stringify({controllerStage:'18',applicationStages:[14,15,30],rootCauseAndRegressions:'PASS',currentScopeRcaEnforced:true,staleRcaRejected:true,completeRcaFieldsEnforced:true,duplicateRcaRejected:true,permanentRegressionAppendOnly:true,actualPreCorrectionExecutionRequired:true,canonicalPreCorrectionEvidenceRequired:true,preCorrectionFailureRequired:true,postCorrectionSuccessNotClaimedAtStage15:true,defectSeverityCases,defectSeverityFaultDetected:true,isolatedDisposableProject:true,initialCandidateByteCustodyNative:true,initialSelectionAndFreezeNative:true,priorStageCompletenessSynthetic:true,runAndRegressionEvidenceSynthetic:true,stage30RegressionOrderByEventSequence:true,stage30RegressionOrderCases:STAGE30_ORDER_CASES.map(row=>row.caseId),stage30RegressionOrderFaults:stage30OrderFaults,actualExternalOrHumanExecution:false}));

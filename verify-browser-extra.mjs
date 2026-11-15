@@ -171,16 +171,17 @@ async function prepareImportedCurrentConfirmationFixture(cdp){
   return imported;
 }
 
-async function selectReturnedSlot(cdp,slotId,content){
+async function selectReturnedSlot(cdp,slotId,content,deviceName='source-proof.txt'){
   await waitForIdle(cdp);
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'closed-loop-returned-slot-')),filePath=path.join(directory,'source-proof.txt');fs.writeFileSync(filePath,content,'utf8');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'closed-loop-returned-slot-')),filePath=path.join(directory,deviceName);fs.writeFileSync(filePath,content,'utf8');
   const handle=await cdp.send('Runtime.evaluate',{expression:`document.querySelector('[data-returned-slot="${slotId}"]')`,returnByValue:false});assert(handle.result?.objectId,'Named returned-file input is unavailable.');
   await cdp.send('DOM.setFileInputFiles',{files:[filePath],objectId:handle.result.objectId});
   const digest=createHash('sha256').update(content).digest('hex');
   await waitExpr(cdp,`closedLoopProjectStore.readAll().then(all=>all.some(p=>(p.projectData.rawResponses||[]).some(raw=>(raw.files||[]).some(file=>file.attachmentSlotId===${JSON.stringify(slotId)}&&file.sha256===${JSON.stringify(digest)}))))`);
 }
 // Synthetic setup writes a chosen current state. Navigate by an ordinary
-// project link; a reload of a saved-version URL must restore that saved version.
+// project link; a saved-version link opened as a new document restores that saved
+// version, and a reload of an entry the tab already presents keeps the active one.
 async function navigateAndWait(cdp,method,params={},options={}){await createBrowserReadiness(cdp,expression=>evalValue(cdp,expression),{timeout:60000}).navigate(method,params,options);}
 async function openStoredFixture(cdp){const url=await evalValue(cdp,`(async()=>{const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.delete('stage');url.searchParams.set('project',await closedLoopProjectStore.metaGet('selectedProject'));return url.href;})()`);await navigateAndWait(cdp,'Page.navigate',{url});}
 // Observe the real storage-worker response rather than replacing frozen store
@@ -358,6 +359,26 @@ async function main(){
   await evalValue(cdp,`(()=>{const d=document.querySelector('#project-management');if(!d)return false;d.open=true;const cards=Array.from(d.querySelectorAll('details.record-card'));const storage=cards.find(x=>x.textContent.includes('Storage & integrity'));if(storage)storage.open=true;return true;})()`);await click(cdp,'#verify-stored-files');await waitExpr(cdp,`document.querySelector('#app-live-status')?.textContent?.includes('stored artifact bytes verified')`);
   await evalValue(cdp,`(()=>{const d=document.querySelector('#project-management');if(!d)return false;d.open=true;const z=document.querySelector('#project-danger-zone');if(!z)return false;z.open=true;return true;})()`);await fill(cdp,'#delete-project-confirmation',copiedJob);await waitExpr(cdp,`document.querySelector('#delete-project')&&!document.querySelector('#delete-project').disabled`);await click(cdp,'#delete-project');await waitExpr(cdp,`closedLoopProjectStore.readAll().then(all=>!all.some(p=>p.job?.JOB_ID===${JSON.stringify(copiedJob)}))`,12000);assert(!(await evalValue(cdp,`closedLoopProjectStore.listArtifacts(${JSON.stringify(copiedJob)}).then(x=>x.length)`)),'Deleted project left artifact Blob rows behind.');
 
+  // Real IndexedDB replay of a removal that an earlier removal's receipt once
+  // answered: the project controls' three options, no command identity, and
+  // the same backup imported after each removal. Every removal must remove
+  // the stored project. The replacement is the project the controls selected.
+  await waitForIdle(cdp);
+  const reimportedRemoval=await evalValue(cdp,`(async()=>{
+    const store=closedLoopProjectStore,jobId='REIMPORTED-REMOVAL-BROWSER',replacement=await store.metaGet('selectedProject'),removals=[];
+    if(!replacement||replacement===jobId||!(await store.readProject(replacement)))throw new Error('A stored replacement project must be selected before the removal replay.');
+    await store.writeProject(closedLoopCore.createBlankState(jobId),{expectedProjectRevision:0,createOnly:true,selectProject:false});
+    const backup=await store.exportPackage(jobId);
+    for(const importAgain of [true,true,false]){
+      const stored=await store.readProject(jobId),removed=await store.removeProject(jobId,{expectedProjectRevision:Number(stored.revision),replacementSelectedProjectId:replacement,suppressRetainedProject:false});
+      removals.push({revision:stored.revision,removed,storedAfter:Boolean(await store.readProject(jobId))});
+      if(importAgain)await store.importPackage(backup);
+    }
+    return {removals,listed:(await store.readAll()).some(project=>project.job?.JOB_ID===jobId),replacementSelected:await store.metaGet('selectedProject')===replacement};
+  })()`);
+  assert(reimportedRemoval.removals.length===3&&reimportedRemoval.removals.every(row=>row.removed===true&&row.storedAfter===false)&&reimportedRemoval.listed===false&&reimportedRemoval.replacementSelected===true,'REIMPORTED_PROJECT_REMOVAL_ORACLE: every removal of a project imported again after an earlier removal must return true and remove it from browser storage: '+JSON.stringify(reimportedRemoval));
+  console.log(JSON.stringify({reimportedProjectRemoval:reimportedRemoval,actualIndexedDb:true,callerCommandIdentity:false}));
+
   await selectProjectByJobId(cdp,currentConfirmationProject.jobId);
   finishScenario("project-lifecycle-functional",{executions:1});
   console.log('extra:closed-connection-stage-package-save');
@@ -404,16 +425,29 @@ async function main(){
   assert(replacementManifest.promptIdentity.instructionId!==pr.instructionId,'Re-execution must issue a new instruction for the accepted stage.');
   replacementEnvelope.records.sources[0].fields.TITLE='Corrected returned-file source fixture';
   const replacementSlot=replacementManifest.attachmentSlots.find(slot=>slot.role==='SUPPORTING_EVIDENCE');assert(replacementSlot,'Replacement handoff must issue its own file slot.');replacementEnvelope.attachments[0].attachmentSlotId=replacementSlot.attachmentSlotId;
+  // The second copy of a returned file arrives as a device does on a name clash:
+  // a duplicate-name suffix, and a browser-reported type without the declared
+  // parameter. Slot, size and digest establish the member; both names are kept.
+  replacementEnvelope.attachments[0].mediaType='text/plain; charset=UTF-8';
   const beforeReplacement=(await activeProject(cdp)).projectData.sources.filter(row=>!row.invalidatedBy&&row.active!==false);
   await selectResponseFile(cdp,JSON.stringify(replacementEnvelope));await click(cdp,'#process-response-file');await waitExpr(cdp,`Boolean(document.querySelector('[data-returned-slot]'))`);
-  await selectReturnedSlot(cdp,replacementSlot.attachmentSlotId,returnedContent);await click(cdp,'#validate-returned-files');await waitExpr(cdp,`Boolean(document.querySelector('#proposal-heading'))`);
+  await selectReturnedSlot(cdp,replacementSlot.attachmentSlotId,returnedContent,'source-proof 2.txt');await waitForIdle(cdp);
+  const transportLabelExpression=`document.querySelector('[data-returned-slot=${JSON.stringify(replacementSlot.attachmentSlotId)}]')?.closest('label')?.innerText||''`;
+  await waitExpr(cdp,`(${transportLabelExpression}).includes('Selected: ')`);const transportLabel=await evalValue(cdp,transportLabelExpression);
+  await click(cdp,'#validate-returned-files');
+  await waitExpr(cdp,`closedLoopProjectStore.readProject(${JSON.stringify(currentConfirmationProject.jobId)}).then(project=>{const raw=project.projectData.rawResponses.at(-1);return raw.status!=='PRESERVED'||Boolean(raw.validationId);})`);
+  const transportClaim=await evalValue(cdp,`(async()=>{const project=await closedLoopProjectStore.readProject(${JSON.stringify(currentConfirmationProject.jobId)}),raw=project.projectData.rawResponses.at(-1),file=(raw.files||[])[0]||{},validation=project.projectData.responseValidations.find(row=>row.validationId===raw.validationId),stored=file.artifactId?await closedLoopProjectStore.getArtifact(file.artifactId):null;return {codes:(validation?.issues||[]).filter(issue=>String(issue.severity||'ERROR').toUpperCase()!=='WARNING').map(issue=>issue.code),artifactId:file.artifactId,name:file.name,rawFilename:file.rawFilename,browserType:file.type,storedName:stored?.filename,storedRawFilename:stored?.lineage?.rawFilename};})()`);
+  assert(transportClaim.codes.length===0&&transportClaim.name==='source-proof.txt'&&transportClaim.rawFilename==='source-proof 2.txt'&&transportClaim.browserType==='text/plain'&&transportClaim.storedName==='source-proof.txt'&&transportClaim.storedRawFilename==='source-proof 2.txt'&&transportLabel.includes('Selected: source-proof.txt (device name source-proof 2.txt)'),'RETURNED_TRANSPORT_CLAIM_BROWSER_ORACLE: a device-suffixed returned file with the declared slot, size and digest was not accepted under its declared name: '+JSON.stringify({...transportClaim,transportLabel}));
+  await waitExpr(cdp,`Boolean(document.querySelector('#proposal-heading'))`);
   await click(cdp,'#accept-proposal');await waitExpr(cdp,`Boolean(document.querySelector('#replacement-confirmation'))`);
   const replacementText=await evalValue(cdp,`document.querySelector('#replacement-confirmation')?.innerText||''`);assert(replacementText.includes('previous project version remains available to restore in History'),'Replacement confirmation did not preserve the recoverability contract.');
   await click(cdp,'#keep-current-progress');await waitExpr(cdp,`!document.querySelector('#replacement-confirmation')`);
   assert(JSON.stringify((await activeProject(cdp)).projectData.sources.filter(row=>!row.invalidatedBy&&row.active!==false))===JSON.stringify(beforeReplacement),'Cancellation changed accepted sources.');
   await click(cdp,'#accept-proposal');await waitExpr(cdp,`Boolean(document.querySelector('#replacement-confirmation'))`);await click(cdp,'#accept-replacement');
   await waitExpr(cdp,`(async()=>{const project=await closedLoopProjectStore.readProject(await closedLoopProjectStore.metaGet('selectedProject'));return project.projectData.sources.some(row=>(row.TITLE||row.fields?.TITLE)==='Corrected returned-file source fixture'&&!row.invalidatedBy&&row.active!==false);})()`,12000);
-  console.log(JSON.stringify({initialAcceptanceWithoutReplacement:true,realReplacementConfirmed:true,cancellationPreservedAcceptedSources:true}));
+  const promotedReturned=await evalValue(cdp,`(async()=>{const project=await closedLoopProjectStore.readProject(${JSON.stringify(currentConfirmationProject.jobId)}),row=project.projectData.artifacts.find(item=>closedLoopWorkflowEngine.recordId(item,'artifacts')===${JSON.stringify(transportClaim.artifactId)});return row?{filename:closedLoopWorkflowEngine.recordValue(row,'FILENAME'),role:closedLoopWorkflowEngine.recordValue(row,'ROLE'),active:row.active!==false&&!row.invalidatedBy}:null;})()`);
+  assert(promotedReturned?.filename==='source-proof.txt'&&promotedReturned.role==='RETURNED_ATTACHMENT'&&promotedReturned.active,'RETURNED_TRANSPORT_CLAIM_BROWSER_ORACLE: the accepted returned artifact did not keep its declared canonical name: '+JSON.stringify(promotedReturned));
+  console.log(JSON.stringify({initialAcceptanceWithoutReplacement:true,realReplacementConfirmed:true,cancellationPreservedAcceptedSources:true,deviceSuffixedReturnedFile:transportClaim}));
 
   finishScenario("real-replacement-confirmation",{executions:1});
   console.log('extra:package-round-trip');
@@ -459,19 +493,25 @@ async function main(){
   const firstWrite=await evalValue(cdp,`(async()=>{const p=(await closedLoopProjectStore.readAll()).find(x=>x.job?.JOB_ID===${JSON.stringify(sharedJob)});p.browserCasWinner='TAB1';return closedLoopProjectStore.writeProject(p,{expectedProjectRevision:${Number(starting.revision)}}).catch(e=>({__error:e.code||e.message}));})()`);
   assert(!firstWrite?.__error,'First CAS writer unexpectedly failed.');
   const staleAttempt=await evalValue(tab2,`(async()=>{const p=(await closedLoopProjectStore.readAll()).find(x=>x.job?.JOB_ID===${JSON.stringify(sharedJob)});p.browserCasWinner='TAB2';try{await closedLoopProjectStore.writeProject(p,{expectedProjectRevision:${Number(starting.revision)}});return {accepted:true};}catch(e){return {accepted:false,code:e.code||'',message:e.message};}})()`);
-  assert(staleAttempt?.accepted===false&&staleAttempt.code==='STALE_PROJECT_REVISION','Second-tab stale project revision was accepted.');tab2.close();
-  // Disconnecting DevTools does not restore the operator's original tab.
+  assert(staleAttempt?.accepted===false&&staleAttempt.code==='STALE_PROJECT_REVISION','Second-tab stale project revision was accepted.');
+  // The second tab stays open: disconnecting DevTools neither closes it nor
+  // restores the operator's original tab. Restoring the operator hides it,
+  // and a hidden tab saves its view through its own storage worker. Its History
+  // commit must settle before the operator continues, or the operator's next
+  // write is refused as STALE_HISTORY_REVISION by that other tab's change.
+  const secondTabSamples=Number(await evalValue(tab2,`closedLoopOperationLatencyEvidence().totalSamples`));
   // Keep the real click/acceptance path in the foreground after the CAS probe;
   // otherwise Chrome throttles cooperative hash timers in the hidden page.
   const beforeOperatorRestore=await evalValue(cdp,`document.visibilityState`);
   await cdp.send('Page.bringToFront');
   await waitExpr(cdp,`document.visibilityState==='visible'`);
+  await waitExpr(tab2,`document.visibilityState==='hidden'&&closedLoopOperationLatencyEvidence().samples.some(sample=>sample.sequence>${secondTabSamples}&&sample.kind==='storage'&&sample.label==='Saving draft and view')`);tab2.close();
   console.log(JSON.stringify({operatorTabRestored:true,beforeVisibility:beforeOperatorRestore,afterVisibility:await evalValue(cdp,`document.visibilityState`)}));
 
   finishScenario("two-tab-cas",{executions:1});
   console.log('extra:storage-failure-rollback');
-  const rollback=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,jobId=${JSON.stringify(sharedJob)},before=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId),revision=before.revision;const candidate=structuredClone(before);candidate.injectedFailureMarker='MUST_NOT_COMMIT';globalThis.__closedLoopStorageFault='during-project-write';let failed=false;try{await store.writeProject(candidate,{expectedProjectRevision:revision});}catch(e){failed=e.code==='INJECTED_STORAGE_FAILURE';}finally{delete globalThis.__closedLoopStorageFault;}const after=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId);return {failed,revisionSame:after.revision===revision,markerAbsent:after.injectedFailureMarker===undefined};})()`);
-  assert(rollback?.failed&&rollback.revisionSame&&rollback.markerAbsent,'Injected IndexedDB project-write failure produced a partial commit.');
+  const rollback=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,jobId=${JSON.stringify(sharedJob)},before=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId),revision=before.revision;const candidate=structuredClone(before);candidate.injectedFailureMarker='MUST_NOT_COMMIT';globalThis.__closedLoopStorageFault='during-project-write';let failed=false,code=null,message=null;try{await store.writeProject(candidate,{expectedProjectRevision:revision});}catch(e){failed=e.code==='INJECTED_STORAGE_FAILURE';code=e.code||null;message=String(e.message||e);}finally{delete globalThis.__closedLoopStorageFault;}const after=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId);return {failed,revisionSame:after.revision===revision,markerAbsent:after.injectedFailureMarker===undefined,code,message,revision,afterRevision:after.revision};})()`);
+  assert(rollback?.failed&&rollback.revisionSame&&rollback.markerAbsent,'Injected IndexedDB project-write failure produced a partial commit. Observed: '+JSON.stringify(rollback));
 
   finishScenario("storage-failure-rollback",{executions:1});
   console.log('extra:transaction-mutator-lifetime');
@@ -862,6 +902,26 @@ async function main(){
     console.log(JSON.stringify({fileIntakeBrowser:scenario,files:fileCount,blockedNavigation,...proof}));
   }
 
+  // Line units of a supplied file follow its bytes. The files are real files on
+  // disk, so the browser assigns each name its own media type: both are claims.
+  {
+    const intakeId='TEXT-BYTES-BROWSER-follows-bytes',directory=fs.mkdtempSync(path.join(os.tmpdir(),'closed-loop-intake-bytes-')),lines=name=>name+' first requirement.\r\n'+name+' second requirement é🙂.\n'+name+' last requirement.';
+    const supplied=[['notes.txt',Buffer.from(lines('notes.txt')),3],['notes.rst',Buffer.from(lines('notes.rst')),3],['README',Buffer.from(lines('README')),3],['logo.svg',Buffer.from(lines('logo.svg')),3],['image.bin',Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0xff,0xfe,0x00]),null],['latin1.dat',Buffer.concat([Buffer.from('Caf'),Buffer.from([0xe9]),Buffer.from(' requirement.\nSecond requirement.')]),null]];
+    for(const [name,bytes] of supplied)fs.writeFileSync(path.join(directory,name),bytes);
+    await evalValue(cdp,`(async()=>{const p=closedLoopCore.createBlankState(${JSON.stringify(intakeId)});p.job.JOB_TITLE=${JSON.stringify(intakeId)};await closedLoopProjectStore.writeProject(p,{expectedProjectRevision:0,createOnly:true});await closedLoopProjectStore.metaPut('selectedProject',${JSON.stringify(intakeId)});})()`);
+    await openStoredFixture(cdp);await waitExpr(cdp,`closedLoopAppReady===true`,30000);await openStage(cdp,1);
+    const handle=await cdp.send('Runtime.evaluate',{expression:`document.querySelector('#stage-files')`,returnByValue:false});assert(handle.result?.objectId,'Stage 01 file input is unavailable.');
+    await cdp.send('DOM.setFileInputFiles',{files:supplied.map(([name])=>path.join(directory,name)),objectId:handle.result.objectId});
+    await waitExpr(cdp,`closedLoopProjectStore.readProject(${JSON.stringify(intakeId)}).then(project=>project.projectData.artifacts.length===${supplied.length})`,30000);await waitForIdle(cdp);
+    const observed=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,project=await store.readProject(${JSON.stringify(intakeId)}),manifest=closedLoopWorkflowEngine.intakeCoverageManifest(project),rows={};for(const artifact of project.projectData.artifacts){const id=closedLoopWorkflowEngine.recordId(artifact,'artifacts'),inventory=manifest.units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL'&&unit.artifactId===id),content=manifest.units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL_CONTENT'&&unit.artifactId===id),cached=project.projectData.userEntered.suppliedArtifactText?.[id],stored=await store.getArtifact(id),bytes=new Uint8Array(await stored.blob.arrayBuffer());let exact=null;try{exact=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);}catch{}rows[closedLoopWorkflowEngine.recordValue(artifact,'FILENAME')]={browserType:stored.mediaType,inventoryUnits:inventory.length,basis:inventory[0]?.unitizationBasis,contentUnits:content.length,exactLines:exact!==null&&content.map(unit=>unit.rawValueText).join('')===exact,textKept:Boolean(cached),copyProjection:!cached||cached.text===await stored.blob.text()};}return rows;})()`);
+    for(const [name,,units] of supplied){
+      const row=observed[name];assert(row&&row.inventoryUnits===1&&row.copyProjection,'INTAKE_TEXT_FOLLOWS_BYTES_BROWSER_ORACLE: supplied file was not inventoried exactly once: '+JSON.stringify({name,row}));
+      if(units===null)assert(row.basis==='WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION'&&row.contentUnits===0&&!row.textKept,'INTAKE_TEXT_FOLLOWS_BYTES_BROWSER_ORACLE: bytes that are not exact UTF-8 were unitized or kept as text: '+JSON.stringify({name,row}));
+      else assert(row.basis==='VERIFIED_UTF8_PHYSICAL_LINES'&&row.contentUnits===units&&row.exactLines&&row.textKept,'INTAKE_TEXT_FOLLOWS_BYTES_BROWSER_ORACLE: exact UTF-8 bytes were left as one whole-file unit because of their name or browser media type: '+JSON.stringify({name,row}));
+    }
+    fs.rmSync(directory,{recursive:true,force:true});
+    console.log(JSON.stringify({fileIntakeBrowserTextFollowsBytes:observed}));
+  }
   finishScenario("file-intake-navigation-and-rollback",{scenarios:intakePopulations.map(row=>row.scenario),files:intakePopulations.map(row=>row.files)});
   console.log('extra:complete-backup-custody-and-import-commit-boundary');
   const packageCustodyProof=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,engine=closedLoopWorkflowEngine;let p=closedLoopCore.createBlankState('BACKUP-BROWSER-CLOSURE');const fixtureId=engine.allocateId(p,'artifacts',{commandId:'BACKUP-BROWSER-FILE',idempotencyKey:'file'}),row=await store.putArtifact({artifactId:fixtureId,jobId:p.job.JOB_ID,filename:'required.txt',blob:new Blob(['exact required bytes'])});engine.registerArtifactBytes(p,{stage:1,artifactId:row.artifactId,filename:row.filename,byteSize:row.byteSize,sha256:row.sha256,mediaType:row.mediaType,lineage:row.lineage});p=await store.writeProject(p,{expectedProjectRevision:0,createOnly:true});globalThis.__completeBackup=await store.exportPackage(p.job.JOB_ID);const checkpoint=await store.metaGet('lastVerifiedExport:'+p.job.JOB_ID);await store.deleteArtifact(row.artifactId,p.job.JOB_ID);let code='';try{await store.exportPackage(p.job.JOB_ID);}catch(error){code=error.code;}const failedCheckpoint=await store.metaGet('lastVerifiedExport:'+p.job.JOB_ID);return {missingBytesBlocked:code==='PACKAGE_ARTIFACT_CUSTODY_MISMATCH',checkpointPreserved:JSON.stringify(checkpoint)===JSON.stringify(failedCheckpoint),revision:p.revision};})()`);

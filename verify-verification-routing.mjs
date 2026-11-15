@@ -125,6 +125,35 @@ await check('Section23 execution-route vocabulary and readiness',async()=>{
  const blocked=plan(unbound.p,unbound.test);assert.equal(blocked.operatorAction,'BLOCKED');assert.equal(blocked.executionRoute,'BLOCKED','EXECUTION_ROUTE_READINESS_ORACLE: unavailable native input must have a blocked route.');
  verificationObservations.push({checkId:'routing.specification-route-vocabulary',boundary:'Production routing plans for six execution modes, missing external capability and unavailable native input; isolated storage/runtime adapters, no external execution or browser claim',expected:{modes:6,capabilityBlockedControls:2,nativeBindingBlockedControls:1},observed:{modes:observations.length,capabilityBlockedControls,nativeBindingBlockedControls:Number(blocked.executionRoute==='BLOCKED')},cases:observations,passed:true,synthetic:true,actualExternalCapability:false,actualBrowser:false});
 });
+// A human inspection can be recorded only while it is the current action, so a
+// pending one must be reachable wherever its test sits in the plan. Nothing is
+// added for a suite without a HUMAN_INSPECTION test, and a recorded observation
+// returns the action to the ordinary first route.
+function pendingHumanInspectionOrderOracle(runtime){
+ const engine=runtime.engine,observations=[];
+ const build=order=>{const p=runtime.core.createBlankState('JOB-ROUTING-HUMAN-ORDER');Object.assign(p.job,{CURRENT_INPUT_VERSION:'INPUT-v001',CURRENT_SOURCE_SET_VERSION:'SOURCE-SET-v001',CURRENT_REQUIREMENTS_VERSION:'REQUIREMENTS-v001',CURRENT_TEST_SUITE_VERSION:'TEST-SUITE-v001',CURRENT_INSTRUCTION_VERSION:'INSTRUCTION-v001'});engine.ensureShape(p);p.activeStage=12;for(const [id,mode]of order)p.projectData.tests.push(runtime.copy({id,stage:6,active:true,scope:engine.currentScope(p),fields:{TEST_ID:id,REQ_ID:'REQ-1',TEST_TYPE:'MEANING',EXECUTION_MODE:mode,REQUIRED_CAPABILITY:'review',ARTIFACT_REQUIREMENTS:'NONE',PROCEDURE:'Inspect the representation.',EXPECTED_RESULT:'acceptable',FAILURE_CONDITION:'unacceptable',EVIDENCE_TO_PRESERVE:'observation',STATUS:'READY'},relationships:{REQ_ID:'REQ-1'}}));return p;};
+ const R='INDEPENDENT_AGENT_REVIEW',H='HUMAN_INSPECTION';
+ for(const [caseId,order,expected]of [
+  ['reviewer-only-adds-no-human-step',[['TEST-R',R]],['AI_REVIEW:']],
+  ['human-first-unchanged',[['TEST-H',H],['TEST-R',R]],['HUMAN_INSPECTION:TEST-H','SELECT_RESPONSE_JSON_FILE:']],
+  ['human-after-reviewer-is-reachable',[['TEST-R',R],['TEST-H',H]],['HUMAN_INSPECTION:TEST-H','AI_REVIEW:']],
+  ['every-pending-human-inspection-then-reviewer',[['TEST-R',R],['TEST-H1',H],['TEST-H2',H]],['HUMAN_INSPECTION:TEST-H1','HUMAN_INSPECTION:TEST-H2','AI_REVIEW:']]
+ ]){
+  const p=build(order),observed=[];
+  for(let step=0;step<=order.length;step++){const action=engine.operationalNextAction(p,12);observed.push(action.actionType+':'+(action.testId||''));if(action.actionType!=='HUMAN_INSPECTION')break;engine.recordHumanInspectionEvidence(p,{testId:action.testId,observation:'The operator inspected the representation.',operatorLabel:'FIXTURE_OPERATOR'});}
+  assert.deepEqual(observed,expected,'PENDING_HUMAN_INSPECTION_ORDER_ORACLE: '+caseId);
+  observations.push({caseId,actions:observed});
+ }
+ return observations;
+}
+await check('Pending human inspection is offered before other external routes',async()=>{
+ const cases=pendingHumanInspectionOrderOracle({engine:e,core:r.core,copy});
+ const before="const item=relevant.find(item=>item.operatorAction==='HUMAN_INSPECTION'&&!recordsForCurrentScope(project,'evidenceRecords').some(e=>e?.source==='HUMAN_OBSERVATION'&&String(e?.humanInspectionTestId||'')===item.testId))||relevant.find(",after="const item=relevant.find(";
+ assert.equal(fs.readFileSync('workflow-engine.js','utf8').split(before).length,2,'PENDING_HUMAN_INSPECTION_ORDER_FAULT_ANCHOR');
+ const faulty=projectStoreRuntime({fault:{id:'pending-human-inspection-unreachable-after-other-route',file:'workflow-engine.js',before,after},environment:testIrManifestedEnvironment(),storageWorker:false});
+ assert.throws(()=>pendingHumanInspectionOrderOracle({engine:faulty.engine,core:faulty.core,copy:faulty.copy}),/PENDING_HUMAN_INSPECTION_ORDER_ORACLE: human-after-reviewer-is-reachable/,'PENDING_HUMAN_INSPECTION_ORDER_FAULT_NOT_DETECTED');
+ verificationObservations.push({checkId:'routing.pending-human-inspection-reachable',boundary:'Production next-action reducer and human-observation command over minimal synthetic Stage 12 suites; no browser, external reviewer or physical human claim',expected:{cases:4,unreachableFaultDetected:true},observed:{cases:cases.length,unreachableFaultDetected:true},cases,passed:true,synthetic:true,actualBrowser:false});
+});
 // Controlled upstream canonical data isolates Stage06 readiness; proof and
 // applicability approvals still pass through the production ingestion owner.
 function stage06DesignFixture(mode){

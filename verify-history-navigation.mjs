@@ -20,7 +20,21 @@ const restorationFaults=[
  ['popstate-departure-drop','RESTORATION-POPSTATE-DEPARTURE-DRAFT','const pendingCapture=captureCurrentView();void restoreHistoryVersion(', 'const pendingCapture=Promise.resolve();void restoreHistoryVersion('],
  ['wrong-native-owner','RESTORATION-FAILED-DESTINATION-PRESERVATION','entry?.closedLoopHistory&&entry.entryId===displayedHistoryEntryId?entry:null','entry?.closedLoopHistory?entry:null'],
  ['omitted-committed-view','RESTORATION-RAPID-FAILED-DESTINATION-COHERENCE','if(pendingRestoredPresentation?.project===current){','if(false){'],
- ['background-feedback','VIEW-CAPTURE-PENDING-FEEDBACK',"const capture=withStorageActivity('Saving draft and view',async()=>{","const capture=((label,work)=>work())('Saving draft and view',async()=>{"]
+ ['background-feedback','VIEW-CAPTURE-PENDING-FEEDBACK',"const capture=withStorageActivity('Saving draft and view',async()=>{","const capture=((label,work)=>work())('Saving draft and view',async()=>{"],
+ ['startup-reload-restores','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','presented?.entryId&&presented.entryId!==entry.entryId&&','presented?.entryId&&'],
+ ['startup-stale-view-drafts','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(stale&&!(work(entry.checkpointId)&&work(entry.checkpointId)===work(historyState.activeId))){','if(false){'],
+ ['startup-same-work-foreign-view','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(stale&&!(work(entry.checkpointId)&&work(entry.checkpointId)===work(historyState.activeId))){','if(stale){'],
+ ['startup-foreign-position','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','savedView={...active,...position,...(active&&','savedView={...active,...(active&&'],
+ ['startup-unsaved-view-dropped','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(source&&!historyState.entries.some(','if(false&&!historyState.entries.some('],
+ ['startup-entry-unrecorded','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','displayedHistoryEntryId=entry.entryId;rememberPresentedEntry();return entry;','displayedHistoryEntryId=entry.entryId;return entry;'],
+ ['startup-stale-record-kept','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','}catch{try{sessionStorage.removeItem(PRESENTED_ENTRY_KEY);}catch{}}}','}catch{}}'],
+ ['startup-foreign-storage','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','await refreshHistory();await refreshProjectStorage();}','await refreshHistory();}'],
+ ['startup-restored-entry-unrecorded','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','{restored:true});else rememberPresentedEntry();','{restored:true});'],
+ ['startup-traversal-foreign-head','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','presented.projectSha256&&presented.projectSha256===current.projectSha256','presented.projectSha256'],
+ ['startup-damaged-project-unrecovered','STARTUP-RELOAD-RECOVERS-DAMAGED-PROJECT','if(!DAMAGED_PROJECT_CODES.has(error.code))throw error;damaged=true;','throw error;'],
+ ['startup-unkept-input-silent','STARTUP-RELOAD-REPORTS-UNSTORED-PROJECT','if(unkept)reportActionFailure(','if(false)reportActionFailure('],
+ ['statement-captured','PERFORMER-STATEMENT-NEVER-SAVED','&&!PERFORMER_STATEMENT_CONTROL_IDS.has(node.id);}',';}'],
+ ['statement-applied','PERFORMER-STATEMENT-NEVER-SAVED','||PERFORMER_STATEMENT_CONTROL_IDS.has(node.id))continue;',')continue;']
 ];
 const r=projectStoreRuntime({sourceOverrides}),{runtime,store,core,engine,copy}=r,jobId='NAVIGATION-CONTROLLER';let project=core.createBlankState(jobId);engine.ensureShape(project);engine.recalculate(project);project=await store.writeProject(project,{expectedProjectRevision:0});await store.beginHistorySession('NAV-SESSION');
 const entries=[],positions=[],errors=[];let cursor=-1;
@@ -31,10 +45,17 @@ const node={value:'',textContent:'',disabled:false,hidden:true,isConnected:true,
 let source=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');if(selectedFault&&selectedFault!=='browser-draft-selector'){const fault=restorationFaults.find(row=>row[0]===selectedFault);assert.ok(fault,'Unknown restoration fault');assert.equal(source.split(fault[2]).length-1,1,'Restoration fault must match exactly once');source=source.replace(fault[2],fault[3]);}if(process.env.CLOSED_LOOP_STARTUP_DRAFT_FAULT==='1'){const anchor='render();applySavedView(startupView);';assert.ok(source.includes(anchor),'Startup draft fault anchor missing');source=source.replace(anchor,'render();');}vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=false;'))+`
  core=closedLoopCore;schema=closedLoopWorkflowSchema;engine=closedLoopWorkflowEngine;ingestion=closedLoopResponseIngestion;projectStore=closedLoopProjectStore;current=selected;projects=[current];
  render=()=>{};const realReportActionFailure=reportActionFailure;reportActionFailure=error=>{navigationErrors.push(error.code||error.message);realReportActionFailure(error);};loadAcceptanceSession=async()=>{};unloadInactiveProjects=()=>{};
- globalThis.navigationTest={initialize:initializeHistoryNavigation,navigate:navigateWithinVersion,restore:restoreHistoryVersion,restoreTail:()=>historyRestoreTail,save: persistReplacement,capture:captureView,capturePersist:captureCurrentView,saveFiles:saveFileSelection,readFiles:readFileSelection,current:()=>current,run:work=>runOperatorAction('Test operation',work),storeOverride:value=>{projectStore=value;},renderOverride:value=>{render=value;},committedBoundary:recordCommittedBoundary,replacementReviewOverride:value=>{replacementReview=value;}};
+ globalThis.navigationTest={initialize:initializeHistoryNavigation,navigate:navigateWithinVersion,restore:restoreHistoryVersion,restoreTail:()=>historyRestoreTail,save: persistReplacement,capture:captureView,capturePersist:captureCurrentView,saveFiles:saveFileSelection,readFiles:readFileSelection,current:()=>current,run:work=>runOperatorAction('Test operation',work),storeOverride:value=>{projectStore=value;},renderOverride:value=>{render=value;},committedBoundary:recordCommittedBoundary,replacementReviewOverride:value=>{replacementReview=value;},
+  // A new document in the same tab: nothing in memory survives. The stored
+  // projects are read again; selected is the project another tab opened last,
+  // whose stored files startup totals before it reads the browser entry.
+  storage:()=>projectStorage,
+  reload:async(selected=current.job.JOB_ID)=>{current=await projectStore.readProject(selected);projects=[current,...(await projectStore.listProjectSummaries()).filter(project=>project.job.JOB_ID!==selected)];displayedHistoryEntryId=null;savedDraftView=null;savedViewSignature=null;pendingRestoredPresentation=null;await refreshProjectStorage();await initializeHistoryNavigation();}};
 })();`,runtime);
 const ui=runtime.navigationTest,cases=[],note=name=>cases.push({name,result:'PASS'});
-const formNodes=[{id:'review-choice',type:'select-one',value:'2',dataset:{}},{id:'response-note',type:'textarea',value:'Unsaved response note',dataset:{}},{id:'approved-check',type:'checkbox',value:'on',checked:false,dataset:{}}];
+// A new document is handed its own copy of the browser entry it is loaded on.
+const loadDocument=async selected=>{if(entries[cursor]?.state)entries[cursor].state=copy(entries[cursor].state);await ui.reload(selected);};
+const formNodes=[{id:'review-choice',type:'select-one',value:'2',dataset:{}},{id:'response-note',type:'textarea',value:'Unsaved response note',dataset:{}},{id:'approved-check',type:'checkbox',value:'on',checked:false,dataset:{}},{id:'mobile-physical-device-assertion',type:'checkbox',value:'on',checked:false,dataset:{}}];
 for(const form of formNodes){Object.setPrototypeOf(form,node);nodes.set('#'+form.id,form);}
 const actionControl={...node,id:'test-action',hidden:false},controls=[actionControl,...formNodes];
 runtime.document.querySelectorAll=selector=>selector==='#screen input,#screen textarea,#screen select'?formNodes:selector==='button,input,select,textarea'?controls:[];
@@ -53,6 +74,19 @@ if(selectedCase){
  const moveTo=checkpointId=>{const index=entries.findIndex(entry=>entry.state?.checkpointId===checkpointId);assert.ok(index>=0,'Recorded native destination exists');cursor=index;runtime.location.href=entries[cursor].url;return copy(entries[cursor]);};
  const retainViews=async()=>{const retained=[];for(const entry of (await store.historyList(jobId)).entries)retained.push({checkpointId:entry.id,view:await store.readHistoryView(jobId,entry.id)});return retained;};
  const holdCapture=({fail=false}={})=>{const entered=deferred(),held=deferred(),captures=[];let first=true;ui.storeOverride({...store,saveCheckpoint:async(...args)=>{if(first){first=false;entered.resolve();await held.promise;}if(fail)throw Object.assign(new Error('Unable to save the departing view'),{code:'CONTROLLED_CHECKPOINT_FAILURE'});const id=await store.saveCheckpoint(...args);captures.push({id,view:copy(args[1]?.view)});return id;}});return {entered:entered.promise,release:held.resolve,captures};};
+ // One tab's session storage, kept across the reloads these startup cases model.
+ // Its writes can be made to fail, as a full or blocked browser store does.
+ const keepTabStorage=()=>{const values=new Map(),tab={failWrites:false};runtime.sessionStorage={getItem:key=>values.has(key)?values.get(key):null,setItem(key,value){if(tab.failWrites)throw new Error('Controlled session storage write failure');values.set(key,String(value));},removeItem(key){values.delete(key);}};return tab;};
+ // The active version is what a reload must keep: its project, the version
+ // History names active, and Redo. Recovery entries may only be appended.
+ const storedVersion=async()=>{const stored=await store.readProject(jobId),history=await store.historyList(jobId);return {active:{title:stored.job.JOB_TITLE,revision:stored.revision,projectSha256:stored.projectSha256,activeId:history.activeId,redo:copy(history.redo)},generation:history.generation,retained:history.entries.map(row=>row.id)};};
+ // Reloads the entry the tab presents and reports what the reload changed.
+ const reloadEntry=async selected=>{const entry=copy(entries[cursor].state),before=await storedVersion(),reported=errors.length;formNodes[1].value='';runtime.document.querySelector('#app-live-status').textContent='';await loadDocument(selected);const after=await storedVersion();return {title:after.active.title,staleEntry:entry.checkpointId!==before.active.activeId,activeUnchanged:JSON.stringify(after.active)===JSON.stringify(before.active),appended:after.retained.filter(id=>!before.retained.includes(id)),removed:before.retained.filter(id=>!after.retained.includes(id)).length,generations:after.generation-before.generation,currentJob:ui.current().job.JOB_ID,currentIsActive:ui.current().projectSha256===after.active.projectSha256,sameEntry:entries[cursor].state.entryId===entry.entryId,entryNamesActive:entries[cursor].state.checkpointId===after.active.activeId,entryStage:entry.view.activeStage,stage:ui.current().activeStage,view:ui.current().activeView,linkStage:new URL(entries[cursor].url).searchParams.get('stage'),errors:errors.slice(reported),announced:nodes.get('#app-live-status')?.textContent||'',draft:formNodes[1].value};};
+ const kept=(row,appended=0)=>row.activeUnchanged&&row.appended.length===appended&&row.removed===0&&row.generations===appended&&row.currentJob===jobId&&row.currentIsActive&&row.sameEntry&&row.entryNamesActive&&row.stage===row.entryStage&&row.linkStage===String(row.entryStage)&&row.view==='Workflow'&&row.errors.length===0&&row.announced!=='Saved version restored.';
+ // Another writer: newer work, or only a view, saved while this tab is open.
+ const savedElsewhere=async title=>{const external=copy(await store.readProject(jobId));external.job.JOB_TITLE=title;return store.writeProject(external,{expectedProjectRevision:external.revision});};
+ const viewedElsewhere=async(change={})=>{const view=copy({...(await store.readHistoryView(jobId)),...change});return store.saveCheckpoint(jobId,{expectedProjectRevision:(await store.readProject(jobId)).revision,view});};
+ const noteDraft=value=>({'#response-note':{value}});
  let expected,actual,passed=false;
  if(selectedCase==='COMMITTED-VIEW-CHECKPOINT-REUSE'){
   expected='An exact view already committed with the current project needs no second checkpoint; changed drafts, changed state, a failed refresh, and an uncommitted replacement still require draft persistence.';
@@ -147,6 +181,112 @@ if(selectedCase){
   expected='A background durable draft save exceeding the configured threshold displays loading, records its measured duration, and clears its indicator after completion without disabling typing.';
   const hold=holdCapture();formNodes[1].value='A pending background draft';const capture=ui.capturePersist();await hold.entered;await new Promise(resolve=>setTimeout(resolve,thresholdMs+50));const visible={busy:nodes.get('#storage-status')?.getAttribute('aria-busy')||null,label:nodes.get('#storage-status')?.getAttribute('data-operation')||null,typingEnabled:!formNodes[1].disabled};hold.release();await capture;
   actual={visible,finishedBusy:nodes.get('#storage-status')?.getAttribute('aria-busy')||null,latency:runtime.closedLoopOperationLatencyEvidence().samples.filter(sample=>sample.kind==='storage'&&sample.label==='Saving draft and view').at(-1)||null};passed=visible.busy==='true'&&Boolean(visible.label)&&visible.typingEnabled&&actual.finishedBusy===null&&actual.latency?.durationMs>=thresholdMs&&actual.latency?.outcome==='COMPLETED';
+ }else if(selectedCase==='STARTUP-RELOAD-KEEPS-ACTIVE-VERSION'){
+  expected='Reloading the entry this tab already presents keeps the stored active version: its project, the version History names active and Redo are unchanged whether newer work or only a view was saved elsewhere, this tab committed without writing its entry, the entry was pushed after the last startup, the session record could not be written, or another project was selected elsewhere. The tab keeps its own stage. Drafts are shown only with the work, stage and view they were saved on, and a view the page had not finished saving is retained in History against its own version.';
+  const tab=keepTabStorage();await loadDocument();
+  const ownStage=ui.current().activeStage,otherStage=ownStage===3?4:3;
+  // Another tab commits newer work and moves to another stage after this tab saved a draft on the older work.
+  formNodes[1].value='Draft typed against the older work';await ui.capturePersist();
+  await savedElsewhere('Independent tab work');await viewedElsewhere({activeView:'Workflow',activeStage:otherStage,scrollY:'55',drafts:noteDraft('Draft of the other writer')});
+  const foreignCommit=await reloadEntry();
+  // The other tab commits again and leaves a draft on the stage this tab shows.
+  formNodes[1].value='Second draft typed against the older work';await ui.capturePersist();
+  await savedElsewhere('Independent work on the same stage');await viewedElsewhere({activeView:'Workflow',activeStage:ownStage,drafts:noteDraft('Draft of the other writer on this stage')});
+  const foreignCommitSameStage=await reloadEntry();
+  // This tab commits, and the History refresh that writes its browser entry fails.
+  formNodes[1].value='Draft committed with this tab\'s own work';await ui.capturePersist();ui.storeOverride({...store,historyList:async()=>{throw Object.assign(new Error('Controlled committed History refresh failure'),{code:'CONTROLLED_HISTORY_REFRESH_FAILURE'});}});
+  const candidate=copy(ui.current());candidate.job.JOB_TITLE='Committed before its entry was written';await ui.save(candidate);ui.storeOverride(store);
+  const unrecordedCommit=await reloadEntry();
+  // Another tab saves only a view of the same work, with its own draft; the project head is unchanged.
+  formNodes[1].value='Draft kept with the same work';await ui.capturePersist();
+  await viewedElsewhere({scrollY:'321',drafts:noteDraft('Draft saved elsewhere')});
+  const foreignView=await reloadEntry();
+  // A stage selection pushes a new entry against the same head; a view is then saved elsewhere.
+  await loadDocument();await ui.navigate({activeStage:otherStage,activeView:'Workflow'});
+  await viewedElsewhere({scrollY:'654'});
+  const pushedEntry=await reloadEntry();
+  // The session record cannot be written when the next entry is pushed.
+  await loadDocument();tab.failWrites=true;await ui.navigate({activeStage:ownStage,activeView:'Workflow'});tab.failWrites=false;
+  await viewedElsewhere({scrollY:'987'});
+  const unwrittenRecord=await reloadEntry();
+  // The page wrote typing to its entry but had not finished saving it when newer work was saved elsewhere.
+  const typedOn=(await store.readProject(jobId)).projectSha256;entries[cursor].state.view.drafts=noteDraft('Typed after the last checkpoint');
+  await savedElsewhere('Work saved elsewhere after typing');
+  const unsavedTyping=await reloadEntry(),recovered=[];
+  for(const id of unsavedTyping.appended)recovered.push({projectSha256:(await store.historyList(jobId)).entries.find(row=>row.id===id).projectSha256,draft:(await store.readHistoryView(jobId,id))?.drafts?.['#response-note']?.value});
+  // Another tab opens a different project; this tab's entry still names its own, whose stored file the panel totals.
+  await store.putArtifact({artifactId:'STARTUP-RELOAD-STORED-FILE',jobId,blob:new Blob(['Stored with the reloaded project']),filename:'reloaded.txt',mediaType:'text/plain',lineage:{role:'FILE_SELECTION_RECOVERY',selectionKind:'response',stage:1}});
+  let other=core.createBlankState('NAVIGATION-OTHER-TAB');engine.ensureShape(other);engine.recalculate(other);other=await store.writeProject(other,{expectedProjectRevision:0});
+  const foreignSelection=await reloadEntry(other.job.JOB_ID),storedFiles=ui.storage().artifactCount;
+  actual={ownStage,otherStage,foreignCommit,foreignCommitSameStage,unrecordedCommit,foreignView,pushedEntry,unwrittenRecord,unsavedTyping,typedOn,recovered,foreignSelection,storedFiles};
+  passed=kept(foreignCommit)&&foreignCommit.staleEntry&&foreignCommit.title==='Independent tab work'&&foreignCommit.draft===''
+   &&kept(foreignCommitSameStage)&&foreignCommitSameStage.staleEntry&&foreignCommitSameStage.draft==='Draft of the other writer on this stage'
+   &&kept(unrecordedCommit)&&unrecordedCommit.staleEntry&&unrecordedCommit.title==='Committed before its entry was written'&&unrecordedCommit.draft==='Draft committed with this tab\'s own work'
+   &&kept(foreignView)&&foreignView.staleEntry&&foreignView.draft==='Draft kept with the same work'
+   &&kept(pushedEntry)&&pushedEntry.staleEntry&&pushedEntry.entryStage===otherStage
+   &&kept(unwrittenRecord)&&unwrittenRecord.staleEntry&&unwrittenRecord.entryStage===ownStage
+   &&kept(unsavedTyping,1)&&unsavedTyping.staleEntry&&unsavedTyping.title==='Work saved elsewhere after typing'&&unsavedTyping.draft===''&&recovered.length===1&&recovered[0].projectSha256===typedOn&&recovered[0].draft==='Typed after the last checkpoint'
+   &&kept(foreignSelection)&&storedFiles===1;
+ }else if(selectedCase==='STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD'){
+  expected='A document loaded on a retained entry other than the one this tab presented restores that entry only against the project head this tab last presented. The restored entry is then the presented one, so a second such traversal restores too. After independent work is saved elsewhere the same traversal restores nothing: the newer work stays active and the visited entry is bound to it.';
+  keepTabStorage();await loadDocument();
+  const traverse=async checkpointId=>{const destination=moveTo(checkpointId);runtime.document.querySelector('#app-live-status').textContent='';await loadDocument();const stored=await storedVersion();return {title:stored.active.title,currentTitle:ui.current().job.JOB_TITLE,activeId:stored.active.activeId,entryUnchanged:JSON.stringify(entries[cursor])===JSON.stringify(destination),announced:nodes.get('#app-live-status')?.textContent||''};};
+  const restored=(row,title,checkpointId)=>row.title===title&&row.currentTitle===title&&row.activeId===checkpointId&&row.entryUnchanged&&row.announced==='Saved version restored.';
+  const ownTraversal=await traverse(firstId),secondTraversal=await traverse(secondId);
+  await savedElsewhere('Independent tab work');moveTo(firstId);
+  const foreignHead=await reloadEntry();
+  actual={ownTraversal,secondTraversal,foreignHead};
+  passed=restored(ownTraversal,'First retained data',firstId)&&restored(secondTraversal,'Second retained data',secondId)&&kept(foreignHead)&&foreignHead.staleEntry&&foreignHead.title==='Independent tab work';
+ }else if(selectedCase==='STARTUP-RELOAD-REPORTS-UNSTORED-PROJECT'){
+  expected='Reloading an entry whose saved version History no longer retains keeps the active version. It reports nothing when the entry holds no input. When the entry holds input that was never saved, or the recovery save of unsaved input fails, the active version is still shown, nothing is laid over it, and exactly one report says the input could not be kept and why. Reloading an entry whose project was removed elsewhere leaves that project removed and its History unchanged, shows the selected project, binds the entry to it and reports exactly once that the project is no longer stored.';
+  keepTabStorage();await loadDocument();
+  const wrapper='The saved view could not be restored. Your current project is preserved and History is available. ',unkeptReport=reason=>wrapper+'What was entered on an earlier version in this tab could not be kept. '+reason;
+  const keptReporting=(row,report)=>kept({...row,errors:[]})&&JSON.stringify(row.errors)===JSON.stringify([report]);
+  entries[cursor].state.checkpointId='NO-LONGER-RETAINED';entries[cursor].state.view.drafts={};
+  const unavailableVersion=await reloadEntry();
+  // The same entry holds input the page never finished saving; no retained version can hold it.
+  const lostInput='Entered on a version History no longer retains';
+  entries[cursor].state.checkpointId='NO-LONGER-RETAINED';entries[cursor].state.view.drafts=noteDraft(lostInput);
+  const unavailableInput=await reloadEntry();
+  // Newer work is saved elsewhere and the recovery save of this tab's unsaved input fails.
+  const unsavedInput='Entered before a failed recovery save';
+  entries[cursor].state.view.drafts=noteDraft(unsavedInput);await savedElsewhere('Work saved elsewhere before a failed recovery save');
+  ui.storeOverride({...store,saveCheckpoint:async()=>{throw Object.assign(new Error('Controlled recovery checkpoint failure'),{code:'CONTROLLED_CHECKPOINT_FAILURE'});}});
+  const failedSave=await reloadEntry();ui.storeOverride(store);
+  // Another tab removes this tab's project and selects another one.
+  let other=core.createBlankState('NAVIGATION-OTHER-TAB');engine.ensureShape(other);engine.recalculate(other);other=await store.writeProject(other,{expectedProjectRevision:0});
+  await store.removeProject(jobId);
+  const removedHistory=JSON.stringify(await store.historyList(jobId)),entry=copy(entries[cursor].state),reported=errors.length;
+  await loadDocument(other.job.JOB_ID);
+  const removedProject={stored:await store.readProject(jobId),historyUnchanged:JSON.stringify(await store.historyList(jobId))===removedHistory,currentJob:ui.current().job.JOB_ID,sameEntry:entries[cursor].state.entryId===entry.entryId,entryJob:entries[cursor].state.jobId,entryNamesActive:entries[cursor].state.checkpointId===(await store.historyList(other.job.JOB_ID)).activeId,errors:errors.slice(reported),shown:nodes.get('#operation-error')?.textContent||''};
+  const report='The saved view could not be restored. Your current project is preserved and History is available. Project '+jobId+' is no longer stored.';
+  actual={unavailableVersion,unavailableInput,failedSave,removedProject,report};
+  passed=kept(unavailableVersion)&&unavailableVersion.staleEntry
+   &&keptReporting(unavailableInput,unkeptReport('That version is no longer retained in History.'))&&unavailableInput.staleEntry&&unavailableInput.draft!==lostInput
+   &&keptReporting(failedSave,unkeptReport('Controlled recovery checkpoint failure'))&&failedSave.staleEntry&&failedSave.title==='Work saved elsewhere before a failed recovery save'&&failedSave.draft!==unsavedInput
+   &&removedProject.stored===null&&removedProject.historyUnchanged&&removedProject.currentJob===other.job.JOB_ID&&removedProject.sameEntry&&removedProject.entryJob===other.job.JOB_ID&&removedProject.entryNamesActive&&JSON.stringify(removedProject.errors)===JSON.stringify([report])&&removedProject.shown===report;
+ }else if(selectedCase==='STARTUP-RELOAD-RECOVERS-DAMAGED-PROJECT'){
+  expected='Reloading an entry whose own project can no longer be read as stored, while another project is selected, restores the version the entry names from History, shows that project again and reports no failure. The recovery a reload gave a damaged project before reloads kept the active version is unchanged.';
+  keepTabStorage();await loadDocument();
+  let other=core.createBlankState('NAVIGATION-OTHER-TAB');engine.ensureShape(other);engine.recalculate(other);other=await store.writeProject(other,{expectedProjectRevision:0});
+  const entry=copy(entries[cursor].state),reported=errors.length;let refusedReads=0;
+  // The application's read of the stored copy fails its integrity check; History still retains the versions.
+  ui.storeOverride({...store,readProject:async(id,...rest)=>{if(id===jobId){refusedReads++;throw Object.assign(new Error('Controlled stored project integrity failure'),{code:'PROJECT_INTEGRITY_FAILED'});}return store.readProject(id,...rest);}});
+  runtime.document.querySelector('#app-live-status').textContent='';
+  await loadDocument(other.job.JOB_ID);ui.storeOverride(store);
+  const stored=await store.readProject(jobId);
+  actual={refusedReads,currentJob:ui.current().job.JOB_ID,currentTitle:ui.current().job.JOB_TITLE,storedTitle:stored?.job.JOB_TITLE,currentIsStored:ui.current().projectSha256===stored?.projectSha256,sameEntry:entries[cursor].state.entryId===entry.entryId,entryJob:entries[cursor].state.jobId,errors:errors.slice(reported),announced:nodes.get('#app-live-status')?.textContent||''};
+  passed=refusedReads>0&&actual.currentJob===jobId&&actual.currentTitle==='Second retained data'&&actual.storedTitle==='Second retained data'&&actual.currentIsStored&&actual.sameEntry&&actual.entryJob===jobId&&actual.errors.length===0&&actual.announced==='Saved version restored.';
+ }else if(selectedCase==='PERFORMER-STATEMENT-NEVER-SAVED'){
+  expected='The physical performer statement is never part of a captured view, ticked or not, while the other controls of the page are. A saved view that carries a ticked statement, as an imported or older view could, does not tick it when a document is loaded on it; the ordinary draft saved beside it is shown again.';
+  keepTabStorage();await loadDocument();
+  const statement=formNodes[3];statement.checked=true;formNodes[1].value='Entered beside the statement';
+  const captured=Object.keys(ui.capture().drafts).sort();
+  entries[cursor].state.view.drafts={...noteDraft('Shown again after the reload'),'#mobile-physical-device-assertion':{value:'on',checked:true}};
+  statement.checked=false;formNodes[1].value='';const reported=errors.length;
+  await loadDocument();
+  actual={captured,tickedAfterReload:statement.checked,draftAfterReload:formNodes[1].value,errors:errors.slice(reported)};
+  passed=JSON.stringify(captured)===JSON.stringify(['#approved-check','#response-note','#review-choice'])&&statement.checked===false&&formNodes[1].value==='Shown again after the reload'&&actual.errors.length===0;
  }else throw new Error('Unknown restoration case '+selectedCase);
  ui.storeOverride(store);console.log(JSON.stringify({sourceHead,synthetic:true,actualBrowser:false,caseId:selectedCase,expected,actual,errors,status:passed?'PASS':'FAIL'},null,2));assert.ok(passed,selectedCase+'_ORACLE');process.exit(0);
 }
@@ -184,6 +324,12 @@ assert.equal(formNodes[2].checked,true,'STARTUP_DRAFT_ORACLE: final startup rend
 assert.equal(runtime.history.state.view.drafts['#response-note'].value,formNodes[1].value,'Visible and retained startup drafts disagree');
 ui.renderOverride(()=>{});note('Ordinary project-link startup restores drafts after the final control render');
 const stale=copy(ui.current()),external=copy(await store.readProject(jobId));external.job.JOB_TITLE='Independent tab work';await store.writeProject(external,{expectedProjectRevision:external.revision});await assert.rejects(ui.restore(startId,{traversal:true}),error=>error.code==='STALE_PROJECT_REVISION');assert.equal((await store.readProject(jobId)).job.JOB_TITLE,'Independent tab work');assert.equal(ui.current().revision,stale.revision);note('Stale tab cannot restore over independent work');
+// This tab has no session record. Its entry holds typing the page never finished saving.
+const unsavedTyping='Typed in a tab without a session record',reportedBeforeReload=errors.length;entries[cursor].state.view.drafts['#response-note']={value:unsavedTyping};formNodes[1].value='';
+await loadDocument();assert.equal((await store.readProject(jobId)).job.JOB_TITLE,'Independent tab work','STARTUP_STALE_ENTRY_ORACLE: reloading the stale tab activated its older version');assert.equal(ui.current().job.JOB_TITLE,'Independent tab work');assert.equal(runtime.history.state.checkpointId,(await store.historyList(jobId)).activeId);
+assert.deepEqual(errors.slice(reportedBeforeReload),[],'STARTUP_STALE_ENTRY_ORACLE: reloading the stale tab reported a failure');assert.notEqual(formNodes[1].value,unsavedTyping,'STARTUP_STALE_ENTRY_ORACLE: typing against the older version was laid over independent work');
+const retainedTyping=[];for(const entry of (await store.historyList(jobId)).entries)if((await store.readHistoryView(jobId,entry.id))?.drafts?.['#response-note']?.value===unsavedTyping)retainedTyping.push(entry.projectSha256);
+assert.deepEqual(retainedTyping,[stale.projectSha256],'STARTUP_STALE_ENTRY_ORACLE: unsaved typing must stay in History against the version it was typed on');note('Reloading the stale tab keeps independent work active and its unsaved typing recoverable');
 if(process.env.CLOSED_LOOP_STARTUP_DRAFT_FAULT!=='1'){
  const fault=(await runVerifier(process.execPath,[import.meta.filename],{encoding:'utf8',env:{...process.env,CLOSED_LOOP_STARTUP_DRAFT_FAULT:'1'},timeout:120000,killSignal:'SIGKILL',maxBuffer:8*1024*1024}));
  assertDetectedFault(fault,'STARTUP_DRAFT_ORACLE','Bypassed final draft restoration was not detected');assert.match(fault.stderr,/STARTUP_DRAFT_ORACLE/,'Fault failed for an unrelated reason');note('Deliberately skipped final draft restoration is detected by the navigation regression');

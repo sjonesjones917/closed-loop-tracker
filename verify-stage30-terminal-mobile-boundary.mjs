@@ -222,7 +222,7 @@ assert.doesNotMatch(engineSource,/if\(e0\.gate\(30,p\)\.complete&&t\.complete\)\
 for(const token of ['CALCULATE_TERMINAL','EXPORT_OR_SHARE_AUTHORIZED_ARTIFACTS','RECORD_DELIVERY_EVIDENCE','calculateTerminal','recordDeliveryAttempt','recordDeliveryEvidence'])assert.match(engineSource,new RegExp(token),`Stage 30 engine contract missing ${token}.`);
 for(const token of ['calculate-stage30-terminal','export-authorized-artifacts','record-delivery-evidence','exportAuthorizedArtifacts','recordCurrentDeliveryEvidence'])assert.match(appSource,new RegExp(token),`Stage 30 visible operator path missing ${token}.`);
 assert.match(appSource,/downloadCanonicalArtifact\(artifactId\)/,'Authorized export/share must reuse exact canonical stored-byte verification before transfer.');
-for(const token of ['mobile-acceptance-panel','mobile-acceptance-target-json','mobile-acceptance-evidence-json','run-mobile-capability-probe','export-mobile-acceptance-evidence','acceptanceSession','acceptanceModeReceipt','receipts'])assert.match(appSource,new RegExp(token),`Stage 30 mobile actor path missing ${token}.`);
+for(const token of ['mobile-acceptance-panel','mobile-acceptance-target-json','mobile-device-facts','mobile-physical-device-assertion','mobile-evidence-references','run-mobile-capability-probe','export-mobile-acceptance-evidence','acceptanceSession','acceptanceModeReceipt','receipts'])assert.match(appSource,new RegExp(token),`Stage 30 mobile actor path missing ${token}.`);
 
 fs.rmSync(fixturePath,{force:true});
 console.log(JSON.stringify({

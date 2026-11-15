@@ -156,8 +156,14 @@ export function evaluateFullRequirementProof(requirement,bindings,observations,f
 }
 function normativeProofSummary(evidence){
   const proof=evidence.fullRequirementProofs,rows=proof?.requirements||[],context=rows.filter(row=>['CONTEXT_GOVERNED_BY_LINKED_CLAUSES','HISTORICAL_CONTEXT_NOT_CURRENT_OBLIGATION'].includes(row.disposition)),mandatory=rows.filter(row=>!context.includes(row)),proven=mandatory.filter(row=>row.disposition==='CONFORMANT_PROVEN'),complete=mandatory.length>0&&proven.length===mandatory.length;
-  return {metricId:'NORMATIVE_REQUIREMENT_TRACE_COVERAGE',derivationVersion:'closed-loop-current-normative-proof/1',universeDefinition:'Every noncontext source entry in the exact current normative manifest, with complete independently reviewed obligation coverage and current executed proof. All stable source IDs remain retained; exact reviewed context exclusions preserve mandatory governing links.',numerator:proven.length,denominator:mandatory.length,includedIds:mandatory.map(row=>row.normativeRequirementId),excludedIds:context.map(row=>({id:row.normativeRequirementId,reason:row.reason,governingNormativeRequirementIds:row.governingNormativeRequirementIds})),retainedSourceIds:rows.map(row=>row.normativeRequirementId),scopeHash:sha({fingerprint:evidence.fingerprint,proof}),evidenceReferences:[...new Set(proven.flatMap(row=>row.executedAssertions.map(assertion=>`${assertion.suite}.json#${assertion.checkId}`)))],value:complete?1:null,disposition:complete?'SATISFIED':'UNKNOWN',evidenceBasis:'REVIEWED_FULL_SOURCE_COVERAGE_AND_CURRENT_EXECUTED_RECEIPTS',qualifiedExecutedRequirementCount:evidence.normativeRequirementTrace.filter(row=>row.disposition==='QUALIFIED_EXECUTED_ASSERTION_EVIDENCE').length,fullClauseConformanceEstablished:complete};
+  return {metricId:'NORMATIVE_REQUIREMENT_TRACE_COVERAGE',derivationVersion:'closed-loop-current-normative-proof/1',universeDefinition:'Every noncontext source entry in the exact current normative manifest, with complete independently reviewed obligation coverage and current executed proof. All stable source IDs remain retained; exact reviewed context exclusions preserve mandatory governing links.',numerator:proven.length,denominator:mandatory.length,includedIds:mandatory.map(row=>row.normativeRequirementId),excludedIds:context.map(row=>({id:row.normativeRequirementId,reason:row.reason,governingNormativeRequirementIds:row.governingNormativeRequirementIds})),retainedSourceIds:rows.map(row=>row.normativeRequirementId),scopeHash:sha({fingerprint:evidence.fingerprint,proof}),evidenceReferences:[...new Set(proven.flatMap(row=>row.executedAssertions.map(assertion=>`${assertion.suite}.json#${assertion.checkId}`)))],value:complete?1:null,disposition:complete?'SATISFIED':'UNKNOWN',evidenceBasis:'REVIEWED_FULL_SOURCE_COVERAGE_AND_CURRENT_EXECUTED_RECEIPTS',qualifiedExecutedRequirementCount:evidence.normativeRequirementTrace.filter(row=>row.disposition==='QUALIFIED_EXECUTED_ASSERTION_EVIDENCE').length,fullClauseConformanceEstablished:complete,acceptanceCondition:false,acceptanceBasis:'Informational trace only. Under the owner amendment of 2026-11-13, individually proving every normative requirement is not an acceptance condition; this figure is published as it stands and is complete only when value is 1.'};
 }
+// Binds a final report to the current revalidated executed evidence, the exact
+// specification and contract identities, and the exact derived trace record.
+// Under the owner amendment of 2026-11-13 the trace record need not be complete;
+// it must be current and truthful. A report cannot overstate it, because the
+// report metric must equal the derived summary and that summary is SATISFIED only
+// when every noncontext requirement is individually proven.
 export function validateFinalNormativeProof(report,evidence){
   const validated=plain(evidence)?validatedEvidenceDigests.get(evidence):null;
   requireEvidence(validated&&validated.digest===sha(evidence),'final normative proof requires unchanged revalidated current executed evidence');
@@ -171,7 +177,6 @@ export function validateFinalNormativeProof(report,evidence){
   requireEvidence(isDeepStrictEqual(report.section49CoverageMetrics?.normativeRequirementTraceCoverage,expected)&&report.normativeRequirementTraceCoverage===expected.value,'final normative metric does not derive from the exact current requirement universe');
   requireEvidence(isDeepStrictEqual(report.fullRequirementProofs,evidence.fullRequirementProofs)&&isDeepStrictEqual(report.normativeRequirementTrace,evidence.normativeRequirementTrace),'final normative proof trace differs from current source/receipts');
   if(evidence.externalMobile){mobileObservations(evidence.externalMobile,current,{fresh:true});const mobile=evaluateMobileAcceptanceSubmission(evidence.externalMobile);for(const [key,value]of Object.entries(mobile))requireEvidence(isDeepStrictEqual(report[key],value),'final physical summary differs from revalidated raw evidence');}
-  requireEvidence(expected.fullClauseConformanceEstablished===true,'mandatory normative implementation or proof remains unestablished');
   return true;
 }
 
@@ -509,8 +514,14 @@ export async function readReleaseExecutedEvidence(file,{siteDirectory,directory=
   let mobile=null,mobileResult=null;
   if(nonempty(targetJson)||nonempty(evidenceJson)){
     requireEvidence(process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&nonempty(submitter)&&submitter===process.env.GITHUB_ACTOR,'physical proof requires the authenticated workflow submission actor');
-    const expected=await deployedExpected();
-    requireEvidence(expected.deploymentManifestDigest===manifest.manifestDigest.digest&&expected.buildIdentity===manifest.buildIdentity&&isDeepStrictEqual(expected.runtimeResources,manifest.runtimeResources),'physical submission deployed bytes differ from verified site');
+    const {deploymentManifest:deployed,...expected}=await deployedExpected(),deployedUnsigned={...deployed},verifiedUnsigned={...manifest};delete deployedUnsigned.manifestDigest;delete verifiedUnsigned.manifestDigest;
+    // The deployed manifest names the run that deployed it and the verified site
+    // names the run evaluating this submission, so their digests differ by
+    // construction. Only that one member may differ: the deployed manifest must
+    // state exactly its own SHA-256 digest, and that digest must also be the
+    // digest of the verified manifest restated under the deploying run's identity.
+    const manifestDigestOf=value=>{try{return globalThis.closedLoopHash.sha256Value(value);}catch{return null;}},deployingRun=deployed?.workflowRunIdentity;
+    requireEvidence(typeof deployingRun==='string'&&/^[1-9]\d*$/.test(deployingRun)&&isDeepStrictEqual(deployed.manifestDigest,{hashAlgorithm:'SHA-256',digest:manifestDigestOf(deployedUnsigned)})&&expected.deploymentManifestDigest===manifestDigestOf({...verifiedUnsigned,workflowRunIdentity:deployingRun})&&expected.buildIdentity===manifest.buildIdentity&&isDeepStrictEqual(expected.runtimeResources,manifest.runtimeResources),'physical submission deployed bytes differ from verified site');
     const submission={targetJson,evidenceJson,expected,usedChallenges,submitter};mobileResult=evaluateMobileAcceptanceSubmission(submission);if(mobileResult.mobileAcceptanceResult==='ACCEPTED'){mobile=submission;mobileObservations(mobile,fingerprint);}
   }
   const output=aggregateExecutedEvidence(receipts,fingerprint,{mobile});if(mobileResult)output.externalMobileResult=mobileResult;output.evidenceSha256=sha(output);

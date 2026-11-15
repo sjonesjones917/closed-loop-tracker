@@ -233,9 +233,10 @@ export async function verifyStage01SpecificationControls({sourceOverrides={}}={}
    assert.equal(prepared.validation.valid,true,'STAGE01_SPEC_AGENT_JOB_PARTIAL_ADMISSION_ORACLE: '+field+': '+JSON.stringify(prepared.validation.issues));
    const partialCommit=r.ingestion.commit(prepared.project,prepared.proposal.proposalId,{operator:'SYNTHETIC_SPEC_OPERATOR'}),partial=partialCommit.project;
    assert.notEqual(r.engine.operationalNextAction(partial).actionType,'CONFIRM_STAGE_ONE_INTENT','STAGE01_SPEC_AGENT_JOB_NO_PREMATURE_CONFIRM_ORACLE: '+field);
-   // Section15 gives the Stage1 gate authority over this closed status. Both
-   // blocked and unblocked incomplete work must remain distinct from COMPLETE.
-   const statusGate=r.engine.gate(1,partial),expectedStatus=statusGate.blocked?'BLOCKED':'INCOMPLETE';assert.equal(statusGate.complete,false,'STAGE01_SPEC_AGENT_JOB_PARTIAL_STATUS_GATE_ORACLE: '+field);
+   // Section15 gives the Stage1 gate authority over this closed status. An
+   // unfinished Stage1 is BLOCKED only while an open mandatory blocker affects
+   // it; this partial acceptance has none, so it is INCOMPLETE, never COMPLETE.
+   const statusGate=r.engine.gate(1,partial),expectedStatus=r.engine.openBlockers(partial,1).length?'BLOCKED':'INCOMPLETE';assert.equal(statusGate.complete,false,'STAGE01_SPEC_AGENT_JOB_PARTIAL_STATUS_GATE_ORACLE: '+field);assert.equal(expectedStatus,'INCOMPLETE','STAGE01_SPEC_AGENT_JOB_PARTIAL_STATUS_GATE_ORACLE: '+field);
    assert.equal(partial.job.JOB_RECORD_STATUS,expectedStatus,'STAGE01_SPEC_AGENT_JOB_PARTIAL_STATUS_ORACLE: '+field);assert.equal(partial.stages[1].derivedData.JOB_RECORD_STATUS,expectedStatus,'STAGE01_SPEC_AGENT_JOB_PARTIAL_DERIVED_STATUS_ORACLE: '+field);
    r.engine.recordStageConfirmation(partial,1,true,'The synthetic partial intent matches.','SYNTHETIC_SPEC_OPERATOR',{acceptedChangeId:partialCommit.acceptedChange.changeId,inputVersion:partial.job.CURRENT_INPUT_VERSION,instructionId:prompt.instructionId,contextSignature:prompt.contextSignature});
    assert.equal(Object.hasOwn(partial.job,field),false,'STAGE01_SPEC_AGENT_JOB_PARTIAL_ABSENCE_ORACLE: '+field);
@@ -327,6 +328,8 @@ export async function verifyStage01AgentJobLifecycle({sourceOverrides={},scenari
   assertAgentJob(changed,{},'changed-input-current-projection-cleared');
   const mutationConfirmation=f.r.store.mutationImpact(before,changed),saved=await f.r.store.writeProject(changed,{expectedProjectRevision:before.revision,expectedStateSha256:before.projectSha256,mutationConfirmation});
   assert.notEqual(saved.job.CURRENT_INPUT_VERSION,before.job.CURRENT_INPUT_VERSION,'STAGE01_SPEC_AGENT_JOB_CHANGED_INPUT_ORACLE');
+  // Section15: a Stage 01 correction or invalidation returns JOB_RECORD_STATUS to INCOMPLETE.
+  assert.equal(before.job.JOB_RECORD_STATUS,'COMPLETE','STAGE01_SPEC_JOB_RECORD_STATUS_COMPLETE_ORACLE');for(const value of [saved.job.JOB_RECORD_STATUS,saved.stages[1].derivedData.JOB_RECORD_STATUS])assert.equal(value,'INCOMPLETE','STAGE01_SPEC_JOB_RECORD_STATUS_CORRECTION_ORACLE');
   assertAgentJob(saved,{},'changed-input-projection-cleared');assert.deepEqual(Object.keys(saved.stages[1].agentData),[],'STAGE01_SPEC_AGENT_JOB_CHANGED_STAGE_PROJECTION_ORACLE');
   for(const raw of priorRaw)assert.equal(saved.projectData.rawResponses.find(row=>row.rawResponseId===raw.id).completeRawResponse,raw.text,'STAGE01_SPEC_AGENT_JOB_CHANGED_RAW_PRESERVED_ORACLE');
   for(const proposal of priorProposals)assert.equal(JSON.stringify(saved.projectData.responseProposals.find(row=>row.proposalId===proposal.id).proposedStageData),proposal.stageData,'STAGE01_SPEC_AGENT_JOB_CHANGED_PROPOSAL_PRESERVED_ORACLE');

@@ -15,7 +15,11 @@ import {executeEvidenceProducer} from './collect-verification-evidence.mjs';
 import {verifyHistoricalNormativeProofSource} from './test-normative-proof-source.mjs';
 import {applyExecutedEvidence,evaluateFullRequirementProof,coverageDeclarationSha256,validateFinalNormativeProof,readExecutedEvidence,validateExecutionReceipt,aggregateExecutedEvidence,readExecutionReceipt,readExecutionReceipts,evidenceFingerprint,observationsFromReports,sha} from './verification-evidence.mjs';
 import {runtimePaths} from './verified-site.mjs';
-import {evaluateFinalAcceptance,CORE_COVERAGE_KEYS,SECTION49_COVERAGE_KEYS,CORE_ZERO_KEYS,SECTION49_ZERO_KEYS} from './final-acceptance.mjs';
+import {evaluateFinalAcceptance,CORE_COVERAGE_KEYS,SECTION49_COVERAGE_KEYS,INFORMATIONAL_TRACE_KEYS,OWNER_ACCEPTANCE_AMENDMENT,CORE_ZERO_KEYS,SECTION49_ZERO_KEYS} from './final-acceptance.mjs';
+// The gate that no longer requires every requirement to be individually proven may exist
+// only together with the dated owner record it names. Resolved from this file, never
+// from the working directory, so the disposable fixture scopes below cannot satisfy it.
+{const record=fs.readFileSync(new URL('./'+OWNER_ACCEPTANCE_AMENDMENT.recordPath,import.meta.url));assert.equal(sha(record),OWNER_ACCEPTANCE_AMENDMENT.recordSha256,'OWNER_AMENDMENT_RECORD_ORACLE: the committed record differs from the digest the gate names');assert.ok(record.toString('utf8').includes('\n"Working deployed and accepted on my iPhone. I need my app working whatever it takes. If you can do it without proving every requirement then remove that from the spec and finish the app"\n'),'OWNER_AMENDMENT_RECORD_ORACLE: the owner\'s words are missing from the record');assert.deepEqual(Object.keys(OWNER_ACCEPTANCE_AMENDMENT),['amendmentId','recordPath','recordSha256']);}
 // The report-consumer controls below own a genuine current full-v3 report,
 // independently of the historical singleton's bounded proof producer.
 async function finalRuntimeAdmissionReceipt({currentReceiptDirectory=process.env.CLOSED_LOOP_VERIFICATION_RECEIPTS,readReceipt=readExecutionReceipt,run=executeEvidenceProducer}={}){
@@ -64,10 +68,17 @@ for(const [name,change]of [
 const commit=normativeFixture.fingerprint.sourceCommit,visual=visualBaselineFixture(projectStoreRuntime(),{commit});
 const fixture={commit,workflow:'mobile-closed-loop/30',contractProfileId:'closed-loop-completion-profile/1',projectSchema:'closed-loop-project/3',responseSchema:'closed-loop-stage-response/3',stageCount:30,stagesCompleted:30,coverageMetrics:{},section49CoverageMetrics:{},section49ZeroCountMetrics:{},section49ZeroCountInvariantCount:26,section49ZeroCountInvariantViolations:0,deployedByteIdentity:true,localChromiumAcceptance:true,deployedChromiumAcceptance:true,jobResults:{test:'success',deploy:'success',live:'success'},dataRouteClosure:'PASS',infrastructureRouteClosure:'PASS',actualIPhoneSafariAcceptance:true,mobileAcceptanceResult:'ACCEPTED',physicalIPhoneJobResult:'success',mobileAcceptanceSourceCommit:commit,mobileAcceptanceDeploymentManifestDigest:'c'.repeat(64),mobileAcceptanceOrigin:'https://sjonesjones917.github.io',mobileAcceptanceBasePath:'/closed-loop-tracker/',mobileAcceptanceTargetId:'DISPOSABLE-TARGET',mobileAcceptanceEvidenceId:'DISPOSABLE-EVIDENCE',mobileAcceptanceTestProjectId:'DISPOSABLE-PROJECT',mobileAcceptancePerformer:'DISPOSABLE-PERFORMER',mobileAcceptanceSubmitter:'DISPOSABLE-SUBMITTER',mobileAcceptancePhysicalDeviceAssertion:true,mobileAcceptanceEvidenceBasis:'HUMAN_OBSERVATION',mobileAcceptanceChallenge:'d'.repeat(64)};
 fixture.mobileAcceptanceDeploymentManifestDigest=visual.comparison.deploymentManifest.manifestDigest.digest;
-assert.equal(CORE_COVERAGE_KEYS.length+SECTION49_COVERAGE_KEYS.length,35);
+// Owner amendment of 2026-11-13: the per-requirement trace figure is informational.
+// The independent literal inventory below fixes the 34 metrics that remain mandatory,
+// so the amendment removes exactly one acceptance condition and nothing else.
+const mandatoryCoverageInventory=['fieldOwnershipCoverage','applicationDerivationCoverage','typedRelationshipCoverage','acceptedAgentValueExtractionCoverage','acceptedRelationshipProvenanceCoverage','currentScopeSelectorCoverage','exactReqRunTestCoverage','applicableCurrentRegressionSuccess','mandatoryEvidenceChainCoverage','releaseArtifactIdentityCoverage','stage01RawInputAccounting','stage01RequiredFileInspectionAccounting','stage01AcceptedSemanticMappingCoverage','stage04ObligationAccounting','mandatoryEvidenceSufficiencyCoverage','contractProfileMigrationCoverage','fieldRegistryCoverage','stageOperationRegistryCoverage','stageOperationScopeMatrixCoverage','durableObjectRegistryCoverage','fileFirstPromptByteIdentityCoverage','fileFirstResponseByteCaptureCoverage','attachmentSlotMappingCoverage','semanticReviewIndependenceCoverage','dueStageObligationCoverage','activationProofCoverage','testIrDagAndRegistryIdentityCoverage','closedMetricUniverseCoverage','deliveryCandidateIdentityCoverage','terminalCommandPrerequisiteCoverage','preDeliveryCheckpointCoverage','destinationBoundAuthorizationCoverage','actualIPhoneSafariAcceptanceCoverage','canonicalDeploymentOriginCoverage'];
+assert.deepEqual([...CORE_COVERAGE_KEYS,...SECTION49_COVERAGE_KEYS],mandatoryCoverageInventory,'MANDATORY_METRIC_INVENTORY_ORACLE: a mandatory metric other than the amended trace figure changed');
+assert.equal(CORE_COVERAGE_KEYS.length+SECTION49_COVERAGE_KEYS.length,34);
+assert.deepEqual([...INFORMATIONAL_TRACE_KEYS],['normativeRequirementTraceCoverage'],'TRACE_INFORMATIONAL_AMENDMENT_ORACLE: informational inventory');
 assert.equal(CORE_ZERO_KEYS.length+SECTION49_ZERO_KEYS.length,38);
 for(const [group,keys] of [['coverageMetrics',CORE_COVERAGE_KEYS],['section49CoverageMetrics',SECTION49_COVERAGE_KEYS]])for(const key of keys){fixture[key]=1;fixture[group][key]={metricId:key,universeDefinition:'Two fixed disposable assertions',derivationVersion:'gate-fixture/1',scopeHash:commit,numerator:2,denominator:2,includedIds:[key+'-1',key+'-2'],excludedIds:[],evidenceReferences:['DISPOSABLE-EXECUTED-PROOF'],value:1,disposition:'SATISFIED'};}
 for(const key of CORE_ZERO_KEYS)fixture[key]=0;for(const key of SECTION49_ZERO_KEYS)fixture.section49ZeroCountMetrics[key]=0;
+fixture.section49CoverageMetrics.normativeRequirementTraceCoverage={};
 const normalizedNormativeReport=applyExecutedEvidence(fixture,normativeFixture.evidence);
 for(const name of ['executedVerificationEvidence','normativeRequirementTrace','fullRequirementProofs','normativeRequirementTraceCoverage','registryIdentities','testIrIdentities','specificationIdentity'])fixture[name]=normalizedNormativeReport[name];
 fixture.section49CoverageMetrics.normativeRequirementTraceCoverage=normalizedNormativeReport.section49CoverageMetrics.normativeRequirementTraceCoverage;
@@ -99,7 +110,9 @@ normativeFixture.withScope(()=>{
 
 let mutationsDetected=0;
 function reject(mutate,mutateVisual=null){const r=structuredClone(fixture),v=structuredClone(visual);mutate(r);mutateVisual?.(v);assert.equal(check(r,v).accepted,false,'Invalid publication fixture was accepted.');assert.equal(check(fixture).accepted,true,'Repair failed to restore progression.');mutationsDetected++;}
-for(const [group,keys] of [['coverageMetrics',CORE_COVERAGE_KEYS],['section49CoverageMetrics',SECTION49_COVERAGE_KEYS]])for(const key of keys){
+// The informational trace record may be incomplete, but it can never be absent,
+// altered or misreported: all ten former mutations on it remain rejected.
+for(const [group,keys] of [['coverageMetrics',CORE_COVERAGE_KEYS],['section49CoverageMetrics',SECTION49_COVERAGE_KEYS],['section49CoverageMetrics',INFORMATIONAL_TRACE_KEYS]])for(const key of keys){
   for(const mutation of [r=>delete r[group][key],r=>r[group][key].numerator=r[group][key].denominator-1,r=>r[group][key].denominator=0,r=>r[group][key].includedIds=[],r=>r[group][key].includedIds=[key+'-1',key+'-1'],r=>r[group][key].evidenceReferences=[],r=>r[group][key].disposition='BLOCKED',r=>r[key]=0.5,r=>r[group][key].value=0.5,r=>delete r[group][key].derivationVersion])reject(mutation);
 }
 for(const key of CORE_ZERO_KEYS){reject(r=>delete r[key]);reject(r=>r[key]=1);}
@@ -163,11 +176,11 @@ for(const [name,mutateObservation] of [['missing-required-case',rows=>rows.delet
 }
 const requiresPhysical=structuredClone(normativeFixture.requirement);requiresPhysical.requiredBrowserOrPhysicalDeviceProof=['ACTUAL_IPHONE_SAFARI'];const physicalProof=normativeFixture.withScope(()=>evaluateFullRequirementProof(requiresPhysical,[normativeFixture.binding],normativeFixture.observations,normativeFixture.fingerprint));assert.equal(physicalProof.disposition,'UNKNOWN');assert(physicalProof.reasons.includes('REQUIRED_BROWSER_OR_PHYSICAL_PROOF_NOT_ESTABLISHED_BY_SYNTHETIC_RECEIPTS'));normativeProofCases.push({caseId:'mandatory-manifest-physical-proof',boundary:'Requirement proof metadata consumer',result:'SYNTHETIC_RECEIPT_INSUFFICIENT'});
 const withoutCheckedEvidence=evaluateFinalAcceptance(fixture,{visualBaseline:visual,baselineResourceGraph:{sourceCommit:visual.sourceCommit,paths:runtimePaths}});
-assert(withoutCheckedEvidence.blockers.some(row=>row.code==='CURRENT_NORMATIVE_PROOF_REQUIRED'),'NORMATIVE_FINAL_GATE_ORACLE: numeric full coverage alone passed');
+assert(withoutCheckedEvidence.blockers.some(row=>row.code==='CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED'),'NORMATIVE_FINAL_GATE_ORACLE: numeric full coverage alone passed');
 // Documented pre-fix equivalent: remove only the new receipt-proof guard while
 // retaining the corrected visual/metric controls. This is the former numeric
 // summary acceptance boundary, not a synthetic claim that the app was released.
-const finalSource=fs.readFileSync(new URL('./final-acceptance.mjs',import.meta.url),'utf8'),proofGuard="  try{validateFinalNormativeProof(report,executedEvidence);}catch(error){fail('CURRENT_NORMATIVE_PROOF_REQUIRED','normativeRequirementTrace');blockers.at(-1).reason=String(error.message);}";
+const finalSource=fs.readFileSync(new URL('./final-acceptance.mjs',import.meta.url),'utf8'),proofGuard="  try{validateFinalNormativeProof(report,executedEvidence);}catch(error){fail('CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED','executedVerificationEvidence');blockers.at(-1).reason=String(error.message);}";
 assert.equal(finalSource.split(proofGuard).length,2,'NORMATIVE_FINAL_FAULT_ANCHOR_ORACLE');
 const formerFinalSource=finalSource.replace(proofGuard,'').replaceAll("'./verification-evidence.mjs'",JSON.stringify(new URL('./verification-evidence.mjs',import.meta.url).href)).replaceAll("'./visual-baseline-submission.mjs'",JSON.stringify(new URL('./visual-baseline-submission.mjs',import.meta.url).href));
 const formerFinalGate=(await import('data:text/javascript;base64,'+Buffer.from(formerFinalSource).toString('base64'))).evaluateFinalAcceptance;
@@ -180,6 +193,95 @@ for(const mutate of [r=>r.commit='0'.repeat(40),r=>r.fullRequirementProofs.requi
 normativeFixture.withScope(()=>{const file='test-runtime.js',bytes=fs.readFileSync(file);try{fs.appendFileSync(file,'\n');assert.throws(()=>readExecutedEvidence(normativeFixture.evidencePath),/not the current source|stale source/,'NORMATIVE_STALE_RECEIPT_ORACLE');assert.throws(()=>validateFinalNormativeProof(fixture,normativeFixture.evidence),/source changed after/,'NORMATIVE_FINAL_FRESHNESS_ORACLE');}finally{fs.writeFileSync(file,bytes);}assert.equal(check(fixture).accepted,true);});
 const corruptReceipt=structuredClone(normativeFixture.receipt);corruptReceipt.observations.find(row=>row.checkId==='test-ir.limits-unknown-operation').passed=false;delete corruptReceipt.receiptSha256;corruptReceipt.receiptSha256=sha(corruptReceipt);assert.throws(()=>validateExecutionReceipt(corruptReceipt,corruptReceipt.suite,normativeFixture.fingerprint),/assertions differ from actual executed report/,'NORMATIVE_CORRUPT_RECEIPT_ORACLE');
 normativeProofCases.push({caseId:'actual-receipt-final-boundary',boundary:'Real runtime producer -> current receipt read -> source/manifest/ID proof -> final gate; exact source restore permits progress',actualProducerExecuted:true,missingCopiedMutatedEvidenceRejected:true,wrongCandidateOrUniverseRejected:true,staleSourceRejected:true,corruptReceiptRejected:true,restoredProgress:true,isolatedRequirementCount:1,realReleaseProof:false});
+// Owner amendment of 2026-11-13 to the definition of done: individually proving
+// every normative requirement is not an acceptance condition. The same fixture
+// source is re-aggregated without its producer receipt, so its one requirement is
+// honestly unproven (0 of 1). The gate must accept that report when every other
+// condition holds, must publish the incomplete figure unchanged, must refuse any
+// report that overstates it, and must still refuse each other condition.
+// Omitting the receipt is only the device that makes this disposable trace
+// incomplete: the other metrics here are the fixed disposable fixture values. A
+// real run without receipts leaves those metrics UNKNOWN and stays blocked on them.
+const traceAmendmentCases=[];
+normativeFixture.withScope(()=>{
+ const directory='.trace-informational-controls';fs.mkdirSync(directory);
+ try{
+  const aggregate=aggregateExecutedEvidence(new Map(),normativeFixture.fingerprint),file=directory+'/evidence.json';
+  fs.writeFileSync(file,JSON.stringify({...aggregate,evidenceSha256:sha(aggregate)}));
+  const incompleteEvidence=readExecutedEvidence(file,normativeFixture.fingerprint);
+  assert.equal(incompleteEvidence.fullRequirementProofs.requirements.length,1);
+  assert.equal(incompleteEvidence.fullRequirementProofs.requirements[0].disposition,'UNKNOWN','TRACE_INFORMATIONAL_FIXTURE_ORACLE: the requirement must be honestly unproven');
+  const projected=applyExecutedEvidence(fixture,incompleteEvidence),incompleteReport=structuredClone(fixture);
+  for(const name of ['executedVerificationEvidence','normativeRequirementTrace','fullRequirementProofs','normativeRequirementTraceCoverage','registryIdentities','testIrIdentities','specificationIdentity'])incompleteReport[name]=structuredClone(projected[name]);
+  incompleteReport.section49CoverageMetrics.normativeRequirementTraceCoverage=structuredClone(projected.section49CoverageMetrics.normativeRequirementTraceCoverage);
+  const metric=incompleteReport.section49CoverageMetrics.normativeRequirementTraceCoverage;
+  assert.deepEqual([metric.numerator,metric.denominator,metric.value,metric.disposition,metric.fullClauseConformanceEstablished,metric.acceptanceCondition,incompleteReport.normativeRequirementTraceCoverage],[0,1,null,'UNKNOWN',false,false,null],'TRACE_INFORMATIONAL_REPORT_ORACLE: the published figure is not the honest incomplete figure');
+  const gate=(r,v=visual,evidence=incompleteEvidence)=>evaluateFinalAcceptance(r,{visualBaseline:v,baselineResourceGraph:{sourceCommit:v.sourceCommit,paths:runtimePaths},executedEvidence:evidence});
+  const accepted=gate(incompleteReport);
+  assert.equal(accepted.accepted,true,'TRACE_INFORMATIONAL_AMENDMENT_ORACLE: an unproven per-requirement trace blocked acceptance: '+JSON.stringify(accepted.blockers));
+  assert.deepEqual(accepted.informationalTrace,{metricId:'NORMATIVE_REQUIREMENT_TRACE_COVERAGE',acceptanceCondition:false,boundToRevalidatedEvidence:true,numerator:0,denominator:1,disposition:'UNKNOWN',everyRequirementIndividuallyProven:false},'TRACE_INFORMATIONAL_REPORT_ORACLE: the gate result claims more than the evidence');
+  assert.equal(check(fixture).informationalTrace.everyRequirementIndividuallyProven,true);assert.equal(check(fixture).informationalTrace.acceptanceCondition,false);
+  traceAmendmentCases.push('incomplete-trace-accepted-when-every-other-condition-holds','incomplete-figure-published-unchanged-and-not-claimed-proven','complete-trace-still-reported-as-informational');
+  // No report may ride on evidence it was not derived from, in either direction.
+  for(const [name,result] of [['complete-claim-on-incomplete-evidence',gate(fixture)],['incomplete-report-on-other-evidence',gate(incompleteReport,visual,normativeFixture.evidence)],['missing-evidence',gate(incompleteReport,visual,null)],['copied-unvalidated-evidence',gate(incompleteReport,visual,structuredClone(incompleteEvidence))]]){
+   assert.equal(result.accepted,false,'TRACE_INFORMATIONAL_BINDING_ORACLE: '+name);assert(result.blockers.some(row=>row.code==='CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED'),'TRACE_INFORMATIONAL_BINDING_ORACLE: '+name);
+   assert.deepEqual([result.informationalTrace.boundToRevalidatedEvidence,result.informationalTrace.numerator,result.informationalTrace.everyRequirementIndividuallyProven],[false,null,false],'TRACE_INFORMATIONAL_BINDING_ORACLE: unbound figure echoed '+name);traceAmendmentCases.push(name);
+  }
+  // Every other blocker of the gate, one named counterexample each, on the
+  // accepted incomplete-trace report. The exercised code set must be complete.
+  const exercised=new Set();
+  const refuse=(name,code,mutate,mutateVisual=null)=>{
+   const r=structuredClone(incompleteReport),v=structuredClone(visual);mutate(r);mutateVisual?.(v);const result=gate(r,v);
+   assert.equal(result.accepted,false,'TRACE_AMENDMENT_SCOPE_ORACLE: accepted '+name);
+   assert(result.blockers.some(row=>row.code===code),'TRACE_AMENDMENT_SCOPE_ORACLE: '+name+' lost '+code+': '+JSON.stringify(result.blockers.map(row=>row.code)));
+   exercised.add(code);traceAmendmentCases.push(name+':'+code);
+  };
+  const overstate=r=>{const m=r.section49CoverageMetrics.normativeRequirementTraceCoverage;m.numerator=m.denominator;m.value=1;m.disposition='SATISFIED';m.fullClauseConformanceEstablished=true;r.normativeRequirementTraceCoverage=1;};
+  for(const [name,code,mutate,mutateVisual] of [
+   ['wrong-stage-count','WRONG_ACCEPTANCE_IDENTITY',r=>r.stagesCompleted=29],
+   ['malformed-commit','EXACT_COMMIT_REQUIRED',r=>r.commit='not-a-commit'],
+   ['missing-core-group','METRIC_GROUP_REQUIRED',r=>delete r.coverageMetrics],
+   ['missing-origin-metric','MANDATORY_METRIC_MISSING',r=>delete r.section49CoverageMetrics.canonicalDeploymentOriginCoverage],
+   ['empty-universe','INVALID_OR_EMPTY_METRIC_UNIVERSE',r=>r.coverageMetrics.fieldOwnershipCoverage.denominator=0],
+   ['unreconciled-ids','METRIC_IDS_DO_NOT_RECONCILE',r=>r.coverageMetrics.fieldOwnershipCoverage.includedIds=[]],
+   ['missing-provenance','METRIC_PROVENANCE_REQUIRED',r=>r.coverageMetrics.fieldOwnershipCoverage.evidenceReferences=[]],
+   ['contradictory-summary','CONTRADICTORY_METRIC_SUMMARY',r=>r.fieldOwnershipCoverage=0.5],
+   ['incomplete-regression-success','MANDATORY_METRIC_INCOMPLETE',r=>{const m=r.coverageMetrics.applicableCurrentRegressionSuccess;m.numerator=1;m.value=0.5;r.applicableCurrentRegressionSuccess=0.5;}],
+   ['incomplete-iphone-metric','MANDATORY_METRIC_INCOMPLETE',r=>r.section49CoverageMetrics.actualIPhoneSafariAcceptanceCoverage.disposition='BLOCKED_ENVIRONMENT'],
+   ['core-zero-violated','ZERO_INVARIANT_NOT_PROVEN',r=>r.staleProposalsAccepted=1],
+   ['section49-zero-unknown','ZERO_INVARIANT_NOT_PROVEN',r=>r.section49ZeroCountMetrics.vacuous100Metrics=null],
+   ['zero-summary-mismatch','ZERO_INVARIANT_SUMMARY_MISMATCH',r=>r.section49ZeroCountInvariantViolations=1],
+   ['deployed-bytes-unverified','MACHINE_PROOF_NOT_PASSED',r=>r.deployedByteIdentity=false],
+   ['local-browser-unverified','MACHINE_PROOF_NOT_PASSED',r=>r.localChromiumAcceptance=false],
+   ['deployed-browser-unverified','MACHINE_PROOF_NOT_PASSED',r=>r.deployedChromiumAcceptance=false],
+   ['test-job-failed','PROOF_JOB_NOT_PASSED',r=>r.jobResults.test='failure'],
+   ['deploy-job-skipped','PROOF_JOB_NOT_PASSED',r=>r.jobResults.deploy='skipped'],
+   ['live-job-failed','PROOF_JOB_NOT_PASSED',r=>r.jobResults.live='failure'],
+   ['data-route-open','ROUTE_PROOF_NOT_PASSED',r=>r.dataRouteClosure='FAIL'],
+   ['iphone-not-accepted','PHYSICAL_IPHONE_ACCEPTANCE_REQUIRED',r=>r.actualIPhoneSafariAcceptance=false],
+   ['iphone-result-blocked','PHYSICAL_IPHONE_ACCEPTANCE_REQUIRED',r=>r.mobileAcceptanceResult='BLOCKED_ENVIRONMENT'],
+   ['wrong-deployment-origin','MOBILE_BUILD_BINDING_REQUIRED',r=>r.mobileAcceptanceOrigin='https://example.invalid'],
+   ['missing-performer','MOBILE_ATTRIBUTION_REQUIRED',r=>delete r.mobileAcceptancePerformer],
+   ['self-asserted-device','MOBILE_PHYSICAL_EVIDENCE_REQUIRED',r=>r.mobileAcceptanceEvidenceBasis='SELF_ASSERTED'],
+   ['open-visual-baseline','APPROVED_VISUAL_BASELINE_REQUIRED',()=>{},v=>v.status='OPEN'],
+   ['missing-specification-identity','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>delete r.specificationIdentity],
+   ['changed-registry-identity','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>r.registryIdentities.field.digest='0'.repeat(64)],
+   ['wrong-candidate','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>{r.commit='0'.repeat(40);r.mobileAcceptanceSourceCommit=r.commit;}],
+   ['trace-overstated-as-complete','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',overstate],
+   ['requirement-relabelled-proven','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>r.fullRequirementProofs.requirements[0].disposition='CONFORMANT_PROVEN'],
+   ['trace-relabelled-acceptance-condition','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>r.section49CoverageMetrics.normativeRequirementTraceCoverage.acceptanceCondition=true],
+   ['trace-figure-withheld','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>delete r.section49CoverageMetrics.normativeRequirementTraceCoverage],
+   ['trace-rows-withheld','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED',r=>delete r.normativeRequirementTrace]
+  ])refuse(name,code,mutate,mutateVisual);
+  assert.equal(gate(incompleteReport).accepted,true,'TRACE_AMENDMENT_SCOPE_ORACLE: the unmutated incomplete-trace report must remain accepted');
+  const nonObject=gate(null);assert.equal(nonObject.accepted,false);assert.equal(nonObject.blockers[0].code,'REPORT_REQUIRED');exercised.add('REPORT_REQUIRED');traceAmendmentCases.push('non-object-report:REPORT_REQUIRED');
+  assert.deepEqual([...exercised].sort(),['APPROVED_VISUAL_BASELINE_REQUIRED','CONTRADICTORY_METRIC_SUMMARY','CURRENT_EXECUTED_EVIDENCE_RECORD_REQUIRED','EXACT_COMMIT_REQUIRED','INVALID_OR_EMPTY_METRIC_UNIVERSE','MACHINE_PROOF_NOT_PASSED','MANDATORY_METRIC_INCOMPLETE','MANDATORY_METRIC_MISSING','METRIC_GROUP_REQUIRED','METRIC_IDS_DO_NOT_RECONCILE','METRIC_PROVENANCE_REQUIRED','MOBILE_ATTRIBUTION_REQUIRED','MOBILE_BUILD_BINDING_REQUIRED','MOBILE_PHYSICAL_EVIDENCE_REQUIRED','PHYSICAL_IPHONE_ACCEPTANCE_REQUIRED','PROOF_JOB_NOT_PASSED','REPORT_REQUIRED','ROUTE_PROOF_NOT_PASSED','WRONG_ACCEPTANCE_IDENTITY','ZERO_INVARIANT_NOT_PROVEN','ZERO_INVARIANT_SUMMARY_MISMATCH'],'TRACE_AMENDMENT_SCOPE_ORACLE: every other gate condition must remain exercised');
+  // The gate source names no blocker outside that exercised inventory.
+  const gateCodes=[...new Set([...finalSource.matchAll(/(?:fail\(|code:)'([A-Z0-9_]+)'/g)].map(match=>match[1]))].sort();
+  assert.deepEqual(gateCodes,[...exercised].sort(),'TRACE_AMENDMENT_SCOPE_ORACLE: gate blocker inventory differs from the exercised inventory');
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+ assert.equal(check(fixture).accepted,true,'TRACE_INFORMATIONAL_AMENDMENT_ORACLE: complete fixture failed after restoration');
+});
 
 // verified-site first authenticates the successful run, complete proof bundle,
 // runtime and exact Git tree. Its explicit promotion is then consumed by the
@@ -405,4 +507,4 @@ for(const prefix of ['deployed','reverified']){
 }
 const normativeCatalogConsumers=await verifyNormativeCatalogConsumers();
 const externalNormativeProof=await verifyExternalNormativeProof(normativeFixture);
-console.log(JSON.stringify({finalAcceptanceGate:'PASS',sourceSearchFixtureBudget,journeyJoinFaults,historicalProofSourceControls,normativeProofFixture:{sourceUniverse:normativeFixture.sourceUniverse,currentAtomicProof:normativeFixture.currentAtomicProof,syntheticConsumerControls:true},specificationIdentityCases,deploymentContractIdentityCases,normativeCatalogConsumers,externalNormativeProof,normativeContextApplicability,normativeProofCases,runtimeAdmissionConsumerControls,coverageMetrics:35,zeroInvariants:38,mutationsDetected,metricMasksRejected:true,missingProofRejected:true,deviceAndVisualAuthorityRequired:true,repairedFixtureAccepted:true,intakeMetricCases,intakeMetricFaults,staticEvidenceFaults,artifactFaults,regressionEvidenceFaults,artifactEvidenceLimit:'Wiring and report-derivation regression only; underlying intake behavior, actual deployed artifact publication and byte verification execute separately.'}));
+console.log(JSON.stringify({finalAcceptanceGate:'PASS',sourceSearchFixtureBudget,journeyJoinFaults,historicalProofSourceControls,normativeProofFixture:{sourceUniverse:normativeFixture.sourceUniverse,currentAtomicProof:normativeFixture.currentAtomicProof,syntheticConsumerControls:true},specificationIdentityCases,deploymentContractIdentityCases,normativeCatalogConsumers,externalNormativeProof,normativeContextApplicability,normativeProofCases,runtimeAdmissionConsumerControls,coverageMetrics:34,informationalTraceMetrics:1,zeroInvariants:38,mutationsDetected,metricMasksRejected:true,missingExecutedEvidenceRejected:true,incompleteRequirementTraceAccepted:true,requirementTraceOverstatementRejected:true,traceAmendmentCases,deviceAndVisualAuthorityRequired:true,repairedFixtureAccepted:true,intakeMetricCases,intakeMetricFaults,staticEvidenceFaults,artifactFaults,regressionEvidenceFaults,artifactEvidenceLimit:'Wiring and report-derivation regression only; underlying intake behavior, actual deployed artifact publication and byte verification execute separately.'}));

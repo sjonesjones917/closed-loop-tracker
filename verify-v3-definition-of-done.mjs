@@ -5,7 +5,21 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {selectExecutionReport} from './execution-report.mjs';
 import {applyAvailableExecutedEvidence,currentOwnerReport,readExecutionReceipts} from './verification-evidence.mjs';
-import {verificationCatalog} from './verification-evidence-catalog.mjs';
+import {verificationCatalog,zeroCatalog} from './verification-evidence-catalog.mjs';
+import {CORE_ZERO_KEYS,SECTION49_ZERO_KEYS} from './final-acceptance.mjs';
+// ZERO_COUNT_SOURCE_REGRESSION: a required zero count can leave unknown only through a registered executed
+// check. Stage 04 repeat-intent and implementation-only instructions each have one measured source. No
+// measurement of unrequested unrelated visual changes exists, so that count must stay unknown rather than
+// be given a source that does not measure it.
+{
+  const unsourced=[...CORE_ZERO_KEYS,...SECTION49_ZERO_KEYS].filter(key=>!(zeroCatalog[key]?.checkIds?.length>0));
+  assert.deepEqual(unsourced,['unrequestedUnrelatedVisualChanges'],'ZERO_COUNT_SOURCE_ORACLE: the required zero counts without a registered executed source changed.');
+  for(const [key,suite,ids]of [['stage04RequestsToRepeatAcceptedUserIntent','verify-one-time-intent-intake.mjs',['stage04.no-repeat-intent-request','stage04.repeat-intent-mutant-detected']],['implementationOnlyInstructionsInStagePrompts','verify-prompt-file-identity.mjs',['prompt.implementation-only-instructions-absent']]]){
+    assert.deepEqual(zeroCatalog[key].checkIds,ids,'ZERO_COUNT_SOURCE_ORACLE: the registered source of '+key+' changed.');
+    for(const id of ids)assert.equal(verificationCatalog[suite]?.checks.filter(row=>row.id===id&&row.violation===key).length,1,'ZERO_COUNT_SOURCE_ORACLE: '+id+' is not an executed check of '+suite+'.');
+    assert.match(zeroCatalog[key].populationDefinition,/not in this population/,'ZERO_COUNT_SOURCE_ORACLE: '+key+' does not state what its source leaves unmeasured.');
+  }
+}
 const read=path=>fs.readFileSync(new URL(path,import.meta.url),'utf8');
 const readIf=path=>{try{return read(path);}catch{return '';}};
 const schema=read('./workflow-schema.js'),runtime=read('./test-runtime.js'),worker=read('./test-worker.js'),engine=read('./workflow-engine.js'),prompt=read('./prompt-engine.js'),ingestion=read('./response-ingestion.js'),store=read('./project-store.js'),app=read('./app-core.js');

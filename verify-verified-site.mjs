@@ -395,7 +395,7 @@ try{
   assertLifecycleWorkflowCommand(workflow);cases.push('quarantine-owner-restored-workflow');
   assert.equal((workflow.match(/^          node build-test-project\.mjs$/gm)||[]).length,1,'CI_DUPLICATE_FIXTURE_ORACLE: retained fixture verification runs once');
   const conformancePosition=testWorkflow.indexOf('name: Validate complete conformance handoff');
-  for(const name of ['Stale project navigation and draft preservation','Verification routing and capability evidence','Startup and scrolling at phone and desktop sizes','Acceptance viewport regression and targeted layout fault','Local Chromium supporting paths'])assert.ok(conformancePosition>=0&&testWorkflow.indexOf('name: '+name)>conformancePosition,'CI_PROOF_ORDER_ORACLE: non-browser proof precedes '+name);
+  for(const name of ['Stale project navigation and draft preservation','Verification routing and capability evidence','Startup and scrolling at phone and desktop sizes','Acceptance viewport regression and targeted layout fault','Physical acceptance procedure regression with a synthetic local performer','Local Chromium supporting paths'])assert.ok(conformancePosition>=0&&testWorkflow.indexOf('name: '+name)>conformancePosition,'CI_PROOF_ORDER_ORACLE: non-browser proof precedes '+name);
   // Execute the early prompt entry point with the actual child-launch boundary
   // rejecting its former transitive browser call. The later browser gate still
   // owns the independently executable walkthrough and all its assertions.

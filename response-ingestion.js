@@ -214,6 +214,45 @@ function attachmentSlotPlan(project,envelope,promptRecord){
   if(envelope.responseType==='DATA_PROPOSAL'&&issued.some(slot=>slot.required&&!seen.has(slot.attachmentSlotId)))error('MISSING_REQUIRED_ATTACHMENT_DECLARATION','A successful response must declare every required issued output slot. Return a corrected response, or a truthful BLOCKED/EXECUTION_FAILED response if the output could not be produced.');
   return slots;
 }
+// A device or external service may add a duplicate-name suffix to the transport
+// name of a returned file ("name 2.txt", "name (1).txt"). The transport name is
+// a claim. The issued slot, the preserved response declaration bound to it, and
+// the application-computed byte size and digest establish the exact member, which
+// then keeps its declared canonical path. Any other rename, and a suffixed name
+// whose bytes differ, keeps its transport name and is refused by validation.
+const DUPLICATE_NAME_SUFFIX_FORMS=String.raw`(?: ?\([1-9][0-9]{0,3}\)|[ _-][1-9][0-9]{0,3}| copy(?: [1-9][0-9]{0,3})?| - Copy(?: \([1-9][0-9]{0,3}\))?)`;
+const DUPLICATE_NAME_SUFFIX=new RegExp('^'+DUPLICATE_NAME_SUFFIX_FORMS+'$'),DUPLICATE_SUFFIXED_NAME=new RegExp(DUPLICATE_NAME_SUFFIX_FORMS+String.raw`(?:\.[^/]*)?$`);
+function duplicateSuffixTransportName(transportName,declaredName){
+  if(typeof transportName!=='string'||typeof declaredName!=='string'||transportName.length<=declaredName.length)return false;
+  // The suffix sits at the end of the name or immediately before an extension.
+  for(let at=declaredName.length,first=declaredName.lastIndexOf('/')+1;at>first;at--){
+    if(at<declaredName.length&&declaredName[at]!=='.')continue;
+    const head=declaredName.slice(0,at),tail=declaredName.slice(at);
+    if(transportName.startsWith(head)&&transportName.endsWith(tail)&&DUPLICATE_NAME_SUFFIX.test(transportName.slice(head.length,transportName.length-tail.length)))return true;
+  }
+  return false;
+}
+function returnedSlotFilename(project,{rawResponseId,attachmentSlotId,transportName,byteSize,sha256}={}){
+  // A name with no suffix form needs no slot plan: it is exact or it is refused.
+  if(typeof transportName!=='string'||!DUPLICATE_SUFFIXED_NAME.test(transportName))return transportName;
+  try{
+    const raw=findRaw(project,rawResponseId);
+    if(!raw||typeof attachmentSlotId!=='string'||!attachmentSlotId||hash.rawResponseSha256(raw.completeRawResponse)!==raw.sha256)return transportName;
+    const prompt=promptRecordFor(project,{instructionId:raw.promptInstructionId}),slot=attachmentSlotPlan(project,strictParse(raw.completeRawResponse,{limits:schema.responseResourceLimitsForPrompt(prompt),responseContract:true}),prompt).find(row=>row.attachmentSlotId===attachmentSlotId);
+    if(!slot||!duplicateSuffixTransportName(transportName,slot.filename)||!Number.isSafeInteger(byteSize)||byteSize!==slot.byteSize||!/^[0-9a-f]{64}$/.test(String(sha256))||sha256!==String(slot.sha256||'').toLowerCase()||slot.expectedDigest&&slot.expectedDigest!==sha256)return transportName;
+    hash.normalizeFilename(slot.filename,{allowPath:true});
+    return slot.filename;
+  }catch{return transportName;}
+}
+// The declared media type and the type a device reports are both claims; the
+// issued slot states what is allowed and the bytes are verified by size and
+// digest. The two claims conflict only where each names a specific, different
+// type: a device that reports no type (stored as application/octet-stream), a
+// parameter such as charset, or letter case is not a conflict.
+function mediaTypeClaimsAgree(declared,selected){
+  const claim=value=>{const essence=String(value??'').split(';')[0].trim().toLowerCase();return essence==='application/octet-stream'?'':essence;},left=claim(declared),right=claim(selected);
+  return !left||!right||left===right;
+}
 // Extracted ZIP members remain untrusted transport. The existing prompt,
 // response envelope and issued slots establish their exact logical mapping;
 // canonical proposal admission still runs separately after bytes commit.
@@ -653,7 +692,7 @@ function validateEnvelopeWithDiagnostics(project,envelope,{stage,promptRecord,ra
     if(mapped.length!==1){if(mapped.length>1||slot)issues.push(issue(mapped.length>1?'DUPLICATE_ATTACHMENT_SLOT':suppliedFiles.length?'ATTACHMENT_SLOT_REQUIRED':'MISSING_REQUIRED_ATTACHMENT',path,`Select exactly one returned file in the application slot for ${filename}. Filename or selection order alone cannot map a file.`));return;}
     const byName=mapped.filter(file=>String(file?.name??file?.filename??'')===filename);
     if(!byName.length){issues.push(issue('ATTACHMENT_FILENAME_MISMATCH',path,`The file selected in this slot must have filename ${filename}.`));return;}
-    const byType=byName.filter(file=>!mediaType||String(file?.type??file?.mediaType??'')===mediaType);if(!byType.length){issues.push(issue('ATTACHMENT_MEDIA_TYPE_MISMATCH',`${path}/mediaType`,`Supplied ${filename} media type does not match the declared value.`));return;}
+    const byType=byName.filter(file=>mediaTypeClaimsAgree(mediaType,file?.type??file?.mediaType));if(!byType.length){issues.push(issue('ATTACHMENT_MEDIA_TYPE_MISMATCH',`${path}/mediaType`,`Supplied ${filename} media type does not match the declared value.`));return;}
     const bySize=byType.filter(file=>Number(file?.size??file?.byteSize)===claimedSize);if(!bySize.length){issues.push(issue('ATTACHMENT_BYTE_SIZE_MISMATCH',`${path}/byteSize`,`Supplied ${filename} byte size does not match the declared value.`));return;}
     const match=bySize.find(file=>String(file?.sha256||'').toLowerCase()===claimedHash);if(!match){issues.push(issue('ATTACHMENT_SHA256_MISMATCH',`${path}/sha256`,`Supplied ${filename} SHA-256 does not match the declared value.`));return;}
     const artifactId=String(match.artifactId||match.id||'');if(!artifactId){issues.push(issue('UNRESOLVED_EVIDENCE_ATTACHMENT',path,'Verified supplied attachment has no canonical artifact identity.'));return;}
@@ -686,6 +725,7 @@ function validateEnvelopeWithDiagnostics(project,envelope,{stage,promptRecord,ra
     if(collection==='verification'&&typeof record?.fields?.VERIFIER_CONTEXT_ID==='string'){
       const independence=workflow.evaluateContextIndependence(project,{role:'VERIFICATION',iterationId:envelope.scope?.iterationId||envelope.scope?.confirmationIterationId,runId:record.relationships?.RUN_ID?.recordId||envelope.scope?.runId,verifierContextId:record.fields.VERIFIER_CONTEXT_ID});
       if(independence.code===schema.VERIFICATION_CONTEXT_CONTRACT.mismatchCode)issues.push(issue(independence.code,`${path}/fields/VERIFIER_CONTEXT_ID`,independence.reasons.join(' ')+' Use the independent verifier context supplied for the target run in the current manifest.'));
+      else if(independence.determination==='EXTERNALLY_SUPPORTED'&&String(promptRecord?.scope?.contextId||'').trim())issues.push(issue('VERIFIER_CONTEXT_UNREGISTERED',`${path}/fields/VERIFIER_CONTEXT_ID`,'The verifier context is neither the application-issued context for the target run nor its registered identifier. Use the application-issued verifier context from the current saved manifest.'));
     }
     // Stage 06 defines tests before candidate/product bytes necessarily exist.
     // Artifact availability is execution readiness owned by testExecutionPlan()/workflow gates.
@@ -837,7 +877,7 @@ function planProposal(project,envelope,{rawRecord,promptRecord,validationRecord,
     return saved.id;
   };
   const tempToCanonical={},applicationAllocations={};
-  for(const attachment of safe(envelope.attachments)){const match=safe(rawRecord.files).find(file=>String(file?.name??file?.filename??'')===String(attachment.filename||'')&&String(file?.type??file?.mediaType??'')===String(attachment.mediaType||'')&&Number(file?.size??file?.byteSize)===Number(attachment.byteSize)&&String(file?.sha256||'').toLowerCase()===String(attachment.sha256||'').toLowerCase());if(match&&attachment.temporaryKey)tempToCanonical[attachment.temporaryKey]={collection:'artifacts',id:String(match.artifactId||match.id)};}
+  for(const attachment of safe(envelope.attachments)){const match=safe(rawRecord.files).find(file=>String(file?.name??file?.filename??'')===String(attachment.filename||'')&&mediaTypeClaimsAgree(attachment.mediaType,file?.type??file?.mediaType)&&Number(file?.size??file?.byteSize)===Number(attachment.byteSize)&&String(file?.sha256||'').toLowerCase()===String(attachment.sha256||'').toLowerCase());if(match&&attachment.temporaryKey)tempToCanonical[attachment.temporaryKey]={collection:'artifacts',id:String(match.artifactId||match.id)};}
   const evidence=[];
   for(const source of safe(envelope.evidence)){
     const id=allocate('evidenceRecords',source.temporaryKey,source);
@@ -1411,7 +1451,7 @@ function answerHumanInput(project,answers,{operator='HUMAN_OPERATOR'}={}){
   const generated=createReplacementPrompt(next,target),generatedPromptIds=[generated.instructionId];workflow.addHistory(next,'HUMAN_INPUT_REQUESTS_ANSWERED',{answerCount:changed.length,inputVersion:version.version,requestIds:changed,generatedPromptIds});workflow.recalculate(next);return {project:next,version,answeredCount:changed.length,generatedPromptIds};
 }
 
-globalThis.closedLoopResponseIngestion=Object.freeze({version:'closed-loop-response-ingestion/6',proposalAccepted,TOP_LEVEL_KEYS,RECORD_KEYS,EVIDENCE_KEYS,QUESTION_KEYS,HUMAN_AUTHORITY_CANDIDATE_KEYS,ATTACHMENT_KEYS,ANSWER_TYPES,operationProvidesReference,strictParse,parsePreservedResponse,scanJsonAmbiguity,validateValue,validateHumanAnswer,validateEnvelope,validationAwaitsReturnedFiles,planProposal,proposalPreconditions,captureRaw,attachmentSlotPlan,validateInboundResponseArchive,bindAttachmentSlots,prepareCaptured,prepare,commit,prepareAcceptanceCandidate,validateAcceptanceCandidate,classifyHumanAuthorityCandidates,existingHumanAuthorityAnswer,restoredCandidateBinding,stagedResponseRecoveryStatus,stagedResponseCleanupStatus,acceptanceImpact,assertAcceptanceConfirmation,prepareStageContinuation,recoverInvalidSemanticReviews,correctHumanAuthorityCandidates,reject,abandon,answerHumanInput,findProposal,findReceipt,findRaw,findValidation});
+globalThis.closedLoopResponseIngestion=Object.freeze({version:'closed-loop-response-ingestion/6',proposalAccepted,TOP_LEVEL_KEYS,RECORD_KEYS,EVIDENCE_KEYS,QUESTION_KEYS,HUMAN_AUTHORITY_CANDIDATE_KEYS,ATTACHMENT_KEYS,ANSWER_TYPES,operationProvidesReference,strictParse,parsePreservedResponse,scanJsonAmbiguity,validateValue,validateHumanAnswer,validateEnvelope,validationAwaitsReturnedFiles,planProposal,proposalPreconditions,captureRaw,attachmentSlotPlan,returnedSlotFilename,validateInboundResponseArchive,bindAttachmentSlots,prepareCaptured,prepare,commit,prepareAcceptanceCandidate,validateAcceptanceCandidate,classifyHumanAuthorityCandidates,existingHumanAuthorityAnswer,restoredCandidateBinding,stagedResponseRecoveryStatus,stagedResponseCleanupStatus,acceptanceImpact,assertAcceptanceConfirmation,prepareStageContinuation,recoverInvalidSemanticReviews,correctHumanAuthorityCandidates,reject,abandon,answerHumanInput,findProposal,findReceipt,findRaw,findValidation});
 })();
 ;(()=>{
 'use strict';

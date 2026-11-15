@@ -14,11 +14,24 @@ import {downloadSyntheticHandoff} from './test-browser-handoff-authorization.mjs
 globalThis.dispatchEvent=()=>true;
 for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js'])createVerifierRuntime.loadScript(globalThis,fs.readFileSync(file,'utf8'),{filename:file});
 const schema=globalThis.closedLoopWorkflowSchema,engine=globalThis.closedLoopWorkflowEngine;
+// Controlling specification 39.12: every interactive target has a 44 by 44 CSS px hit area. The measured
+// population and the floor are the application's own Stage 30 measurement (measureMobileAcceptance in
+// app-core.js and the shared schema limits), so this layout check cannot drift from what the physical
+// acceptance measurement will count.
+const touchSelector=fs.readFileSync('app-core.js','utf8').match(/minimumTouchTargetPx:minimum\('([^']+)'/)?.[1];
+assert.ok(touchSelector&&touchSelector.split(',').includes('summary')&&touchSelector.split(',').includes('button')&&touchSelector.includes('input'),'CONTROL_SIZE_SELECTOR_ORACLE: the application touch-target population was not found in app-core.js');
+const touchLimits=schema.UI_ACCEPTANCE_REGISTRY.measurements,touchFloor=Math.max(touchLimits.minimumTouchTargetWidthPx,touchLimits.minimumTouchTargetHeightPx);
+assert.ok(Number.isFinite(touchFloor)&&touchFloor>=44,'CONTROL_SIZE_FLOOR_ORACLE: the shared touch-target floor is missing or below 44 CSS px');
+const controlSizes=`(()=>{const visible=node=>Boolean(node.getClientRects().length)&&getComputedStyle(node).visibility!=='hidden',rows=[...document.querySelectorAll(${JSON.stringify(touchSelector)})].filter(visible).map(node=>{const box=node.getBoundingClientRect();return {tag:node.tagName,id:node.id,type:node.getAttribute('type')||'',text:(node.getAttribute('aria-label')||node.innerText||'').trim().slice(0,40),width:box.width,height:box.height};});return {measured:rows.length,minimumPx:rows.length?Math.min(...rows.map(row=>Math.min(row.width,row.height))):null,undersized:rows.filter(row=>!(Math.min(row.width,row.height)>=${touchFloor}))};})()`;
+function assertControlSizes(value,label){
+ assert.ok(value?.measured>0,`CONTROL_SIZE_ORACLE ${label}: no visible interactive control was measured`);
+ assert.ok(value.minimumPx>=touchFloor&&value.undersized.length===0,`CONTROL_SIZE_ORACLE ${label}: interactive target below ${touchFloor} CSS px: ${JSON.stringify(value.undersized)}`);
+}
 const directory=path.resolve(process.env.ACCEPTANCE_VIEWPORT_EVIDENCE_DIR||'acceptance-viewport-evidence');
 fs.mkdirSync(directory,{recursive:true});
 const report={schema:'closed-loop-browser-cases/1',sourceCommit:process.env.GITHUB_SHA||null,basis:'SYNTHETIC_COUNTERPART_ACTUAL_BROWSER_CONTROLS_AND_FILES',physicalDeviceAcceptance:false,expected:'After input save, deep workflow reading, rejection/retry and committed acceptance, the sole next-action summary and its actual enabled primary control are fully visible and unobscured. Forward progress must not explicitly scroll upward. The assertion is not repaired by scrolling the test driver.',cases:[],complete:false};
 function persist(){fs.writeFileSync(path.join(directory,'acceptance-viewport.json'),JSON.stringify(report,null,2)+'\n');}
-const geometry=`(()=>{const summary=document.querySelector('#next-required-action'),control=summary?.querySelector('button,input,select'),box=node=>{if(!node)return null;const r=node.getBoundingClientRect(),s=getComputedStyle(node),x=Math.max(0,Math.min(innerWidth-1,r.left+r.width/2)),y=Math.max(0,Math.min(innerHeight-1,r.top+r.height/2)),front=document.elementFromPoint(x,y);return {id:node.id,tag:node.tagName,classes:node.className,rect:r.toJSON(),position:s.position,top:s.top,overflowX:s.overflowX,overflowY:s.overflowY,display:s.display,disabled:Boolean(node.disabled),visible:s.display!=='none'&&s.visibility!=='hidden',unobscured:Boolean(front&&(front===node||node.contains(front))),front:front?.id||front?.className||front?.tagName};};return {width:innerWidth,height:innerHeight,scrollX,scrollY,documentOverflow:document.documentElement.scrollWidth-innerWidth,summaryCount:document.querySelectorAll('#next-required-action').length,summary:box(summary),control:box(control),ancestors:[...function*(n){for(let p=n?.parentElement;p;p=p.parentElement)yield p}(summary)].map(box),header:box(document.querySelector('.app-header')),tabs:box(document.querySelector('.view-tabs')),focused:document.activeElement?.id,action:summary?.innerText,forwardScrollCalls:globalThis.__viewportScrollCalls||[]};})()`;
+const geometry=`(()=>{const summary=document.querySelector('#next-required-action'),control=summary?.querySelector('button,input,select'),box=node=>{if(!node)return null;const r=node.getBoundingClientRect(),s=getComputedStyle(node),x=Math.max(0,Math.min(innerWidth-1,r.left+r.width/2)),y=Math.max(0,Math.min(innerHeight-1,r.top+r.height/2)),front=document.elementFromPoint(x,y);return {id:node.id,tag:node.tagName,classes:node.className,rect:r.toJSON(),position:s.position,top:s.top,overflowX:s.overflowX,overflowY:s.overflowY,display:s.display,disabled:Boolean(node.disabled),visible:s.display!=='none'&&s.visibility!=='hidden',unobscured:Boolean(front&&(front===node||node.contains(front))),front:front?.id||front?.className||front?.tagName};};return {width:innerWidth,height:innerHeight,scrollX,scrollY,documentOverflow:document.documentElement.scrollWidth-innerWidth,summaryCount:document.querySelectorAll('#next-required-action').length,summary:box(summary),control:box(control),ancestors:[...function*(n){for(let p=n?.parentElement;p;p=p.parentElement)yield p}(summary)].map(box),header:box(document.querySelector('.app-header')),tabs:box(document.querySelector('.view-tabs')),focused:document.activeElement?.id,action:summary?.innerText,forwardScrollCalls:globalThis.__viewportScrollCalls||[],controls:${controlSizes}};})()`;
 function assertSurface(value,label){
  assert.equal(value.summaryCount,1,`${label}: the next action is missing or duplicated`);
  for(const [key,node]of [['summary',value.summary],['control',value.control]]){
@@ -32,6 +45,7 @@ function assertSurface(value,label){
 async function observe(browser,row,label){
  await browser.settle();const value=await browser.evaluate(geometry);row.observations.push({label,value});persist();
  try{assertSurface(value,label);}catch(error){row.failures.push(String(error.message));}
+ try{assertControlSizes(value.controls,label);}catch(error){row.failures.push(String(error.message));}
  return value;
 }
 async function instruction(browser){
@@ -107,6 +121,36 @@ try{
     }
     await browser.evaluate(`(()=>{for(const [node,value]of [[document.body,${JSON.stringify(originalBody)}],[document.querySelector('#screen'),${JSON.stringify(originalScreen)}]]){if(value===null)node.removeAttribute('style');else node.setAttribute('style',value);}dispatchEvent(new Event('scroll'));})()`);
    }
+   // Control-size sweep with the application's own rule: every other project view, the opened Project
+   // actions menu and the Stage 30 acceptance panel, each also with every disclosure in the page body
+   // opened. Opening is driver state only; nothing is saved and the starting stage is restored.
+   const sweepStage=await browser.evaluate(`document.querySelector('#stage-picker')?.value||'1'`),openDisclosures=`(()=>{for(const node of document.querySelectorAll('main details'))node.open=true;return true;})()`;
+   const sizeScene=async label=>{await browser.settle();const value=await browser.evaluate(controlSizes);(row.controlSizes??=[]).push({label,...value});persist();try{assertControlSizes(value,label);}catch(error){row.failures.push(String(error.message));}return value;};
+   for(const view of ['Overview','Project','Records','Files','Release']){await browser.click(`[data-view="${view}"]`);await sizeScene(view+' view');await browser.evaluate(openDisclosures);await sizeScene(view+' view, disclosures opened');}
+   await browser.click('#project-actions-toggle');await browser.evaluate(`(()=>{document.querySelector('#backup-protection').open=true;return true;})()`);await sizeScene('Project actions and Backup password opened');
+   await browser.evaluate(`(()=>{document.querySelector('#backup-protection').open=false;return true;})()`);await browser.click('#project-actions-toggle');
+   await browser.click('[data-view="Workflow"]');await browser.fill('#stage-picker',30);await sizeScene('Stage 30 acceptance panel');
+   if(!await browser.evaluate(`[...document.querySelectorAll('#mobile-acceptance-panel button,#mobile-acceptance-panel input,#mobile-acceptance-panel textarea,#mobile-acceptance-panel summary')].some(node=>node.getClientRects().length>0)`))row.failures.push('CONTROL_SIZE_ORACLE Stage 30 acceptance panel: the acceptance panel showed no control to measure');
+   await browser.evaluate(openDisclosures);await sizeScene('Stage 30 acceptance panel, disclosures opened');
+   await browser.fill('#stage-picker',sweepStage);
+   // The sharing review holds the workflow's native checkboxes. It is opened from the instruction
+   // tools and closed again without a decision; nothing is authorized or saved.
+   await browser.evaluate(openDisclosures);
+   if(await browser.evaluate(`document.querySelector('#review-handoff')?.disabled!==false`)){await browser.fill('#stage-picker',1);await browser.evaluate(openDisclosures);}
+   await browser.click('#review-handoff');await sizeScene('Workflow, sharing review open');
+   if(!await browser.evaluate(`[...document.querySelectorAll('#handoff-review input[type="checkbox"]')].some(node=>node.getClientRects().length>0)`))row.failures.push('CONTROL_SIZE_ORACLE Workflow, sharing review open: the sharing review showed no checkbox to measure');
+   await browser.click('#close-handoff-review');await browser.fill('#stage-picker',sweepStage);
+   // One targeted mutation of a single real control. The oracle must name exactly that control; the exact
+   // inline declaration is restored even when the mutation test fails.
+   const summaryStyle=await browser.evaluate(`document.querySelector('#history-control>summary').getAttribute('style')`);
+   try{
+    await browser.evaluate(`(()=>{const node=document.querySelector('#history-control>summary');node.style.setProperty('min-height','0','important');node.style.setProperty('height','${touchFloor-1}px','important');return true;})()`);
+    const fault=await browser.evaluate(controlSizes);let detected=false;
+    try{assertControlSizes(fault,'Undersized control mutation');}catch(error){detected=/CONTROL_SIZE_ORACLE/.test(error.message)&&fault.undersized.length===1&&fault.undersized[0].tag==='SUMMARY'&&fault.undersized[0].height===touchFloor-1;}
+    row.faults.push({fault:'UNDERSIZED_INTERACTIVE_CONTROL',detected,actual:fault});assert.ok(detected,'FAULT_DETECTION_GAP: undersized-control mutation escaped the control-size oracle');
+   }finally{await browser.evaluate(`(()=>{const node=document.querySelector('#history-control>summary'),value=${JSON.stringify(summaryStyle)};if(value===null)node.removeAttribute('style');else node.setAttribute('style',value);return true;})()`);}
+   await sizeScene('After restoring control size');
+   await browser.fill('#stage-picker',sweepStage);
    assert.equal(browser.exceptions().length,0,'Runtime exception or browser dialog');
   }catch(error){
    row.failures.push(String(error.stack||error));
