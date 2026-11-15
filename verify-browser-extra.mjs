@@ -480,19 +480,25 @@ async function main(){
   const firstWrite=await evalValue(cdp,`(async()=>{const p=(await closedLoopProjectStore.readAll()).find(x=>x.job?.JOB_ID===${JSON.stringify(sharedJob)});p.browserCasWinner='TAB1';return closedLoopProjectStore.writeProject(p,{expectedProjectRevision:${Number(starting.revision)}}).catch(e=>({__error:e.code||e.message}));})()`);
   assert(!firstWrite?.__error,'First CAS writer unexpectedly failed.');
   const staleAttempt=await evalValue(tab2,`(async()=>{const p=(await closedLoopProjectStore.readAll()).find(x=>x.job?.JOB_ID===${JSON.stringify(sharedJob)});p.browserCasWinner='TAB2';try{await closedLoopProjectStore.writeProject(p,{expectedProjectRevision:${Number(starting.revision)}});return {accepted:true};}catch(e){return {accepted:false,code:e.code||'',message:e.message};}})()`);
-  assert(staleAttempt?.accepted===false&&staleAttempt.code==='STALE_PROJECT_REVISION','Second-tab stale project revision was accepted.');tab2.close();
-  // Disconnecting DevTools does not restore the operator's original tab.
+  assert(staleAttempt?.accepted===false&&staleAttempt.code==='STALE_PROJECT_REVISION','Second-tab stale project revision was accepted.');
+  // The second tab stays open: disconnecting DevTools neither closes it nor
+  // restores the operator's original tab. Restoring the operator hides it,
+  // and a hidden tab saves its view through its own storage worker. Its History
+  // commit must settle before the operator continues, or the operator's next
+  // write is refused as STALE_HISTORY_REVISION by that other tab's change.
+  const secondTabSamples=Number(await evalValue(tab2,`closedLoopOperationLatencyEvidence().totalSamples`));
   // Keep the real click/acceptance path in the foreground after the CAS probe;
   // otherwise Chrome throttles cooperative hash timers in the hidden page.
   const beforeOperatorRestore=await evalValue(cdp,`document.visibilityState`);
   await cdp.send('Page.bringToFront');
   await waitExpr(cdp,`document.visibilityState==='visible'`);
+  await waitExpr(tab2,`document.visibilityState==='hidden'&&closedLoopOperationLatencyEvidence().samples.some(sample=>sample.sequence>${secondTabSamples}&&sample.kind==='storage'&&sample.label==='Saving draft and view')`);tab2.close();
   console.log(JSON.stringify({operatorTabRestored:true,beforeVisibility:beforeOperatorRestore,afterVisibility:await evalValue(cdp,`document.visibilityState`)}));
 
   finishScenario("two-tab-cas",{executions:1});
   console.log('extra:storage-failure-rollback');
-  const rollback=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,jobId=${JSON.stringify(sharedJob)},before=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId),revision=before.revision;const candidate=structuredClone(before);candidate.injectedFailureMarker='MUST_NOT_COMMIT';globalThis.__closedLoopStorageFault='during-project-write';let failed=false;try{await store.writeProject(candidate,{expectedProjectRevision:revision});}catch(e){failed=e.code==='INJECTED_STORAGE_FAILURE';}finally{delete globalThis.__closedLoopStorageFault;}const after=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId);return {failed,revisionSame:after.revision===revision,markerAbsent:after.injectedFailureMarker===undefined};})()`);
-  assert(rollback?.failed&&rollback.revisionSame&&rollback.markerAbsent,'Injected IndexedDB project-write failure produced a partial commit.');
+  const rollback=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,jobId=${JSON.stringify(sharedJob)},before=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId),revision=before.revision;const candidate=structuredClone(before);candidate.injectedFailureMarker='MUST_NOT_COMMIT';globalThis.__closedLoopStorageFault='during-project-write';let failed=false,code=null,message=null;try{await store.writeProject(candidate,{expectedProjectRevision:revision});}catch(e){failed=e.code==='INJECTED_STORAGE_FAILURE';code=e.code||null;message=String(e.message||e);}finally{delete globalThis.__closedLoopStorageFault;}const after=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId);return {failed,revisionSame:after.revision===revision,markerAbsent:after.injectedFailureMarker===undefined,code,message,revision,afterRevision:after.revision};})()`);
+  assert(rollback?.failed&&rollback.revisionSame&&rollback.markerAbsent,'Injected IndexedDB project-write failure produced a partial commit. Observed: '+JSON.stringify(rollback));
 
   finishScenario("storage-failure-rollback",{executions:1});
   console.log('extra:transaction-mutator-lifetime');
