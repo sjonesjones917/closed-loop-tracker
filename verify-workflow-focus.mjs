@@ -23,6 +23,16 @@ vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=fal
  current=fixture.project;engine=fixture.engine;projectStore=fixture.store;persistReplacement=async next=>{await fixture.commit(next);current=next;};downloadBlob=fixture.download;recordMobileExport=fixture.mobile;render=fixture.render;
  try{return await runOperatorAction('Preparing and exporting pre-delivery backup',exportPreDeliveryCheckpoint);}finally{({current,engine,projectStore,persistReplacement,downloadBlob,recordMobileExport,render}=previous);}
 },answers:async()=>{const previous={current,ingestion};current={projectData:{humanInputRequests:[]}};ingestion={answerHumanInput(){throw Object.assign(new Error('Correct the required answer.'),{requestId:'REQUIRED-ANSWER'});}};try{await saveHumanAnswers();}finally{({current,ingestion}=previous);}},capture:fn=>{captureCurrentView=fn;},storage:withStorageActivity,focus:focusAfterAction,prompt:setPromptExpanded,run:runOperatorAction,fail:reportActionFailure,announce,retry:async()=>{const previous={current,savePromptRecord,render,selectedOperation};current={job:{JOB_ID:'FOCUS-DISPOSABLE'},activeStage:1};savePromptRecord=async()=>{};render=()=>{};selectedOperation=()=> 'COMPLETE';try{await prepareReplacementAttempt();await Promise.resolve();}finally{({current,savePromptRecord,render,selectedOperation}=previous);}},accept:async fixture=>{const previous={current,engine,recordMobileOperation,render,replacementReview};current=fixture.project;engine=fixture.engine;recordMobileOperation=async()=>{};render=()=>{};replacementReview={};try{await finishAcceptedProposal({proposalId:'P1',rawResponseId:'R1',stage:1,continuationInstructionId:null});}finally{({current,engine,recordMobileOperation,render,replacementReview}=previous);}}};})();`,c,{filename:'app-core.js'});
+// Saved result headings are rendered from canonical native receipts, not pending worker output.
+{
+ const rows=[{id:'NATIVE-1',stage:22,source:'APPLICATION_TEST_RUNTIME',fields:{RESULT:'SATISFIED'}}],seen=[];
+ const r=vm.createContext({current:{},engine:{records:(_p,family,options)=>family==='deterministicResults'&&options.stage===22?rows:[],recordId:row=>row.id,recordValue:()=>'',effectiveDetermination:()=> 'UNDETERMINED'},details:(title,value,open,projectRow)=>{seen.push({title,open,rows:value.map(projectRow)});return 'saved result details';}});
+ vm.runInContext(source.slice(source.indexOf('function nativeResultMarkup('),source.indexOf('function acceptedStageMarkup(')),r);
+ assert.match(vm.runInContext('nativeResultMarkup(22)',r),/id="native-result-heading" tabindex="-1"/,'NATIVE_RESULT_RENDER_ORACLE: missing saved result heading');
+ assert.equal(seen[0].rows[0].determination,'UNDETERMINED');assert.equal(seen[0].open,true);
+ assert.equal(vm.runInContext('nativeResultMarkup(24)',r),'');
+ cases.push({caseId:'NATIVE-RESULT-RENDERED-FROM-SAVED-RECEIPTS',result:'PASS'});
+}
 async function paint(){for(let i=0;i<3;i++){frames.splice(0).forEach(fn=>fn());await Promise.resolve();}}
 const target=element('visible-next-control');c.ui.focus(target);
 assert.deepEqual(calls.filter(x=>x.type==='scroll'),[],'FOCUS_VISIBLE_ORACLE: an already visible next action must not scroll.');
@@ -230,7 +240,7 @@ for(const outcome of ['success-clipped','success-visible','first-commit-failure'
 for(const stage of [22,24])for(const count of [1,3])for(const outcome of ['success','runtime-failure','commit-failure']){
  frames.length=0;calls.length=0;
  const project=c.closedLoopCore.createBlankState('NATIVE-FOCUS-'+stage+'-'+count+'-'+outcome);project.activeStage=stage;project.job.CURRENT_STAGE='STAGE '+stage;
- const rect={top:920,bottom:1121,width:373,height:201},next=element('next-required-action',rect);next.tagName='DIV';nodes.set('#next-required-action',next);
+ const rect={top:920,bottom:1121,width:373,height:201},next=element('native-result-heading',rect);next.tagName='DIV';nodes.set('#native-result-heading',next);
  next.scrollIntoView=options=>{calls.push({type:'scroll',id:next.id,options});const distance=Math.max(0,rect.bottom-c.innerHeight);rect.top-=distance;rect.bottom-=distance;};
  c.window.scrollBy=options=>{calls.push({type:'residual-scroll',id:next.id,options});rect.top-=options.top;rect.bottom-=options.top;};
  let releaseWorker,releaseCommit,executed=0,commits=0,renders=0,submittedResults=0;
@@ -248,8 +258,8 @@ for(const stage of [22,24])for(const count of [1,3])for(const outcome of ['succe
    // Geometry changes after the first post-completion placement frame.
    frames.splice(0).forEach(fn=>fn());await Promise.resolve();rect.top=651.21875;rect.bottom=852.21875;await paint();
    assert.equal(renders,1);assert.equal(commits,1);assert.equal(submittedResults,count);assert.equal(executed,count);
-   assert.equal(calls.filter(x=>x.type==='focus').at(-1)?.id,next.id,'NATIVE_RESULT_NEXT_ACTION_ORACLE: committed native results must expose the required next action.');
-   assert.ok(rect.top>=0&&rect.bottom<=c.innerHeight,'NATIVE_RESULT_NEXT_ACTION_ORACLE: the next action must remain visible after layout settles.');
+   assert.equal(calls.filter(x=>x.type==='focus').at(-1)?.id,next.id,'NATIVE_RESULT_HEADING_ORACLE: committed native results must focus the saved result heading.');
+   assert.ok(rect.top>=0&&rect.bottom<=c.innerHeight,'NATIVE_RESULT_HEADING_ORACLE: the result heading must remain visible after layout settles.');
    assert.ok(calls.filter(x=>x.type==='residual-scroll').every(x=>x.options.top>=0),'Native-result forward progress cannot move upward.');
   }else{
    await paint();assert.equal(renders,0);assert.equal(calls.filter(x=>x.type==='focus').at(-1)?.id,'operation-error','A failed native operation must expose recovery, not successful next-action feedback.');
@@ -260,7 +270,7 @@ for(const stage of [22,24])for(const count of [1,3])for(const outcome of ['succe
   }
   cases.push({caseId:'FOCUS-NATIVE-RESULT-COMPLETION',stage,count,outcome,result:'PASS',actualBrowser:false,executed,commits,renders});
  }catch(error){retryFailures.push(String(error.stack||error));cases.push({caseId:'FOCUS-NATIVE-RESULT-COMPLETION',stage,count,outcome,result:'FAIL',error:String(error.stack||error)});}
- finally{releaseWorker();releaseCommit();frames.length=0;calls.length=0;nodes.delete('#next-required-action');delete c.window.scrollBy;}
+ finally{releaseWorker();releaseCommit();frames.length=0;calls.length=0;nodes.delete('#native-result-heading');delete c.window.scrollBy;}
 }
 // The deferred target's scroll placement precedes the action's final view
 // capture, using the production capture owner. That capture saves the placed
