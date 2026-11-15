@@ -86,6 +86,51 @@ function stage04SerializedFixture(runtime,fixtureRuntime,jobId){
   if([1,2].includes(stage)&&schema.STAGE_OPERATION_REGISTRY[stage+':'+operation].executorClass==='EXTERNAL_AGENT')assert.equal(actual,operation,'SELECTED_OPERATION_HANDOFF_ORACLE: permitted earlier-stage operation has no handoff');
   results.push({stage,operation,exportedOperation:actual,acceptedStatePreserved:true,result:'PASS'});
  }
+ // Specification 39.1 and 39.11: the heading, the state strip and the one handoff control name the same next step. The
+ // engine has no "export first" state, so before the current instruction package of an unfinished stage is exported the
+ // displayed request is headed by that export; afterwards it asks for the response and the control says the files were
+ // already exported. The engine's own action is unchanged. The export observation is synthetic: the same reservation
+ // transition and history event the application's export record writes, with no browser download.
+ const exportFirst=appSource=>{
+  const fresh=stage02AcceptanceFixture(fixtureRuntime,'EXPORT-FIRST-ACTION'),engineAction=JSON.stringify(engine.operationalNextAction(fresh,3));
+  assert.ok(engine.currentWorkflowStage(fresh)===3&&JSON.parse(engineAction).actionType==='SELECT_RESPONSE_JSON_FILE'&&JSON.parse(engineAction).heading==='Select the final response JSON file','EXPORT_FIRST_FIXTURE_ORACLE');
+  const observed=project=>{const html=appMarkup(runtime,engine.clone(project),{source:appSource}),start=html.indexOf('id="next-required-action"'),end=html.indexOf('next-action-details',start);assert.ok(start>=0&&end>start,'EXPORT_FIRST_FIXTURE_ORACLE');const panel=html.slice(start,end);return {heading:panel.match(/<h2 class="section-title">([^<]*)<\/h2>/)?.[1]??null,strip:html.match(/<div class="stage-action-strip"><span>[^<]*<\/span><span>([^<]*)<\/span>/)?.[1]??null,control:panel.match(/<button class="primary" id="next-export-prompt-file" data-operation="COMPLETE" type="button">([^<]*)<\/button>/)?.[1]??null};};
+  const beforeExport={heading:'Export the Stage 03 files',strip:'Export the Stage 03 files',control:'Export stage files'};
+  assert.deepEqual(observed(fresh),beforeExport,'EXPORT_FIRST_ACTION_ORACLE: no instruction saved');
+  const saved=engine.clone(fresh),record=fixtureRuntime.prompts.reserveAndBuildPromptRecord(saved,3,{operation:'COMPLETE'},{owningTabInstance:'SYNTHETIC_EXPORT_FIRST'}).prompt;
+  assert.deepEqual(observed(saved),beforeExport,'EXPORT_FIRST_ACTION_ORACLE: instruction saved, not exported');
+  const exported=engine.clone(saved),reservation=engine.safe(exported.projectData.operationReservations).find(row=>engine.recordId(row,'operationReservations')===record.operationReservationId);assert.ok(reservation,'EXPORT_FIRST_FIXTURE_ORACLE');
+  engine.transitionOperationReservation(reservation,'EXPORTED');engine.addHistory(exported,'INSTRUCTION_PACKAGE_EXPORTED',{stage:3,promptId:record.instructionId,packageId:record.packageId,operationReservationId:record.operationReservationId,projectRevision:exported.revision,basis:'APPLICATION_DOWNLOAD_ACTION'});
+  assert.deepEqual(observed(exported),{heading:'Select the final response JSON file',strip:'Select the final response JSON file',control:'Export stage files again'},'EXPORT_FIRST_ACTION_ORACLE: instruction package exported');
+  // A finished stage is not headed by an export of its own files, and the engine action is read, never rewritten.
+  const finished=engine.clone(exported);finished.activeStage=2;assert.notEqual(observed(finished).heading,'Export the Stage 02 files','EXPORT_FIRST_ACTION_ORACLE: finished stage');
+  assert.equal(JSON.stringify(engine.operationalNextAction(fresh,3)),engineAction,'EXPORT_FIRST_ENGINE_ACTION_ORACLE');
+ };
+ exportFirst(app);
+ for(const [id,oracle,before,after] of [
+  ['select-heading-before-export','EXPORT_FIRST_ACTION_ORACLE: no instruction saved',"&&current.stages?.[stage]?.gate?.complete!==true?{...action,heading:","&&false?{...action,heading:"],
+  ['export-fact-not-shown','EXPORT_FIRST_ACTION_ORACLE: instruction package exported',"if(stageFilesAlreadyExported(stage))return {...action,stageFilesExported:true};","if(false)return {...action,stageFilesExported:true};"],
+  ['export-control-does-not-say-again','EXPORT_FIRST_ACTION_ORACLE: instruction package exported',"type=\"button\">Export stage files${action.stageFilesExported?' again':''}</button>`:withPrimaryButton&&action.primaryButton?","type=\"button\">Export stage files</button>`:withPrimaryButton&&action.primaryButton?"]
+ ]){assert.equal(app.split(before).length-1,1,'EXPORT_FIRST_FAULT_ANCHOR_ORACLE: '+id);assert.throws(()=>exportFirst(app.replace(before,after)),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes(oracle),'EXPORT_FIRST_INTENDED_FAULT_ORACLE: '+id);}
+ // Specification 10.1: only the committed instruction is controlling, and the pane must not claim more than it shows. An
+ // unsaved preview has no reservation, package or nonce and differs from the instruction that is exported, so it is
+ // labelled unsaved and never authoritative; the saved instruction, whose exact text the export writes to
+ // instruction.txt, is labelled saved; a step without an external instruction says that none is exported.
+ const previewLabel=appSource=>{
+  const fresh=stage02AcceptanceFixture(fixtureRuntime,'PREVIEW-LABEL'),meta=project=>appMarkup(runtime,engine.clone(project),{source:appSource}).match(/<span class="prompt-meta">([^<]*)<\/span>/)?.[1]??'',label=project=>meta(project).match(/^[\d,.\s]+ characters · (.+)$/)?.[1]??null;
+  const saved=engine.clone(fresh),record=fixtureRuntime.prompts.reserveAndBuildPromptRecord(saved,3,{operation:'COMPLETE'},{owningTabInstance:'SYNTHETIC_PREVIEW_LABEL'}).prompt,later=engine.clone(fresh);later.activeStage=10;
+  assert.ok(record.prompt&&schema.STAGE_OPERATION_REGISTRY['10:FREEZE'].executorClass==='APPLICATION','PREVIEW_LABEL_FIXTURE_ORACLE');
+  for(const project of [fresh,saved,later])assert.doesNotMatch(meta(project),/authoritative/i,'PREVIEW_LABEL_ORACLE: no pane is labelled authoritative');
+  assert.equal(label(fresh),'unsaved preview, not the exported instruction','PREVIEW_LABEL_ORACLE: unsaved');
+  assert.equal(label(saved),'saved controlling instruction','PREVIEW_LABEL_ORACLE: saved');
+  assert.equal(label(later),'no instruction is exported for this step','PREVIEW_LABEL_ORACLE: no instruction');
+ };
+ previewLabel(app);
+ for(const [id,oracle,before,after] of [
+  ['unsaved-preview-labelled-authoritative','PREVIEW_LABEL_ORACLE: no pane is labelled authoritative',"'unsaved preview, not the exported instruction'}</span>","'authoritative instruction preview'}</span>"],
+  ['saved-instruction-labelled-unsaved','PREVIEW_LABEL_ORACLE: saved',"${savedPrompt?'saved controlling instruction':","${false?'saved controlling instruction':"],
+  ['local-step-labelled-as-preview','PREVIEW_LABEL_ORACLE: no instruction',"locked||applicationOnlyInteraction?'no instruction is exported for this step':","false?'no instruction is exported for this step':"]
+ ]){assert.equal(app.split(before).length-1,1,'PREVIEW_LABEL_FAULT_ANCHOR_ORACLE: '+id);assert.throws(()=>previewLabel(app.replace(before,after)),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes(oracle),'PREVIEW_LABEL_INTENDED_FAULT_ORACLE: '+id);}
  console.log(JSON.stringify({caseId:'SELECTED_OPERATION_HANDOFF',synthetic:true,actualBrowser:false,results}));
 }
 

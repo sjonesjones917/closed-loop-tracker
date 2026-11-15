@@ -191,6 +191,7 @@ vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=fal
     health:fn=>{projectStore={storageHealth:fn};globalThis.closedLoopStorageHealth=null;paintStorageHealth();},
     refreshHealth:()=>refreshStorageHealth(),
     humanControls:stage=>{current=globalThis.closedLoopCore.createBlankState('SYNTHETIC-HUMAN-CONTROLS');return humanStageMarkup(stage,false);},
+    stageHelp:(action,stage,replacement=null)=>{current={job:{JOB_ID:'DISPOSABLE-UI'},activeStage:stage,stages:{[stage]:{status:'IN PROGRESS'}}};displayedStageAction=()=>action;(replacement?eval('('+replacement+')'):updateStageHelp)();},
     authorityControls:()=>{engine=globalThis.closedLoopWorkflowEngine;ingestion=globalThis.closedLoopResponseIngestion;current=globalThis.closedLoopCore.createBlankState('SYNTHETIC-AUTHORITY-CONTROL');const original=pendingProposal;pendingProposal=()=>({changes:[],humanAuthorityCandidates:[{temporaryKey:'synthetic-human-answer',label:'Reported audience',value:'Field technicians'}]});try{return proposalMarkup(1);}finally{pendingProposal=original;}},
 
     history:available=>{projectStore={HISTORY_LIMITS:{maxCheckpoints:2048}};historyState={entries:[],undoId:available?'SAVED-PREVIOUS':null};historyBrowseState=null;recoveryProjects=[];quarantinedProjects=[];paintHistory();},
@@ -475,6 +476,53 @@ for(const [actionType,primaryButton,id,stage]of primaryControls){
  assert.ok(markup.includes('Advanced action details'),'Audit disclosure must be retained');
  cases.push({caseId:'UI-WORKFLOW-PRIMARY-'+actionType,stage,control:id,...(recoveryScope?{primaryButton}:{}),uniqueControl:true,beforeLongDetails:true,result:'PASS'});
 }
+// The export control reads the displayed action's structured export fact at both of its sites: it says the stage
+// files were already exported only when the displayed action records that, and never from a button label.
+for(const [actionType,primaryButton,stage]of [['SELECT_RESPONSE_JSON_FILE','Select response JSON file',3],['CONTINUE_AGENT_CONVERSATION','Continue conversation',1],['EXTERNAL_AGENT_TOOL','Export instruction file',21]])for(const stageFilesExported of [false,true]){
+ const {markup}=context.ui.markup({actionType,primaryButton,stageFilesExported,heading:'Perform the current action',explanation:'Synthetic action.',operation:'COMPLETE',filesToSend:[],filesToWithhold:[],expectedReturnFiles:[]},stage);
+ assert.ok(markup.includes('id="next-export-prompt-file" data-operation="COMPLETE" type="button">Export stage files'+(stageFilesExported?' again':'')+'</button>'),'EXPORT_CONTROL_STATE_ORACLE: '+actionType+(stageFilesExported?' exported':' not exported'));
+}
+// "How to use this stage" follows the displayed structured action of the selected stage (specification 39.1 "What exact
+// files do I send?"; 39.3: an application action has "No external prompt or JSON handoff"). The hand-off steps are shown
+// only for an external hand-off, the only files listed are the ones that action names, and every other action gets one
+// line saying it is not a hand-off. Browser visibility of the static guide keeps its browser owner.
+{
+ const guide=fs.readFileSync('index.html','utf8'),opening='<div id="stage-handoff-help">',container=guide.indexOf(opening),localLine=guide.indexOf('<p id="stage-local-help" hidden></p>'),fileRow=guide.indexOf('<li id="stage-artifact-help" hidden></li>'),close=guide.indexOf('</p></div></div></details></div>',container);
+ assert.ok(container>=0&&guide.startsWith('<ol>',container+opening.length)&&localLine>=0&&localLine<container&&fileRow>container&&close>fileRow&&guide.split(opening).length===2,'STAGE_HELP_MARKUP_ORACLE');
+ for(const sentence of ['Export the current stage file package shown by the application.','Select the exact response.json file returned by the agent in the application'])assert.ok(guide.indexOf(sentence)>container&&guide.indexOf(sentence)<close,'STAGE_HELP_MARKUP_ORACLE: the hand-off steps must be inside the hand-off container');
+ const start=source.indexOf('function updateStageHelp(){'),end=source.indexOf('\n}\n',start)+2;assert.ok(start>=0&&end>start+2,'STAGE_HELP_OWNER_ORACLE');const owner=source.slice(start,end);
+ const stageHelp=(replacement,action,stage)=>{
+  const helpNodes=new Map(['stage-artifact-help','stage-handoff-help','stage-local-help'].map(id=>['#'+id,{id,hidden:id!=='stage-handoff-help',textContent:'',innerHTML:''}])),original=context.document.querySelector;
+  context.document.querySelector=selector=>helpNodes.get(selector)||original(selector);try{context.ui.stageHelp(action,stage,replacement);}finally{context.document.querySelector=original;}
+  const steps=helpNodes.get('#stage-handoff-help'),local=helpNodes.get('#stage-local-help'),files=helpNodes.get('#stage-artifact-help');return {steps:!steps.hidden,local:local.hidden?null:local.textContent,files:files.hidden?null:files.innerHTML};
+ };
+ const stageHelpFollowsAction=replacement=>{
+  const named=[{artifactId:'ARTIFACT-1',filename:'supplied <b>one</b>.txt',sha256:'a'.repeat(64),role:'STAGE_ARTIFACT'},{artifactId:'ARTIFACT-2',filename:'second.pdf'}];
+  for(const [actionType,stage]of [['CONTINUE_AGENT_CONVERSATION',1],['SELECT_RESPONSE_JSON_FILE',3],['AI_REVIEW',23],['EXTERNAL_AGENT_TOOL',21],['EXTERNAL_SYSTEM',22]]){
+   const withFiles=stageHelp(replacement,{actionType,heading:'Synthetic hand-off',filesToSend:named},stage),withoutFiles=stageHelp(replacement,{actionType,heading:'Synthetic hand-off',filesToSend:[]},stage);
+   assert.equal(JSON.stringify(withoutFiles),JSON.stringify({steps:true,local:null,files:null}),'STAGE_HELP_NAMED_FILES_ORACLE: '+actionType);
+   assert.equal(JSON.stringify(withFiles),JSON.stringify({steps:true,local:null,files:'<strong>Files the current action names for this hand-off.</strong> supplied &lt;b&gt;one&lt;/b&gt;.txt; second.pdf'}),'STAGE_HELP_HANDOFF_ORACLE: '+actionType);
+  }
+  for(const [actionType,stage]of [['RUN_APP_TESTS',22],['CALCULATE_RELEASE',27],['ATTACH_REQUIRED_FILES',28],['FREEZE_CANDIDATE',10],['HUMAN_INSPECTION',22],['REVIEW_PROPOSAL',3],['BLOCKED',12],['COMPLETE',30]]){
+   const observed=stageHelp(replacement,{actionType,heading:'Synthetic local action',filesToSend:named},stage);
+   assert.equal(observed.steps,false,'STAGE_HELP_LOCAL_ORACLE: '+actionType+' shows the hand-off steps');
+   assert.equal(observed.files,null,'STAGE_HELP_LOCAL_ORACLE: '+actionType+' lists files to send');
+   assert.ok(String(observed.local).startsWith('Current action: Synthetic local action. This action is not an external hand-off: do not export or send stage files and do not select a response file for it.'),'STAGE_HELP_LOCAL_ORACLE: '+actionType+' has no local line');
+  }
+  // A finished stage that requires nothing is not a hand-off, whatever action type it retains.
+  assert.equal(stageHelp(replacement,{actionType:'SELECT_RESPONSE_JSON_FILE',completedStage:true,heading:'Stage 02 is complete',filesToSend:[]},2).steps,false,'STAGE_HELP_LOCAL_ORACLE: finished stage shows the hand-off steps');
+  // The finished stage keeps its re-export control, so its line must not tell the operator not to export.
+  assert.ok(!String(stageHelp(replacement,{actionType:'SELECT_RESPONSE_JSON_FILE',completedStage:true,heading:'Stage 02 is complete',filesToSend:[]},2).local).includes('do not export'),'STAGE_HELP_LOCAL_ORACLE: finished stage line contradicts its re-export control');
+ };
+ stageHelpFollowsAction(null);
+ for(const [id,oracle,before,after]of [
+  ['handoff-steps-for-a-local-action','STAGE_HELP_LOCAL_ORACLE: RUN_APP_TESTS shows the hand-off steps','if(steps)steps.hidden=!handoff;','if(steps)steps.hidden=false;'],
+  ['files-listed-for-a-local-action','STAGE_HELP_LOCAL_ORACLE: RUN_APP_TESTS lists files to send','names=action&&handoff?safe(action.filesToSend)','names=action?safe(action.filesToSend)'],
+  ['files-not-taken-from-the-action','STAGE_HELP_NAMED_FILES_ORACLE: CONTINUE_AGENT_CONVERSATION',"row.hidden=!names.length;","names.push('Any artifact that may be needed');row.hidden=!names.length;"],
+  ['file-name-markup-not-escaped','STAGE_HELP_HANDOFF_ORACLE: CONTINUE_AGENT_CONVERSATION',"${esc(names.join('; '))}","${names.join('; ')}"],
+  ['finished-stage-told-not-to-export','STAGE_HELP_LOCAL_ORACLE: finished stage line contradicts its re-export control',"action.completedStage?`Current action","false?`Current action"]
+ ]){assert.equal(owner.split(before).length-1,1,'STAGE_HELP_FAULT_ANCHOR_ORACLE: '+id);assert.throws(()=>stageHelpFollowsAction(owner.replace(before,after)),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes(oracle),'STAGE_HELP_INTENDED_FAULT_ORACLE: '+id);}
+}
 // Conditional independent review is selected by the production route owner,
 // even though the registered operation has the generic execution name. Use the
 // admitted archived fixture at its declared clock; these are presentation
@@ -555,15 +603,26 @@ context.ui.health(async()=>({persistent:false,migrationStatus:{status:'FAILED',m
 await context.ui.refreshHealth();assert.match(nodes.get('#storage-status').textContent,/migration needs recovery.*has not removed the original browser data/i,'MIGRATION_FAILURE_VISIBLE_ORACLE');
 cases.push({caseId:'UI-MIGRATION-FAILURE-STATUS',result:'PASS',actualBrowser:false,rawExportVerified:false});
 
-// Sibling labels must name their controls, including neighboring human-owned
-// stages and the reported-human-answer confirmation route. Actual fallback
-// typing, native control behavior and persistence have their browser owner.
-for(const stage of [10,20,28]){
- const html=context.ui.humanControls(stage),controls=[...html.matchAll(/<input\b[^>]*id="([^"]+)"[^>]*data-human-stage-field="([^"]+)"/g)];
- assert.equal(controls.length,context.closedLoopWorkflowSchema.humanStageFields(stage).length,'HUMAN_STAGE_CONTROL_POPULATION_ORACLE');
+// Sibling labels must name their controls, including the reported-human-answer
+// confirmation route. Stages 10, 20 and 28 record their human decisions through
+// their own registered controls (candidate freeze, baseline freeze, delivery
+// intent; specification 36 Stage 10/20 "through the RECORD_HUMAN_DECISION command",
+// Stage 28 "only from the exact current DELIVERY_CANDIDATE_SET_ID"). The generic
+// free-text editor, which no gate reads and whose saving reopens a completed
+// stage, is therefore not offered there; any control it did offer keeps its label.
+// Actual fallback typing, native control behavior and persistence have their browser owner.
+const genericHumanStageControls=render=>{const rows=[];for(const stage of [10,20,28]){
+ const html=render(stage),controls=[...html.matchAll(/<input\b[^>]*id="([^"]+)"[^>]*data-human-stage-field="([^"]+)"/g)];
+ assert.ok(context.closedLoopWorkflowSchema.humanStageFields(stage).length>0,'HUMAN_STAGE_CONTROL_FIXTURE_ORACLE: '+stage);
+ assert.equal(controls.length,0,'HUMAN_STAGE_CONTROL_POPULATION_ORACLE: '+stage);
+ assert.ok(!html.includes('data-human-stage-field')&&!html.includes('id="save-human-stage"'),'HUMAN_STAGE_CONTROL_POPULATION_ORACLE: '+stage);
  for(const [,id]of controls)assert.ok(html.includes('<label for="'+id+'">'),'HUMAN_STAGE_CONTROL_LABEL_ORACLE: '+stage);
- cases.push({caseId:'UI-HUMAN-STAGE-CONTROL-LABEL',stage,controls:controls.length,result:'PASS',actualBrowser:false});
-}
+ rows.push({caseId:'UI-HUMAN-STAGE-CONTROL-LABEL',stage,controls:controls.length,result:'PASS',actualBrowser:false});
+}return rows;};
+cases.push(...genericHumanStageControls(stage=>context.ui.humanControls(stage)));
+// Stage 01 keeps its intake panel, and the former generic editor is rejected by the population oracle.
+assert.match(context.ui.humanControls(1),/Human job intake/,'HUMAN_STAGE_INTAKE_RETAINED_ORACLE');
+assert.throws(()=>genericHumanStageControls(stage=>'<div class="panel"><div class="field"><label for="human-stage-'+stage+'-SYNTHETIC">Synthetic</label><input id="human-stage-'+stage+'-SYNTHETIC" data-human-stage-field="SYNTHETIC" value=""></div><button id="save-human-stage">Save human decision/input</button></div>'),/HUMAN_STAGE_CONTROL_POPULATION_ORACLE: 10/,'HUMAN_STAGE_CONTROL_INTENDED_FAULT_ORACLE');
 {
  const html=context.ui.authorityControls(),match=html.match(/<textarea\b[^>]*id="([^"]+)"[^>]*data-human-authority-confirmation="synthetic-human-answer"/);
  assert.ok(match,'HUMAN_AUTHORITY_CONTROL_ID_ORACLE');assert.ok(html.includes('<label for="'+match[1]+'">Reported audience</label>'),'HUMAN_AUTHORITY_CONTROL_LABEL_ORACLE');
@@ -582,9 +641,26 @@ const positiveControls=[
  ['backupExtensionByteRetention','test-backup-extension-byte-retention.mjs','verifyBackupExtensionByteRetention',{}],
  ['backupExtensionBindingControls','test-backup-extension-binding-controls.mjs','verifyBackupExtensionBindingControls',{}],
  ['responseStagingRecoveryUI','test-response-staging-recovery-ui.mjs','verifyResponseStagingRecoveryUI',{appSource:source}],
- ['operatorSafetyFeedback','test-operator-safety-feedback.mjs','verifyOperatorSafetyFeedback',{appSource:source}]
+ ['operatorSafetyFeedback','test-operator-safety-feedback.mjs','verifyOperatorSafetyFeedback',{appSource:source,withPanelFaults:true}]
 ];
 const controlJobs=positiveControls.map(([name,script,entry,options])=>({name,script,entry,options}));
+// Record and result panel presentations (the fault table is in test-operator-safety-feedback.mjs). They run inside the
+// positive operator safety control, in the runtime its unfaulted panels just passed in; each fault must end in an
+// assertion failure carrying its own oracle below.
+controlJobs[positiveControls.findIndex(([name])=>name==='operatorSafetyFeedback')].panelFaults=[
+ ['top-level-intent-count','STAGE01_PROPOSAL_INTENT_COUNT_ORACLE'],
+ ['diff-records-behind-toggles','PROPOSAL_DIFF_INLINE_VALUES_ORACLE'],
+ ['long-diff-starts-closed','PROPOSAL_DIFF_OPEN_ORACLE'],
+ ['regression-trusts-result-word','REGRESSION_PANEL_ENGINE_DETERMINATION_ORACLE'],
+ ['regression-definition-always-complete','REGRESSION_PANEL_DEFINITION_ORACLE'],
+ ['regression-panel-stage15-only','REGRESSION_PANEL_STAGE_ORACLE'],
+ ['agent-statement-unlabelled','AGENT_STATEMENT_LABEL_ORACLE'],
+ ['native-results-not-shown','NATIVE_RESULT_PANEL_ORACLE'],
+ ['native-result-trusts-runtime-claim','NATIVE_RESULT_DETERMINATION_ORACLE'],
+ ['error-not-linked-to-control','ERROR_RELATIONSHIP_ORACLE'],
+ ['error-link-never-released','ERROR_RELATIONSHIP_RELEASE_ORACLE'],
+ ['view-tabs-without-role','VIEW_TAB_ROLE_ORACLE']
+];
 for(const [script,fault,oracle]of [
  ['test-backup-import-staging.mjs','permanent-backup-history','BACKUP_UI_CAPACITY_ORACLE'],
  ['test-backup-import-staging.mjs','empty-staging-identity','BACKUP_EMPTY_STAGING_ID_RECOVERY_ORACLE'],
@@ -593,7 +669,7 @@ for(const [script,fault,oracle]of [
 ])controlJobs.push({group:'backup',script,fault,oracle});
 for(const [fault,oracle]of [['missing-diagnostics','RESPONSE_RECOVERY_RENDER_ORACLE'],['stale-project','RESPONSE_RECOVERY_STALE_PROJECT_ORACLE'],['all-files-as-response','RESPONSE_RECOVERY_TYPED_ROUTE_ORACLE:RETURNED_FILE'],['repeat-stale-response','RESPONSE_RECOVERY_STALE_ROUTE_ORACLE:RESPONSE_STAGE_PROMPT_IDENTITY_MISMATCH']])controlJobs.push({group:'response',script:'test-response-staging-recovery-ui.mjs',fault,oracle});
 for(const [fault,oracle]of [['generic-attachment-feedback','ATTACHMENT_LIVE_REGION_ORACLE'],['trust-release-label','RELEASE_RENDER_CONTRADICTION_ORACLE'],['untyped-independence-error','INDEPENDENCE_LIVE_REGION_ORACLE']])controlJobs.push({group:'safety',script:'test-operator-safety-feedback.mjs',fault,oracle});
-const controlResults=new Array(controlJobs.length),controlErrors=new Array(controlJobs.length),controlRuns=new Array(controlJobs.length);
+const controlResults=new Array(controlJobs.length),controlErrors=new Array(controlJobs.length),controlRuns=new Array(controlJobs.length),panelFaultResults=[];
 // Reduce lifecycle concurrency when running alongside the other file-first components.
 const controlWorkerCount=process.argv.includes('--file-first-lifecycle-two-workers')?2:4;
 let nextControl=0;
@@ -609,6 +685,11 @@ await Promise.all(Array.from({length:controlWorkerCount},async()=>{
     assert.equal(run.signal,null,'Lifecycle positive control must complete: '+job.name);
     assert.equal(run.status,0,'Lifecycle positive control must pass: '+job.name+'\n'+run.stderr);
     controlResults[index]=JSON.parse(run.stdout);
+    if(job.panelFaults){
+     const reported=controlResults[index].panelFaults;
+     assert.deepEqual(reported.map(row=>row.fault),job.panelFaults.map(([fault])=>fault),'Operator safety panel faults must run exactly the listed faults');
+     panelFaultResults.push(...job.panelFaults.map(([fault,oracle],at)=>{const row=reported[at];assert.ok(row.detected&&row.code==='ERR_ASSERTION'&&String(row.message).includes(oracle),'FAULT_RESULT_CLASSIFICATION_ORACLE: Operator safety feedback fault '+fault+' must end in an assertion failure with its specific oracle. '+JSON.stringify({oracle,...row}));return {fault,oracle,result:'DETECTED',errorCode:row.code,evidencePath:run.evidencePath};}));
+    }
    }else{
     const label=job.group==='backup'?'Backup import staging fault ':job.group==='response'?'Response staging recovery UI fault ':'Operator safety feedback fault ';
     assertDetectedFault(run,job.oracle,label+job.fault);
@@ -624,13 +705,13 @@ if(controlErrors.some((error,index)=>isComponentProcessingFailure(error,controlR
 // Do not abandon live fault controls on the first assertion failure. All raw
 // child evidence is settled before the original-order failure is propagated.
 const controlError=controlErrors.find(Boolean);if(controlError)throw controlError;
-return {controlResults,controlJobs};
+return {controlResults,controlJobs,panelFaultResults};
 }
 
 // Independent child fixtures can execute during the real UI threshold waits.
 // Both branches settle before cancellation, infrastructure or assertion failure escapes.
 const controlController=new AbortController(),cancelControls=signal=>controlController.abort(signal),onControlTerm=()=>cancelControls('SIGTERM'),onControlInt=()=>cancelControls('SIGINT');
-let controlResults,controlJobs;
+let controlResults,controlJobs,panelFaultResults;
 if(recoveryScope){await runLifecycleUI();}
 else{
  process.on('SIGTERM',onControlTerm);process.on('SIGINT',onControlInt);
@@ -642,10 +723,10 @@ else{
  if(controls.status==='rejected'&&controls.reason instanceof VerifierInfrastructureError)throw controls.reason;
  if(ui.status==='rejected')throw ui.reason;
  if(controls.status==='rejected')throw controls.reason;
- ({controlResults,controlJobs}=controls.value);
+ ({controlResults,controlJobs,panelFaultResults}=controls.value);
 }
 const [backupImportStaging,backupStagingStore,backupExtensionByteRetention,backupExtensionBindingControls,responseStagingRecoveryUI,operatorSafetyFeedback]=controlResults;
 const resultsFor=group=>controlResults.filter((_,index)=>controlJobs[index].group===group);
-const backupStagingFaults=resultsFor('backup'),responseStagingUIFaults=resultsFor('response'),operatorSafetyFeedbackFaults=resultsFor('safety');
+const backupStagingFaults=resultsFor('backup'),responseStagingUIFaults=resultsFor('response'),operatorSafetyFeedbackFaults=[...resultsFor('safety'),...panelFaultResults];
 cases.push(...backupImportStaging.cases,...backupStagingStore.cases.map(row=>({...row,caseId:'STORE-BACKUP-STAGING-'+row.caseId,result:row.passed?'PASS':'FAIL'})),...responseStagingRecoveryUI.cases,...operatorSafetyFeedback.cases);
 console.log(JSON.stringify({schema:'closed-loop-executed-cases/1',synthetic:true,environment:'Node VM with delayed operation and frame boundary',scope:'Shared action binding and production workflow markup ownership; not browser layout or stage-by-stage file-transport acceptance.',backupImportStaging,backupStagingStore,backupExtensionByteRetention,backupExtensionBindingControls,backupStagingFaults,responseStagingRecoveryUI,responseStagingUIFaults,operatorSafetyFeedback,operatorSafetyFeedbackFaults,cases},null,2));
