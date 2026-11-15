@@ -78,7 +78,10 @@ jobs:
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
           BROWSER: /tmp/diag/chrome-wrapper.sh
+          # The collector passes this to every browser suite it starts.
+          CLOSED_LOOP_BROWSER_SOURCE_COMMIT: ${{ matrix.sha }}
         run: |
+          set +e
           set -uo pipefail
           python3 -m http.server 4173 --directory _site >/tmp/diag/http.log 2>&1 &
           SERVER_PID=$!
