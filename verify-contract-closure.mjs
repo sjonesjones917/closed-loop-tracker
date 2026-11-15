@@ -22,6 +22,31 @@ function loadSchema(source=fs.readFileSync('workflow-schema.js','utf8'),onContex
   return context.closedLoopWorkflowSchema;
 }
 
+function verifyDeliveryIntentAssurance(schemaSource=fs.readFileSync('workflow-schema.js','utf8'),engineSource=fs.readFileSync('workflow-engine.js','utf8')){
+ const schema=loadSchema(schemaSource),field=schema.FIELD_REGISTRY['RECORD.humanDecisions.IDENTITY_ASSURANCE'];
+ assert.equal(field.minimumIdentityAssuranceByPurpose.DELIVERY_INTENT,'SELF_ASSERTED','DELIVERY_ASSURANCE_DECLARATION_ORACLE');
+ assert.equal(field.deliveryIntentOperation,'28:CAPTURE_DELIVERY_INTENT');
+ for(const purpose of Object.keys(schema.HUMAN_DECISION_PURPOSE_REGISTRY))assert.equal(field.minimumIdentityAssuranceByPurpose[purpose],'SELF_ASSERTED');
+ assert.equal(schema.identityAssuranceSatisfies('DELIVERY_INTENT','SELF_ASSERTED').allowed,true);
+ assert.equal(schema.HUMAN_DECISION_PURPOSE_REGISTRY.DELIVERY_INTENT,undefined,'The generic human-decision command must not acquire delivery authority.');
+ const capture=engineSource.slice(engineSource.indexOf('function captureDeliveryIntent('),engineSource.indexOf('function exactBaselineAuthorizationDecision('));
+ function run(contract){
+  const p={job:{JOB_ID:'DELIVERY-ASSURANCE'},projectData:{humanDecisions:[]}},context=vm.createContext({schema:contract,ensureShape(){},currentDeliveryCandidate:()=>({id:'CANDIDATE'}),records:()=>[{id:'RELEASE'}],releaseRecordMatchesBinding:()=>true,releaseBinding:()=>({}),recordsForCurrentScope:()=>[{}],recordId:row=>row.id,allocateId:()=> 'DECISION',now:()=> '2026-01-01T00:00:00.000Z',currentScope:()=>({}),clone:structuredClone,addHistory:()=>({eventId:'EVENT'}),refreshRecordHashes(){},recalculate(){}});
+  vm.runInContext(capture,context);return {p,capture:()=>context.captureDeliveryIntent(p,{value:{deliveryCandidateSetId:'CANDIDATE',releaseId:'RELEASE'}})};
+ }
+ const allowed=run(schema);assert.equal(allowed.capture().IDENTITY_ASSURANCE,'SELF_ASSERTED');assert.equal(allowed.p.projectData.humanDecisions.length,1);
+ const stronger=loadSchema(schemaSource.replace("DELIVERY_INTENT:'SELF_ASSERTED'","DELIVERY_INTENT:'AUTHENTICATED'"));
+ assert.equal(stronger.identityAssuranceSatisfies('DELIVERY_INTENT','SELF_ASSERTED').allowed,false,'DELIVERY_ASSURANCE_MINIMUM_ORACLE');
+ const blocked=run(stronger);assert.throws(blocked.capture,/IDENTITY_ASSURANCE_BELOW_MINIMUM/,'DELIVERY_ASSURANCE_BLOCK_ORACLE');assert.equal(blocked.p.projectData.humanDecisions.length,0);
+ return true;
+}
+verifyDeliveryIntentAssurance();
+{
+ const source=fs.readFileSync('workflow-engine.js','utf8'),anchor="if(!assurance.allowed)throw new Error(assurance.reason||'IDENTITY_ASSURANCE_BELOW_MINIMUM');const id=allocateId(project,'humanDecisions')";
+ assert.equal(source.split(anchor).length,2,'DELIVERY_ASSURANCE_FAULT_ANCHOR');assert.throws(()=>verifyDeliveryIntentAssurance(undefined,source.replace(anchor,"const id=allocateId(project,'humanDecisions')")),/DELIVERY_ASSURANCE_BLOCK_ORACLE/);
+}
+console.log(JSON.stringify({deliveryIntentAssurance:'PASS',strongerMinimumBlocked:true,oldFaultDetected:true,actualBrowser:false}));
+
 const REQUIRED_OPERATION_PROPERTIES=Object.freeze([
   'stage','operation','executorClass','acceptsExternalResponse','responseTypes','acceptanceMode','reservationRequired','scope',
   'readCollections','writableCollections','agentWritableCollections','allowedStageData','scopeRequirements','applicationCollections','completionPredicate','retryRule','minimumInputBindingBasis',
@@ -250,7 +275,7 @@ assert.throws(()=>verify(source.replace("addRequiredFamily('humanDecisions'","ad
 assert.throws(()=>verify(source.replace("const normalizerId=key=>{if(!key)return NO_NORMALIZER_ID;","const normalizerId=key=>{if(!key)return 'closed-loop-normalizer/missing/1';")),/undefined normalizer/,'Undefined normalizer mutation must fail.');
 assert.throws(()=>verify(source.replace("if(!key)return NO_DERIVATION_ID;","if(!key)return 'closed-loop-derivation/missing/1';")),/undefined derivation/,'Undefined derivation mutation must fail.');
 assert.throws(()=>verify(source.replace("mappingAuthority:'ATTACHMENT_SLOT_ID'","mappingAuthority:'FILENAME'")),/Expected values to be strictly equal|ATTACHMENT_SLOT_ID/,'Filename-authoritative attachment mapping mutation must fail.');
-assert.throws(()=>verify(source.replace("minimumIdentityAssurance:'SELF_ASSERTED'","minimumIdentityAssurance:'AUTHENTICATED'")),/Current baseline authority must permit/,'Identity-assurance minimum mutation must fail.');
+assert.throws(()=>verify(source.replace("purpose=>[purpose,'SELF_ASSERTED']","purpose=>[purpose,'AUTHENTICATED']")),/Current baseline authority must permit/,'Identity-assurance minimum mutation must fail.');
 // Specification 14.5: every declared field occurs exactly once in the closed
 // registry. Removing an entry cannot shrink the verifier's expected universe.
 const registryFaults=[];
