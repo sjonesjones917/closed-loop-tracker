@@ -427,6 +427,31 @@ if(exportBoundariesOnly){console.log(JSON.stringify({exportFixtureFailureControl
   const next=runtime.ui.next();assert(!next.includes('ACTION-EXACT-TAIL')&&runtime.ui.entries().some(([,entry])=>entry.kind==='text'&&entry.title==='Action details'&&entry.value===explanation),'Accumulated action explanation bypassed the bounded shared text disclosure.');
   console.log(JSON.stringify({storageRegression:'view:collapsed-diagnostic-lists',passed:true,stages:30,completeReasons:603,longReasonPreserved:true}));
 }
+// The lifecycle display consumes effective evidence determinations, including outside Stage 15.
+function regressionDisplayControls(source=app){
+ const p=core.createBlankState('REGRESSION-DISPLAY'),schema=globalThis.closedLoopWorkflowSchema,shown=[];
+ const reg={id:'REG-DISPLAY',fields:Object.fromEntries(schema.RECORD_SCHEMAS.regressions.required.map(key=>[key,'defined']))};
+ const pre={id:'PRE',fields:{REG_ID:reg.id,PHASE:'PRE_CORRECTION',RESULT:'VIOLATED'}},post={id:'POST',fields:{REG_ID:reg.id,PHASE:'POST_CORRECTION',RESULT:'SATISFIED'}};
+ assert(engine.effectiveDetermination('regressionExecutions',post,null,p)==='UNDETERMINED','REGRESSION_DISPLAY_EVIDENCE_FIXTURE');
+ const context=lifecycleContext({current:p,schema,safe:value=>Array.isArray(value)?value:[],engine:{...engine,records:(_p,family)=>family==='regressions'?[reg]:[pre,post],recordsForCurrentScope:()=>[post],deferredDefinitionCompatibilityState:()=>({compatible:true})},details:(_title,rows,_open,projectRow)=>{shown.push(...rows.map(projectRow));return '';}});
+ vm.runInContext(source.slice(source.indexOf('function regressionLifecycleMarkup('),source.indexOf('function contradictionMarkup(')),context);
+ context.regressionLifecycleMarkup(15);assert(shown[0]?.failureReproduced==='NO'&&shown[0]?.correctionVerified==='NO','REGRESSION_DISPLAY_EVIDENCE_ORACLE');
+ assert(shown[0].definition==='COMPLETE','REGRESSION_DISPLAY_COMPLETE_CONTROL');
+ delete reg.fields[schema.RECORD_SCHEMAS.regressions.required[0]];context.regressionLifecycleMarkup(15);assert(shown.at(-1).definition==='INCOMPLETE','REGRESSION_DISPLAY_DEFINITION_ORACLE');
+ shown.length=0;context.regressionLifecycleMarkup(19);assert(shown.length===1,'REGRESSION_DISPLAY_LATER_STAGE_ORACLE');
+ context.engine={...context.engine,effectiveDetermination:()=> 'SATISFIED'};context.regressionLifecycleMarkup(19);assert(shown.at(-1).correctionVerified==='YES','REGRESSION_DISPLAY_SUCCESS_CONTROL');
+ context.engine={...context.engine,recordsForCurrentScope:()=>[]};context.regressionLifecycleMarkup(19);assert(shown.at(-1).correctionVerified==='NO'&&shown.at(-1).latestApplicableRun==='NONE','REGRESSION_DISPLAY_SCOPE_ORACLE');
+ return true;
+}
+regressionDisplayControls();
+for(const [before,after,oracle]of [
+ ["engine.effectiveDetermination('regressionExecutions',post,null,current)==='SATISFIED'","['SATISFIED','SUCCESS','PASSED'].includes(String(engine.recordValue(post,'RESULT')||'').toUpperCase())",'REGRESSION_DISPLAY_EVIDENCE_ORACLE'],
+ ["?'COMPLETE':'INCOMPLETE'","?'COMPLETE':'COMPLETE'",'REGRESSION_DISPLAY_DEFINITION_ORACLE'],
+ ["function regressionLifecycleMarkup(n){","function regressionLifecycleMarkup(n){if(n!==15)return '';",'REGRESSION_DISPLAY_LATER_STAGE_ORACLE'],
+ ["posts=engine.recordsForCurrentScope(current,'regressionExecutions')","posts=engine.records(current,'regressionExecutions')",'REGRESSION_DISPLAY_SCOPE_ORACLE']
+]){assert(app.split(before).length===2,'REGRESSION_DISPLAY_FAULT_ANCHOR');let caught;try{regressionDisplayControls(app.replace(before,after));}catch(error){caught=error;}assert(caught?.message.includes(oracle),'REGRESSION_DISPLAY_FAULT_NOT_DETECTED: '+oracle);}
+console.log(JSON.stringify({regressionDisplay:'PASS',faultControls:4,actualBrowser:false}));
+
 // The real Files view and proposal view must not eagerly build all accumulated
 // download controls or resolve every diff row before a detail page is opened.
 const viewRuntime=lifecycleContext({...inactiveMobileAcceptance,engine,ingestion:projectStoreRuntime({storageWorker:false}).ingestion,schema:globalThis.closedLoopWorkflowSchema,current:core.createBlankState('VIEW-PRESSURE'),safe:value=>Array.isArray(value)?value:[],esc:value=>String(value??''),label:value=>String(value),proposalVersionCurrent:()=>true});
