@@ -96,7 +96,7 @@ const semantic={
   3:['every current accepted Stage 02 source has current research coverage','distinct conflict/exception/saturation pass'],
   4:['APPLICATION-OWNED STAGE 04 OBLIGATION MANIFEST','Every obligationId'],
   5:['Resolve the current job’s requirement set exhaustively','repeat the review against the resulting requirement set'],
-  6:['closed-loop-test-spec/1','TEST_IR','how a defective product could falsely appear compliant'],
+  6:['closed-loop-test-spec/1','TEST_IR','how a defective product could falsely appear compliant','Assign HUMAN_INSPECTION only when no application, external-agent, or external-system route can verify the requirement'],
   7:['Fixture definition is not execution','actual observed result','evidence sufficient to prove the rejection behavior'],
   8:['production instruction only from the resolved current requirement set and verification architecture','requirement traceability'],
   9:['re-review the entire current instruction from the beginning','Do not execute target production during preflight'],

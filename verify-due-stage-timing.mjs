@@ -711,6 +711,12 @@ async function deferredNativeJourney(r,{appSource,executionStage}={}){
  await assert.rejects(()=>e.executeDeferredNative(p,{stage,operation,subjectId:subject.id,bindingSha256:item.bindingSha256,artifactPayload:{FIXTURE:{...payload.FIXTURE,bytes:new Uint8Array([1,2,3])}}}),/bytes do not match/,'DEFERRED_NATIVE_INPUT_IDENTITY_ORACLE');
  r.runtime.closedLoopTestRuntime={...runtimeOwner,executeTest:async(...args)=>({...await runtimeOwner.executeTest(...args),inputArtifactSha256Values:['0'.repeat(64)]})};
  await assert.rejects(execute,/runtime observation does not bind/,'DEFERRED_NATIVE_OBSERVATION_IDENTITY_ORACLE');
+ // Specification 22.6: a deferred execution is a native execution result. A result whose build, worker, protocol, registry
+ // or selected-output identity is not that of the loaded release-bearing runtime commits nothing.
+ for(const [label,alter]of [['unmanifested build',result=>({...result,runtimeBuildIdentity:'UNMANIFESTED_LOCAL_RUNTIME'})],['absent worker digest',result=>({...result,testWorkerSha256:null})],['foreign worker protocol',result=>({...result,workerProtocolVersion:'closed-loop-test-worker-protocol/0'})],['absent operation registry digest',result=>{const {operationRegistrySha256,...rest}=result;return rest;}],['unselected result port',result=>({...result,selectedResultPort:'value'})]]){
+  r.runtime.closedLoopTestRuntime={...runtimeOwner,executeTest:async(...args)=>alter(await runtimeOwner.executeTest(...args))};
+  await assert.rejects(execute,error=>error.code==='INVALID_NATIVE_EXECUTION_IDENTITY'&&error.message==='Native execution identity does not establish an attributable execution of the exact current accepted definition.','DEFERRED_NATIVE_RUNTIME_IDENTITY_ORACLE: '+label);
+ }
  const revision=p.revision;r.runtime.closedLoopTestRuntime={...runtimeOwner,executeTest:async(...args)=>{const result=await runtimeOwner.executeTest(...args);p.revision+=1;return result;}};
  await assert.rejects(execute,/changed while the isolated test was running/,'DEFERRED_NATIVE_ABANDONED_OPERATION_ORACLE');
  p.revision=revision;
@@ -725,6 +731,11 @@ async function deferredNativeJourney(r,{appSource,executionStage}={}){
  assert.equal(executions,1,'DEFERRED_NATIVE_CONCURRENT_RETRY_ORACLE: simultaneous activation duplicated isolated execution.');
  assert.equal(e.recordValue(receipt,'RESULT'),'SATISFIED','DEFERRED_NATIVE_OBSERVATION_ORACLE');
  assert.equal(e.recordValue(receipt,'ISOLATION').kind,'ISOLATED_WORKER_INPUT','DEFERRED_NATIVE_ISOLATION_ORACLE');
+ const nativeEvidence=e.records(p,'evidenceRecords').find(row=>row.id===e.recordValue(receipt,'EVIDENCE_ID')),recordedIdentity=r.copy(JSON.parse(JSON.parse(e.recordValue(nativeEvidence,'APPLICATION_EVIDENCE_CONTENT')).observedResult).nativeExecutionIdentity),recordedIdentityCheck=runtimeOwner.nativeExecutionIdentityCurrent(e.records(p,'tests').find(row=>row.id===item.testId),recordedIdentity);
+ assert(recordedIdentityCheck.valid&&recordedIdentityCheck.releaseBearing,'DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE: the committed evidence does not record the attributable runtime identity: '+JSON.stringify(recordedIdentityCheck.issues));
+ assert.deepEqual(Object.keys(recordedIdentity||{}),[...runtimeOwner.NATIVE_EXECUTION_IDENTITY_CONTRACT.fields],'DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE: exactly the published identity fields');
+ for(const key of ['testIrLanguageVersion','operationRegistryVersion','operationRegistrySha256','normalizedDagSha256','selectedResultStepId','workerProtocolVersion'])assert(typeof recordedIdentity[key]==='string'&&recordedIdentity[key].length>0,'DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE: '+key);
+ assert.match(String(recordedIdentity.runtimeBuildIdentity),/^build-sha256-[0-9a-f]{64}$/,'DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE: runtimeBuildIdentity');assert.match(String(recordedIdentity.testWorkerSha256),/^[0-9a-f]{64}$/,'DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE: testWorkerSha256');assert.equal(recordedIdentity.selectedResultPort,'assertion','DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE: selectedResultPort');
  assert.equal(JSON.stringify(p.projectData.failureTests.find(row=>row.id===subject.id)),before,'DEFERRED_NATIVE_DEFINITION_ORACLE');
  assert.equal(new TextDecoder().decode(payload.FIXTURE.bytes),'VERIFIED','DEFERRED_NATIVE_INPUT_COPY_ORACLE: original bytes were transferred or changed.');
  const count=e.records(p,'regressionExecutions').length,retry=await e.executeDeferredNative(p,{stage,operation,subjectId:subject.id,bindingSha256:item.bindingSha256,artifactPayload:payload});
@@ -738,7 +749,7 @@ async function deferredNativeJourney(r,{appSource,executionStage}={}){
   throw error;
  }
  assert.equal(typeof rendered.selectedOperation,'string','DEFERRED_NEXT_ACTION_ORACLE: selected-operation observation missing.');assert.notEqual(rendered.selectedOperation,operation,'DEFERRED_NEXT_ACTION_ORACLE: a completed execution leaves its obsolete operation selected.');
- results.push({case:'DEFERRED_NATIVE_ISOLATED_EXECUTION',executionMetric:assertActualDeferredMetric(p,e,receipt,true),stage,receiptId:receipt.id,actualWorker:'NODE_WORKER_WITH_PRODUCTION_TEST_WORKER_AND_TEST_IR',originalBytesPreserved:true,exactRetryPreserved:true,durable:true});
+ results.push({case:'DEFERRED_NATIVE_ISOLATED_EXECUTION',executionMetric:assertActualDeferredMetric(p,e,receipt,true),stage,receiptId:receipt.id,actualWorker:'NODE_WORKER_WITH_PRODUCTION_TEST_WORKER_AND_TEST_IR',originalBytesPreserved:true,exactRetryPreserved:true,durable:true,unattributableRuntimeRefused:true,runtimeIdentityRecorded:true});
 }
 async function deferredRegressionJourney(r){
  const f=await smallDeferredFixture(r,{native:true,family:'regressions'}),{p,subject,test,stage}=f,e=r.engine,s=r.runtime.closedLoopWorkflowSchema,h=r.runtime.closedLoopHash,operation='EXECUTE_REGRESSION';
@@ -1016,7 +1027,12 @@ if(process.argv.includes('--conditional-independent-retry')){console.log(JSON.st
 if(process.argv.includes('--conditional-producer-contracts')){console.log(JSON.stringify(await verifyDeferredProducerContracts()));process.exit(0);}
 if(process.argv.includes('--conditional-byte-carriers')){console.log(JSON.stringify(await verifyDeferredByteCarrierContracts()));process.exit(0);}
 if(process.argv.includes('--deferred-regression')){await deferredRegressionJourney(runtime());console.log(JSON.stringify({deferredRegression:'PASS',results}));process.exit(0);}
-if(process.argv.includes('--deferred-native')){await deferredNativeJourney(runtime());console.log(JSON.stringify({deferredNative:'PASS',results}));process.exit(0);}
+if(process.argv.includes('--deferred-native')){
+ // The same focused journey can replay the runtime sources of an earlier revision, to show a regression fails there.
+ const ref=process.argv.find(arg=>arg.startsWith('--source-ref='))?.slice('--source-ref='.length),overrides={};
+ if(ref)for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'])overrides[file]=execFileSync('git',['show',ref+':'+file],{encoding:'utf8',timeout:10000,maxBuffer:8*1024*1024});
+ await deferredNativeJourney(runtime(overrides));console.log(JSON.stringify({deferredNative:'PASS',source:ref||'WORKING_TREE',results}));process.exit(0);
+}
 const deferredFixture=process.argv.find(arg=>arg.startsWith('--deferred-fixture='))?.slice('--deferred-fixture='.length);
 if(deferredFixture||process.argv.includes('--deferred-small')){await deferredReceiptJourney(runtime(),deferredFixture);console.log(JSON.stringify({deferredExecution:'PASS',results}));process.exit(0);}
 if(process.argv.includes('--deferred-only')){
@@ -1585,6 +1601,8 @@ for(const [name,file,before,after,oracle,run]of [
  ['deferred-native-duplicate-execution','workflow-engine.js','if(pending)return pending.key===key?pending.promise:','if(false&&pending)return pending.key===key?pending.promise:','DEFERRED_NATIVE_CONCURRENT_RETRY_ORACLE',deferredNativeJourney],
  ['deferred-native-unbound-observation','workflow-engine.js',"throw new Error('The runtime observation does not bind the selected test and exact fixture inputs.');",'void 0;','DEFERRED_NATIVE_OBSERVATION_IDENTITY_ORACLE',deferredNativeJourney],
  ['deferred-native-abandoned-commit','workflow-engine.js',"throw new Error('Project or targets changed while the isolated test was running; no result was committed.');",'void 0;','DEFERRED_NATIVE_ABANDONED_OPERATION_ORACLE',deferredNativeJourney],
+ ['deferred-native-unattributable-runtime','workflow-engine.js',"if(!nativeIdentity.valid||!nativeIdentity.releaseBearing)throw Object.assign(","if(false)throw Object.assign(",'DEFERRED_NATIVE_RUNTIME_IDENTITY_ORACLE',deferredNativeJourney],
+ ['deferred-native-runtime-identity-unrecorded','workflow-engine.js',",nativeExecutionIdentity:nativeIdentity.identity})",'})','DEFERRED_NATIVE_RUNTIME_IDENTITY_RECORD_ORACLE',deferredNativeJourney],
  ['deferred-native-subsequent-stage-input','workflow-engine.js','function stageContext(project,stage){','function stageContext(project,stage){return project;','DEFERRED_NATIVE_STAGE_ISOLATION_ORACLE',deferredNativeJourney]
 ]){
  const original=fs.readFileSync(file,'utf8');assert(original.includes(before),'Fault anchor missing: '+name);let caught;

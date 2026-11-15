@@ -14,11 +14,15 @@ export async function verifySharedHandoffConsumers({sourceOverrides={}}={}){
  const handoff={send:[{artifactId:'ART-SYNTHETIC-24',filename:'current-evidence.txt',sha256:'1'.repeat(64),role:'VERIFICATION_INPUT',availability:'BYTES_PERSISTED_AND_VERIFIED'}],withhold:[{artifactIdOrCategory:'OTHER_REVIEWER_DETERMINATIONS',reason:'Independent review must not receive another reviewer determination.'}],expectBack:[{kind:'STRUCTURED_RESPONSE',filenameOrPattern:'response.json',required:true},{kind:'EVIDENCE_FILE',filenameOrPattern:'observations-*.txt',required:false}]};
  const expectedPrompt=[{artifactId:'ART-SYNTHETIC-24',filename:'current-evidence.txt',sha256:'1'.repeat(64),role:'VERIFICATION_INPUT',availability:'BYTES_PERSISTED_AND_VERIFIED'},{artifactOrCategory:'OTHER_REVIEWER_DETERMINATIONS',reason:'Independent review must not receive another reviewer determination.'},{kind:'STRUCTURED_RESPONSE',filenameOrPattern:'response.json',required:true},{kind:'EVIDENCE_FILE',filenameOrPattern:'observations-*.txt',required:false}];
  const expectedUi=[{direction:'SEND',item:'ART-SYNTHETIC-24 — current-evidence.txt',reason:'SHA-256 '+'1'.repeat(64)},{direction:'DO NOT SEND',item:'OTHER_REVIEWER_DETERMINATIONS',reason:'Independent review must not receive another reviewer determination.'},{direction:'RETURN',item:'response.json',reason:'REQUIRED'},{direction:'RETURN',item:'observations-*.txt',reason:'OPTIONAL'}];
+ // A second run's output: the list an interface would show if it rebuilt the handoff without the prompt's own arguments.
+ const otherRunOutput={artifactId:'ART-SYNTHETIC-OTHER-RUN',filename:'other-run-output.txt',sha256:'2'.repeat(64),role:'RUN_OUTPUT',availability:'BYTES_PERSISTED_AND_VERIFIED'};
  const plain=value=>JSON.parse(JSON.stringify(value)),freeze=value=>{if(value&&typeof value==='object'){for(const item of Object.values(value))freeze(item);Object.freeze(value);}return value;};freeze(handoff);
- const run=(promptText,uiText,empty=false)=>{
+ const run=(promptText,uiText,empty=false,promptRecordAvailable=true)=>{
   const r=projectStoreRuntime({sourceOverrides}),project=r.core.createBlankState('SYNTHETIC-SHARED-HANDOFF-24');r.engine.ensureShape(project);project.job.CURRENT_REQUIREMENTS_VERSION='REQ-SYNTHETIC-24';
-  const authority=freeze(r.copy(empty?{send:[],withhold:[],expectBack:[]}:handoff)),calls=[];
-  const engine={...r.engine,stageEntryState:()=>({allowed:true}),executionHandoff:(state,options)=>{calls.push({stage:options.stage,operation:options.operation});assert.equal(options.stage,6,'SHARED_HANDOFF_SELECTED_STAGE_ORACLE');assert.equal(options.operation,'COMPLETE','SHARED_HANDOFF_SELECTED_OPERATION_ORACLE');return authority;}};
+  const authority=freeze(r.copy(empty?{send:[],withhold:[],expectBack:[]}:handoff)),divergent=freeze(r.copy({...authority,send:[...authority.send,otherRunOutput]})),calls=[];
+  // Only the prompt builder passes its batch and scope arguments. While a prompt record is on screen every other
+  // derivation returns one more run's output, so a list the interface rebuilt cannot pass as the prompt's own.
+  const engine={...r.engine,stageEntryState:()=>({allowed:true}),executionHandoff:(state,options)=>{const promptArguments=Object.hasOwn(options,'testIds');calls.push({stage:options.stage,operation:options.operation,promptArguments,runIds:options.runIds||null});assert.equal(options.stage,6,'SHARED_HANDOFF_SELECTED_STAGE_ORACLE');assert.equal(options.operation,'COMPLETE','SHARED_HANDOFF_SELECTED_OPERATION_ORACLE');return promptRecordAvailable&&!promptArguments?divergent:authority;}};
   r.runtime.closedLoopWorkflowEngine=engine;vm.runInContext(promptText,r.runtime,{filename:'prompt-engine.js'});
   const record=r.runtime.closedLoopPromptEngine.buildPromptRecord(6,project,{operation:'COMPLETE'});
   const envelopes=[...record.prompt.matchAll(/BEGIN_UNTRUSTED_DATA_BLOCK\n([^\n]+)\nEND_UNTRUSTED_DATA_BLOCK/g)].map(match=>JSON.parse(match[1])).filter(row=>row.sourceIdentity.startsWith('handoff.'));
@@ -28,18 +32,22 @@ export async function verifySharedHandoffConsumers({sourceOverrides={}}={}){
   // Execute the real UI consumer and its real lazy details carrier. Only UI
   // plumbing outside this transfer boundary is substituted; no DOM is claimed.
   const extract=(name,next)=>{const start=uiText.indexOf('function '+name+'('),end=uiText.indexOf('\nfunction '+next+'(',start);assert.ok(start>=0&&end>start,'SHARED_HANDOFF_UI_OWNER_ORACLE');return uiText.slice(start,end);};
-  Object.assign(r.runtime,{engine,current:project,schema:r.runtime.closedLoopWorkflowSchema,selectedOperation:()=> 'COMPLETE',stagePlanItems:()=>[],esc:value=>String(value),noticeText:(_title,value)=>String(value),externalCapabilityMarkup:()=>''});
+  Object.assign(r.runtime,{engine,current:project,schema:r.runtime.closedLoopWorkflowSchema,selectedOperation:()=> 'COMPLETE',promptOptions:()=>({operation:'COMPLETE',...(promptRecordAvailable?{}:{scope:{runId:'RUN-SYNTHETIC-24'}})}),currentPromptRecord:()=>null,currentPromptPreview:()=>promptRecordAvailable?record:null,stagePlanItems:()=>[],esc:value=>String(value),noticeText:(_title,value)=>String(value),externalCapabilityMarkup:()=>''});
   vm.runInContext('let detailSequence=0;const detailViews=new Map();\n'+extract('details','noticeText')+'\n'+extract('testExecutionGuidanceMarkup','interactionModeMarkup')+'\nglobalThis.sharedHandoffUi=()=>({markup:testExecutionGuidanceMarkup(6),views:[...detailViews.values()]});',r.runtime);
   const rendered=r.runtime.sharedHandoffUi(),views=plain(rendered.views).filter(row=>row.title==='Exact handoff — send / do not send / return');
   assert.equal(views.length,empty?0:1,'SHARED_HANDOFF_UI_POPULATION_ORACLE');if(!empty)assert.deepEqual(views[0].value,expectedUi,'SHARED_HANDOFF_UI_FIELDS_ORACLE');
-  assert.ok(calls.length>=3,'SHARED_HANDOFF_SHARED_OWNER_ORACLE');
+  // The interface shows the object the prompt record holds. Only without a record does it ask the owner, and then for the selected run alone.
+  const promptCalls=calls.filter(call=>call.promptArguments),uiCalls=calls.filter(call=>!call.promptArguments);
+  assert.ok(promptCalls.length>=2,'SHARED_HANDOFF_SHARED_OWNER_ORACLE');
+  if(promptRecordAvailable)assert.equal(uiCalls.length,0,'SHARED_HANDOFF_SHARED_OWNER_ORACLE');
+  else assert.deepEqual(plain(uiCalls.map(call=>call.runIds)),[['RUN-SYNTHETIC-24']],'SHARED_HANDOFF_UI_RUN_SCOPE_ORACLE');
   return {promptFields:envelopes.map(row=>JSON.parse(row.value)),uiRows:views[0]?.value||[]};
  };
- const actual=run(promptSource,uiSource);run(promptSource,uiSource,true);
+ const actual=run(promptSource,uiSource);run(promptSource,uiSource,true);assert.deepEqual(run(promptSource,uiSource,false,false).uiRows,expectedUi,'SHARED_HANDOFF_UI_FIELDS_ORACLE');
  const replace=(text,before,after)=>{assert.equal(text.split(before).length-1,1,'SHARED_HANDOFF_FAULT_OWNER_ANCHOR_ORACLE');return text.replace(before,after);};
  const controls=[
   ['prompt-wrong-authoritative-stage','SELECTED_STAGE',()=>run(replace(promptSource,'workflow.executionHandoff(state,{stage,operation,testIds:ids','workflow.executionHandoff(state,{stage:1,operation,testIds:ids'),uiSource)],
-  ['ui-wrong-authoritative-stage','SELECTED_STAGE',()=>run(promptSource,replace(uiSource,'engine.executionHandoff(current,{stage:n,operation})','engine.executionHandoff(current,{stage:1,operation})'))],
+  ['ui-wrong-authoritative-stage','SELECTED_STAGE',()=>run(promptSource,replace(uiSource,'engine.executionHandoff(current,{stage:n,operation,','engine.executionHandoff(current,{stage:1,operation,'),false,false)],
   ['prompt-missing-send', 'PROMPT_POPULATION',()=>run(replace(promptSource,'if(handoff.send?.length){lines.push(\'FILES YOU MUST RECEIVE\');','if(false){lines.push(\'FILES YOU MUST RECEIVE\');'),uiSource)],
   ['prompt-wrong-send-id','PROMPT_FIELDS',()=>run(replace(promptSource,'artifactId:item.artifactId,filename:item.filename,sha256:item.sha256,role:item.role||null,availability:item.availability||null',"artifactId:'INVENTED-ARTIFACT',filename:item.filename,sha256:item.sha256,role:item.role||null,availability:item.availability||null"),uiSource)],
   ['prompt-missing-withhold-reason','PROMPT_FIELDS',()=>run(replace(promptSource,'artifactOrCategory:item.artifactIdOrCategory,reason:item.reason','artifactOrCategory:item.artifactIdOrCategory'),uiSource)],
@@ -48,11 +56,13 @@ export async function verifySharedHandoffConsumers({sourceOverrides={}}={}){
   ['ui-wrong-send-filename','UI_FIELDS',()=>run(promptSource,replace(uiSource,'item:`${x.artifactId} — ${x.filename}`,reason:`SHA-256 ${x.sha256}`',"item:`${x.artifactId} — invented.txt`,reason:`SHA-256 ${x.sha256}`"))],
   ['ui-wrong-withhold-reason','UI_FIELDS',()=>run(promptSource,replace(uiSource,"direction:'DO NOT SEND',item:x.artifactIdOrCategory,reason:x.reason","direction:'DO NOT SEND',item:x.artifactIdOrCategory,reason:'Invented permission to send.'"))],
   ['ui-wrong-return-required','UI_FIELDS',()=>run(promptSource,replace(uiSource,"reason:x.required?'REQUIRED':'OPTIONAL'","reason:x.required?'OPTIONAL':'REQUIRED'"))],
-  ['ui-invented-extra-return','UI_FIELDS',()=>run(promptSource,replace(uiSource,"...handoff.expectBack.map(x=>({direction:'RETURN'","{direction:'RETURN',item:'invented-extra.txt',reason:'REQUIRED'},...handoff.expectBack.map(x=>({direction:'RETURN'"))]
+  ['ui-invented-extra-return','UI_FIELDS',()=>run(promptSource,replace(uiSource,"...handoff.expectBack.map(x=>({direction:'RETURN'","{direction:'RETURN',item:'invented-extra.txt',reason:'REQUIRED'},...handoff.expectBack.map(x=>({direction:'RETURN'"))],
+  ['ui-independent-recompute','UI_FIELDS',()=>run(promptSource,replace(uiSource,'(currentPromptRecord(n)||currentPromptPreview(n))?.contextManifest?.executionHandoff||engine.executionHandoff(current,{stage:n,operation,','engine.executionHandoff(current,{stage:n,operation,'))],
+  ['ui-fallback-drops-selected-run','UI_RUN_SCOPE',()=>run(promptSource,replace(uiSource,'...(handoffRun?{runIds:[handoffRun]}:{})',''),false,false)]
  ];
  const faults=[];for(const [id,oracle,execute]of controls){assert.throws(execute,error=>error.code==='ERR_ASSERTION'&&error.message.includes('SHARED_HANDOFF_'+oracle+'_ORACLE'),id+' did not reach its intended independent oracle');faults.push({id,oracle:'SHARED_HANDOFF_'+oracle+'_ORACLE',detected:true});}
  run(promptSource,uiSource);
- return {checkId:'handoff.shared-object-consumer-controls',passed:true,cases:['literal-authoritative-send-withhold-return','generated-prompt-and-manifest','actual-ui-detail-carrier','required-and-optional-returns','empty-handoff-no-invented-transfer','missing-wrong-and-divergent-consumers-detected','restored-source'],expected:{promptFields:expectedPrompt,uiRows:expectedUi},observed:actual,faults,requirementIds:['NREQ-e2c6b0ac87e23a3f36fe620da97878dc','NREQ-3cac51251c1c25492faf2f4f7fd7abf4'],boundary:'§24 two shared transfer consumer clauses only. Synthetic engine-owned object and isolated stage entry, actual generated prompt and extracted UI owner/details; no completed stage, DOM/browser, export/ingestion, physical possession or external-transfer claim.'};
+ return {checkId:'handoff.shared-object-consumer-controls',passed:true,cases:['literal-authoritative-send-withhold-return','generated-prompt-and-manifest','actual-ui-detail-carrier','required-and-optional-returns','empty-handoff-no-invented-transfer','ui-rows-are-the-prompt-record-object','no-record-fallback-keeps-the-selected-run','missing-wrong-and-divergent-consumers-detected','restored-source'],expected:{promptFields:expectedPrompt,uiRows:expectedUi},observed:actual,faults,requirementIds:['NREQ-e2c6b0ac87e23a3f36fe620da97878dc','NREQ-3cac51251c1c25492faf2f4f7fd7abf4'],boundary:'§24 two shared transfer consumer clauses only. Synthetic engine-owned object and isolated stage entry, actual generated prompt and extracted UI owner/details; no completed stage, DOM/browser, export/ingestion, physical possession or external-transfer claim.'};
 }
 
 // §10.3 literal is the independent oracle; an exported file or provider label

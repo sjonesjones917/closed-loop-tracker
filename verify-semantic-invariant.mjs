@@ -169,6 +169,38 @@ const badChange=record('changes',{TRIGGERING_DEFECT_IDS:'DEFECT-X',RESPONSIBLE_L
 assert(typeof engine.releaseVerificationTrust==='function','Release-grade verification trust evaluator is not exported');
 const nakedVerification=record('verification',{REQ_ID:'REQ-1',RUN_ID:'RUN-X',TEST_ID:'TEST-1',VERIFIER_CONTEXT_ID:'EXTERNAL-CTX',OBSERVED_RESULT:'PASSED',EXPECTED_RESULT:'PASSED',DETERMINATION:'SATISFIED'},{stage:19});const trust=engine.releaseVerificationTrust(p,nakedVerification);assert(trust.determination!=='APPLICATION_ESTABLISHED','Self-asserted verifier identity became release-grade evidence');
 
+// Specification 29.4 and scenarios 27-28. Human-owned authority comes only from
+// how a record was created: the application's human-observation command, for
+// this exact current test. No label or reference that an external response can
+// supply may stand in for it, so each such claim must fail before the command.
+function humanObservationAuthorityOracle(runtime,humanTestFields){
+ const e=runtime.closedLoopWorkflowEngine,c=runtime.closedLoopCore,check=(value,message)=>{if(!value)throw new Error(message);};
+ const hp=c.createBlankState('JOB-HUMAN-OBSERVATION-AUTHORITY');Object.assign(hp.job,{CURRENT_INPUT_VERSION:'INPUT-v001',CURRENT_SOURCE_SET_VERSION:'SOURCE-SET-v001',CURRENT_REQUIREMENTS_VERSION:'REQUIREMENTS-v001',CURRENT_TEST_SUITE_VERSION:'TEST-SUITE-v001',CURRENT_INSTRUCTION_VERSION:'INSTRUCTION-v001'});e.ensureShape(hp);hp.activeStage=22;
+ // Rows are cloned by the engine under test so a fault runtime owns its own objects.
+ const inspectionTest=(project,id)=>{const row=e.clone({id,stage:6,active:true,scope:e.currentScope(project),fields:{...humanTestFields,TEST_ID:id,REQ_ID:'REQ-1',FAILURE_CONDITION:'representation unacceptable',STATUS:'READY'},relationships:{REQ_ID:'REQ-1'}});project.projectData.tests.push(row);return row;};
+ // The canonical shape response ingestion commits for an agent evidence item:
+ // agent-owned fields, response provenance and no application source.
+ const responseEvidence=(project,id,fields={})=>{const row=e.clone({id,stage:22,active:true,scope:e.currentScope(project),fields:{EVIDENCE_ID:id,KIND:'OBSERVATION',DESCRIPTION:'The agent reports that a human inspected the representation.',AUTHORITY_TYPE:'EXTERNAL_AGENT_RESPONSE',SOURCE_ID:'UNKNOWN',LOCATION:'response.json',CONTENT:'The operator opened and inspected the representation.',ATTACHMENT_ID:'UNKNOWN',SHA256:'UNKNOWN',STATUS:'PRESERVED',...fields},sourceProposalId:'PROPOSAL-HUMAN-CLAIM',rawResponseId:'RAW-HUMAN-CLAIM',temporaryKey:id});project.projectData.evidenceRecords.push(row);return row;};
+ const inspectionSufficient=(project,controlling,evidenceId)=>e.evaluateEvidenceSufficiency(project,{test:controlling,result:e.clone({id:'RESULT-'+controlling.id,stage:22,active:true,scope:e.currentScope(project),fields:{TEST_ID:controlling.id,DETERMINATION:'SATISFIED',OBSERVED_RESULT:'representation acceptable',EXACT_EVIDENCE:evidenceId},relationships:{TEST_ID:controlling.id},evidenceRefs:[evidenceId]})}).sufficient;
+ const inspected=inspectionTest(hp,'TEST-HUMAN'),otherInspection=inspectionTest(hp,'TEST-HUMAN-OTHER');
+ for(const [caseId,fields]of [['authority-label',{AUTHORITY_TYPE:'HUMAN_OBSERVATION'}],['authority-label-case-and-space',{AUTHORITY_TYPE:' human_observation '}],['kind-label',{KIND:'HUMAN_OBSERVATION'}]])check(!inspectionSufficient(hp,inspected,responseEvidence(hp,'EVIDENCE-CLAIM-'+caseId,fields).id),'Agent-labelled human observation satisfied human inspection: '+caseId);
+ const kindOnly=responseEvidence(hp,'EVIDENCE-CLAIM-kind-only',{KIND:'HUMAN_OBSERVATION'});delete kindOnly.fields.AUTHORITY_TYPE;
+ check(!inspectionSufficient(hp,inspected,kindOnly.id),'Agent-labelled human observation satisfied human inspection: kind-only');
+ const unbound=responseEvidence(hp,'EVIDENCE-UNBOUND-HUMAN');unbound.source='HUMAN_OBSERVATION';
+ check(!inspectionSufficient(hp,inspected,unbound.id),'A human observation that the inspection command did not record for this test satisfied human inspection');
+ const reported=responseEvidence(hp,'EVIDENCE-AGENT-REPORT');
+ check(!inspectionSufficient(hp,inspected,reported.id),'Human inspection was sufficient before the human observation was recorded');
+ const observed=e.recordHumanInspectionEvidence(hp,{testId:'TEST-HUMAN',observation:'The operator opened and inspected the representation.',evidenceDescription:'Inspected on the operator device.',operatorLabel:'VERIFY'});
+ strictAssert.deepEqual(JSON.parse(JSON.stringify({source:observed.source,testId:observed.humanInspectionTestId,authority:observed.humanAuthority})),{source:'HUMAN_OBSERVATION',testId:'TEST-HUMAN',authority:{operatorLabel:'VERIFY',identityAssurance:'SELF_ASSERTED'}});
+ strictAssert.equal(hp.projectData.history.filter(event=>event.type==='HUMAN_INSPECTION_OBSERVATION_RECORDED'&&event.testId==='TEST-HUMAN'&&event.evidenceId===observed.id).length,1);
+ check(inspectionSufficient(hp,inspected,reported.id),'Human-owned observation did not repair human-inspection sufficiency');
+ check(inspectionSufficient(hp,inspected,observed.id),'Citing the recorded human observation for its own current test broke human-inspection sufficiency');
+ // A recorded observation cannot be re-attributed by citing its identity.
+ check(!inspectionSufficient(hp,otherInspection,observed.id),'A human observation recorded for another test satisfied human inspection');
+ const later=e.clone(hp);later.job.CURRENT_REQUIREMENTS_VERSION='REQUIREMENTS-v002';later.projectData.tests=[];
+ check(!inspectionSufficient(later,inspectionTest(later,'TEST-HUMAN'),observed.id),'A human observation recorded in an earlier scope satisfied the current human inspection');
+}
+
 // Evidence-authority regressions: each invalid state must fail, then a repaired state must pass.
 {
  const req=p.projectData.requirements[0];
@@ -202,10 +234,18 @@ const nakedVerification=record('verification',{REQ_ID:'REQ-1',RUN_ID:'RUN-X',TES
  const agentOnlyHuman=record('verification',{EXACT_EVIDENCE:'An agent claims a human inspected it.'});
  let humanEvidence=engine.evaluateEvidenceSufficiency(p,{requirement:req,test:humanTest,result:agentOnlyHuman});
  assert(!humanEvidence.sufficient&&humanEvidence.requiredEvidenceClasses.includes('HUMAN_OBSERVATION'),'Agent assertion substituted for human-owned inspection evidence');
- p.projectData.evidenceRecords.push({id:'EVIDENCE-HUMAN',stage:25,active:true,scope:{...scope},fields:{EVIDENCE_ID:'EVIDENCE-HUMAN',KIND:'HUMAN_INSPECTION',AUTHORITY_TYPE:'HUMAN_OBSERVATION',DESCRIPTION:'Human-owned inspection record.',CONTENT:'The operator opened and inspected the representation.'}});
- const actualHuman=record('verification',{EXACT_EVIDENCE:'EVIDENCE-HUMAN'},{evidenceRefs:['EVIDENCE-HUMAN']});
- humanEvidence=engine.evaluateEvidenceSufficiency(p,{requirement:req,test:humanTest,result:actualHuman});
- assert(humanEvidence.sufficient,'Human-owned observation did not repair human-inspection sufficiency');
+ // The repaired state is the application's own human-observation command, never a
+ // label or citation an external response can supply. Each fault row restores one
+ // half of the earlier defect and must be caught by the same oracle.
+ humanObservationAuthorityOracle(globalThis,humanTest.fields);
+ for(const [id,before,after,expected]of [
+  ['human-inspection-authority-label-admitted',"const human=humanEvidence.some(e=>{const content=","const human=evidence.some(e=>{if(upper(e?.source||recordValue(e,'AUTHORITY_TYPE')||recordValue(e,'KIND'))==='HUMAN_OBSERVATION')return true;const content=",/Agent-labelled human observation satisfied human inspection: authority-label/],
+  ['human-inspection-cited-observation-admitted',"const human=humanEvidence.some(","const human=evidence.some(",/A human observation recorded for another test satisfied human inspection/]
+ ]){
+  strictAssert.equal(fs.readFileSync('workflow-engine.js','utf8').split(before).length,2,'HUMAN_OBSERVATION_AUTHORITY_FAULT_ANCHOR: '+id);
+  const faulty=projectStoreRuntime({fault:{id,file:'workflow-engine.js',before,after},storageWorker:false});
+  strictAssert.throws(()=>humanObservationAuthorityOracle(faulty.runtime,humanTest.fields),expected,'HUMAN_OBSERVATION_AUTHORITY_FAULT_NOT_DETECTED: '+id);
+ }
 }
 
 // A release reduction over incomplete/contradictory canonical state can never ACCEPT.

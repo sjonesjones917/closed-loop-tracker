@@ -47,6 +47,51 @@ assert(!engine.evaluateIntakeAccounting(handoffMissing,{capture:JSON.stringify(h
 const incomplete=structuredClone(capture);incomplete.units.pop();
 assert(!engine.evaluateIntakeAccounting(p,{capture:JSON.stringify(incomplete)}).complete,'Stage 01 accepted incomplete controlled-input accounting.');
 
+// A byte-identical copy is excused only because another included copy is
+// inspected. Exactly one copy per content stays a required file (handoff
+// inclusion, inspection claim, verified bytes): the copy that carries the claim
+// with verified bytes, otherwise the first included copy. Copies must not excuse
+// each other.
+function duplicateSuppliedFileOracle(runtime){
+ const e=runtime.closedLoopWorkflowEngine,c=runtime.closedLoopCore,observations=[],sha='b'.repeat(64);
+ const build=(caseId,copies,included)=>{
+  const q=c.createBlankState('JOB-STAGE01-DUPLICATE-'+caseId);Object.assign(q.job,{JOB_TITLE:'Duplicate supplied files',EXACT_USER_OBJECTIVE_VERBATIM:'Build the exact requested product.'});e.ensureShape(q);
+  const ids=Array.from({length:copies},(_,index)=>artifactFixtureId(e,q,'ARTIFACT-COPY-'+(index+1)));
+  ids.forEach((artifactId,index)=>e.registerArtifactBytes(q,{stage:1,artifactId,filename:'copy-'+(index+1)+'.pdf',mediaType:'application/pdf',byteSize:42,sha256:sha,role:'HUMAN_INPUT'}));
+  q.stages[1].authorizedFiles=ids.filter((_,index)=>included.includes(index)).map(artifactId=>e.clone({artifactId}));
+  const units=e.intakeCoverageManifest(q),files=ids.map(artifactId=>units.units.find(unit=>unit.kind==='SUPPLIED_MATERIAL'&&unit.artifactId===artifactId));
+  if(files.some(unit=>!unit)||files.some((unit,index)=>(unit.includedInHandoff===true)!==included.includes(index))||new Set(files.map(unit=>unit.artifactSha256)).size!==1)throw new Error('STAGE01_DUPLICATE_FIXTURE_ORACLE: '+caseId);
+  return {q,units,files};
+ };
+ const evaluate=(caseId,copies,included,claimedCopies,expected)=>{
+  const {q,units,files}=build(caseId,copies,included),claimed=new Set(claimedCopies.map(index=>files[index].unitId));
+  const accounting={schema:'closed-loop-stage01-capture/2',inputVersion:units.inputVersion,manifestSha256:units.manifestSha256,pass1Completed:true,pass2OmissionChallenge:{completed:true,checkedCategories:['QUALIFIERS','EXCEPTIONS','DEPENDENCIES','NEGATIVE_REQUIREMENTS','DO_NOT_CHANGE','VISUAL_CONSTRAINTS','TEMPORAL_CONSTRAINTS','ACCEPTANCE_CONDITIONS','AUTHORITY_STATEMENTS','TOOL_RESTRICTIONS','FILE_REFERENCES','OUTPUT_FORMAT_REQUIREMENTS','CORRECTIONS','LATER_OVERRIDES'],omissionsFound:[],omissionsResolved:true},units:units.units.map((unit,index)=>({sourceUnitId:unit.unitId,sourceRawValueSha256:unit.rawValueSha256,disposition:'RETAINED_AS_CONTEXT',reason:'Preserved as current human-authority input.',externalInspectionClaimed:claimed.has(unit.unitId)?true:undefined,extractedStatements:[{statementKey:`statement-${index+1}`,text:unit.rawValueText||unit.label||unit.unitId,statementClass:'CONTEXT',sourceLocation:unit.kind==='SUPPLIED_MATERIAL'?unit.sourceLocation:undefined}]}))};
+  const result=e.evaluateIntakeAccounting(q,{capture:JSON.stringify(accounting)}),observed=Array.from(result.reasons),wanted=expected.map(([index,kind])=>kind==='claim'?`Stage 01 required supplied file ${files[index].artifactId} lacks the external inspection claim required to establish INSPECTION_SUPPORTED.`:`Stage 01 required supplied file ${files[index].artifactId} was not INCLUDED_IN_HANDOFF by the application.`);
+  if(JSON.stringify(observed)!==JSON.stringify(wanted)||result.complete!==(wanted.length===0))throw new Error('STAGE01_DUPLICATE_SUPPLIED_FILE_ORACLE: '+caseId+' expected '+JSON.stringify(wanted)+' observed '+JSON.stringify(observed));
+  observations.push({caseId,complete:result.complete,reasons:observed.length});
+ };
+ evaluate('single-claimed',1,[0],[0],[]);
+ evaluate('single-unclaimed',1,[0],[],[[0,'claim']]);
+ evaluate('two-included-none-claimed',2,[0,1],[],[[0,'claim']]);
+ evaluate('two-included-first-claimed',2,[0,1],[0],[]);
+ evaluate('two-included-second-claimed',2,[0,1],[1],[]);
+ evaluate('three-included-none-claimed',3,[0,1,2],[],[[0,'claim']]);
+ evaluate('three-included-last-claimed',3,[0,1,2],[2],[]);
+ evaluate('only-second-included-unclaimed',2,[1],[],[[1,'claim']]);
+ evaluate('only-second-included-claimed',2,[1],[1],[]);
+ evaluate('none-included',2,[],[],[[0,'handoff'],[1,'handoff']]);
+ return observations;
+}
+const duplicateSuppliedFileCases=duplicateSuppliedFileOracle(globalThis);
+{
+ const engineSource=fs.readFileSync('workflow-engine.js','utf8'),before="duplicateIncluded=Boolean(representative&&representative!==source);",after="duplicateIncluded=copies.some(other=>other!==source);";
+ assert(engineSource.split(before).length===2,'STAGE01_DUPLICATE_SUPPLIED_FILE_FAULT_ANCHOR');
+ const faulty=createVerifierRuntime({Event:class Event{},dispatchEvent(){}});
+ for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'])createVerifierRuntime.loadScript(faulty,file==='workflow-engine.js'?engineSource.replace(before,after):fs.readFileSync(file,'utf8'),{filename:file});
+ let message='';try{duplicateSuppliedFileOracle(faulty);}catch(error){message=String(error?.message||error);}
+ assert(message.startsWith('STAGE01_DUPLICATE_SUPPLIED_FILE_ORACLE: two-included-none-claimed expected ')&&message.endsWith(' observed []'),'STAGE01_DUPLICATE_SUPPLIED_FILE_FAULT_NOT_DETECTED: '+(message||'the mutual exemption was not detected'));
+}
+
 const evidence=[{temporaryKey:'evidence-1',kind:'INTAKE',description:'Stage 01 intake evidence',authorityType:'AGENT_CLAIM',location:'response',content:'Complete controlled-input accounting.'}];
 const envelope=captureValue=>({schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:1,operation:prompt.operation,promptIdentity:{instructionId:prompt.instructionId,bodySha256:prompt.bodySha256,contractSha256:prompt.contractSha256,contextSignature:prompt.contextSignature},scope:prompt.scope,responseType:'DATA_PROPOSAL',humanInputRequests:[],stageData:{EXACT_DELIVERABLE_REQUESTED:'Exact requested product',ASSUMPTIONS:'NONE',UNKNOWN_INFORMATION:'NONE',INPUT_SET_CONTENTS:JSON.stringify(captureValue)},records:{},evidence,unresolved:[],warnings:[],attachments:[]});
 let invalid=envelope(incomplete);let validation=ingestion.validateEnvelope(p,invalid,{stage:1,promptRecord:prompt,rawSha256:hash.sha256Value(invalid),files:[]});

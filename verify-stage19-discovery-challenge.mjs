@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {buildUnchangedConfirmationFixture} from './stage19-fixture.mjs';
+import {recordProposal,evidence} from './test-fixtures.mjs';
 import {reservedReleasePrerequisiteFixture} from './test-release-semantic-fixture.mjs';
 createVerifierRuntime(globalThis);globalThis.Event=class Event{};globalThis.dispatchEvent=()=>true;
 for(const file of['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'])createVerifierRuntime.loadScript(globalThis,fs.readFileSync(file,'utf8'),{filename:file});
@@ -23,7 +24,11 @@ assert.equal(presenceSource.split(presenceAnchor).length-1,1);
 const defectivePresence=projectStoreRuntime({sourceOverrides:{'workflow-engine.js':presenceSource.replace(presenceAnchor,"input.clarifications=safe(input.clarifications).filter(row=>permitted(row,'humanInputAnswers'));")}});
 assert.throws(()=>reservedReleasePrerequisiteFixture({...defectivePresence,schema:defectivePresence.runtime.closedLoopWorkflowSchema},'DISCOVERY-NO-CLARIFICATION-DEFECTIVE'),error=>error.code==='ERR_ASSERTION'&&error.message.includes('RELEASE_SEMANTIC_PREREQUISITE_ORACLE: Stage 19'),'DISCOVERY_INTAKE_PRESENCE_ORACLE: former projection was not rejected at actual review completion');
 observations.push({checkId:'S19-NO-CLARIFICATION-CURRENT-REVIEW',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:2424','specification/closed-loop-reliability-controlling-implementation-specification.txt:3560'],boundary:'reserved intake without clarification -> final stage19 instruction -> accepted independent review -> current canonical completion',scopeLimit:'Real reserved prompt/ingestion/review authority in an isolated prerequisite fixture; no full prior execution or external-model claim.',expected:{missingPropertyPreserved:true,explicitEmptyPreserved:true,currentReviewComplete:true,formerProjectionRejectedAtReview:true},observed:{missingPropertyPreserved:!Object.hasOwn(engine.stageContext(noClarifications,19).projectData.userEntered,'clarifications'),explicitEmptyPreserved:Object.hasOwn(engine.stageContext(explicitEmpty,19).projectData.userEntered,'clarifications'),currentReviewComplete:engine.semanticReviewCompletion(noClarifications,19).complete,formerProjectionRejectedAtReview:true},passed:true});
-const {p,cand19,reqId}=buildUnchangedConfirmationFixture('DISCOVERY-CHALLENGE-REGRESSION');
+// Two real intermediate states of the same journey are kept for the severity
+// oracle below: the converged corrected iteration and the confirmation cohort
+// whose COMPARE instruction has just been issued.
+let severityConverged=null,severityBeforeCompare=null;
+const {p,cand19,reqId}=buildUnchangedConfirmationFixture('DISCOVERY-CHALLENGE-REGRESSION',{onPrompt:(issued,project)=>{if(Number(issued.stage)!==19)return;if(issued.operation==='EXECUTE_RUN'&&!severityConverged)severityConverged=engine.clone(project);if(issued.operation==='COMPARE'&&!severityBeforeCompare)severityBeforeCompare={project:engine.clone(project),instructionId:issued.instructionId};}});
 assert.equal(engine.semanticReviewCompletion(p,19).complete,true,'DISCOVERY_CURRENT_REVIEW_ORACLE: independently accepted challenge did not complete');
 assert.equal(engine.gate(19,p).complete,true);
 const review=engine.recordsForCurrentScope(p,'semanticReviews').find(row=>Number(row.stage)===19),binding=p.projectData.generatedPrompts.find(row=>row.instructionId===p.projectData.acceptedChanges.find(change=>change.rawResponseId===review.rawResponseId).promptId).contextManifest.semanticReviewBinding;
@@ -94,4 +99,48 @@ assert.equal(healthyChallenge.complete,false,'DISCOVERY_HEALTHY_CHALLENGE_ORACLE
 assert.equal(healthyGate.complete,false,'DISCOVERY_HEALTHY_GATE_ORACLE: refreshed deficient fixture accepted');
 assert.ok(healthyGate.reasons.includes('Stage 19 requires a current independently bound requirement-discovery challenge.'),'DISCOVERY_HEALTHY_GATE_ORACLE: missing discovery reason');
 observations.push({checkId:'S19-CONTROLLED-MISSING-CHALLENGE-DETECTED',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:3560'],boundary:'controlled former acceptance -> actual confirmation gate oracle',expected:{violationDetected:true},observed:{violationDetected:true,defectiveGateComplete:true},passed:true});
+// Specification 29.15: UNKNOWN severity blocks severity-dependent routing. MINOR
+// is the only severity that neither blocks convergence nor returns a failed
+// confirmation for correction; a response outside the published vocabulary is
+// refused before acceptance and leaves canonical state unchanged.
+{
+ const schema=closedLoopWorkflowSchema,prompts=closedLoopPromptEngine,ingestion=closedLoopResponseIngestion,vocabulary=['CRITICAL','MAJOR','MINOR','UNKNOWN'];
+ assert.ok(severityConverged&&severityBeforeCompare,'DEFECT_SEVERITY_JOURNEY_STATE_ORACLE');
+ for(const [stage,operation]of [[13,'COMPARE'],[14,'ROOT_CAUSE'],[17,'ROOT_CAUSE'],[19,'COMPARE']])assert.deepEqual(prompts.responseContractDescriptor(stage,operation).records.defects.agentFields.SEVERITY.enumValues,vocabulary,'DEFECT_SEVERITY_CONTRACT_VOCABULARY_ORACLE: '+stage+'/'+operation);
+ assert.equal(engine.convergenceMetrics(severityConverged).converged,true,'DEFECT_SEVERITY_CONVERGED_CONTROL_ORACLE');
+ const convergence=[];
+ for(const [severity,expected]of [['MINOR',true],['MAJOR',false],['UNKNOWN',false],['HIGH',false],['',false]]){
+  const state=engine.clone(severityConverged),current=engine.currentScope(state),row=engine.clone(state.projectData.defects[0]),id=engine.allocateId(state,'defects');
+  row.id=id;row.fields.DEFECT_ID=row.DEFECT_ID=id;row.fields.SEVERITY=row.SEVERITY=severity;row.fields.STATUS=row.STATUS='CONFIRMED';
+  row.scope=Object.fromEntries(['inputVersion','sourceSetVersion','requirementsVersion','testSuiteVersion','instructionVersion'].filter(key=>current[key]).map(key=>[key,current[key]]));
+  engine.refreshRecordHashes(row,'defects');state.projectData.defects.push(row);
+  const metrics=engine.convergenceMetrics(state),unresolved=engine.unresolvedMaterialDefects(state).some(item=>item.id===id);
+  assert.equal(unresolved,!expected,'DEFECT_SEVERITY_UNRESOLVED_ORACLE: '+JSON.stringify(severity));
+  assert.equal(metrics.converged,expected,'DEFECT_SEVERITY_CONVERGENCE_ORACLE: '+JSON.stringify(severity));
+  convergence.push({severity,converged:metrics.converged});
+ }
+ const compare=severity=>{
+  const state=engine.clone(severityBeforeCompare.project),issued=state.projectData.generatedPrompts.find(row=>row.instructionId===severityBeforeCompare.instructionId);
+  const records={comparisons:[recordProposal(schema,'comparisons',{tempKey:'severity-comparison',relationships:{REQ_ID:{recordId:reqId}},overrides:{RUN_DETERMINATIONS:'All ten SATISFIED',INTERPRETATION_VARIANCE:'NONE',OUTPUT_VARIANCE:'NONE',AUTHORIZED_VARIANCE:'TRUE',INCONCLUSIVE_TESTS:'NONE',REPEATED_FAILURE_PATTERNS:'NONE',UNIQUE_FAILURES:'Synthetic confirmation defect.',CORRECTNESS_AFFECTING_VARIANCE:'TRUE',DEFECT_IDS:'NONE',EVIDENCE:'Confirmation comparison'}})],defects:[recordProposal(schema,'defects',{tempKey:'severity-defect',relationships:{REQ_ID:{recordId:reqId}},overrides:{OBSERVED_FAILURE:'Synthetic confirmation variance.',EXPECTED_CONDITION:'No unexplained confirmation variance.',EVIDENCE:'Current confirmation outputs.',SEVERITY:severity,STATUS:'CONFIRMED'}})],semanticReviews:[recordProposal(schema,'semanticReviews',{tempKey:'severity-discovery',overrides:{REVIEW_QUESTION:'Does the unchanged candidate preserve every governing requirement?',FINDING:'No omitted requirement; the comparison defect remains separate.',REASONING:'Independent comparison of the exact governing inputs found no unresolved omission.',RESULT:'ACCEPTED'}})]};
+  const envelope={schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:state.job.JOB_ID,stage:19,operation:'COMPARE',promptIdentity:{instructionId:issued.instructionId,bodySha256:issued.bodySha256,contractSha256:issued.contractSha256,contextSignature:issued.contextSignature},packageId:issued.packageId||null,operationReservationId:issued.operationReservationId||null,challengeNonce:issued.challengeNonce||null,scope:issued.scope,responseType:'DATA_PROPOSAL',humanInputRequests:[],stageData:{},records,evidence:[evidence('stage-19-COMPARE-severity')],unresolved:[],warnings:[],attachments:[]};
+  return {state,prepared:ingestion.prepare(state,{stage:19,text:JSON.stringify(envelope),promptRecord:issued,transport:{packageId:issued.packageId||null,operationReservationId:issued.operationReservationId||null,challengeNonce:issued.challengeNonce||null}})};
+ };
+ const refused=[],routing=[];
+ for(const severity of ['HIGH','Sev-1 blocker','major']){
+  const {state,prepared}=compare(severity),canonical=JSON.stringify(state.projectData.defects);
+  assert.equal(prepared.validation.valid,false,'DEFECT_SEVERITY_VOCABULARY_REFUSAL_ORACLE: '+severity);assert.equal(prepared.proposal,null,'DEFECT_SEVERITY_VOCABULARY_REFUSAL_ORACLE: '+severity);
+  assert.deepEqual(prepared.validation.issues.map(issue=>issue.code+' '+issue.path),['INVALID_ENUM_VALUE /records/defects/0/fields/SEVERITY'],'DEFECT_SEVERITY_VOCABULARY_REFUSAL_ORACLE: '+severity);
+  assert.equal(JSON.stringify(prepared.project.projectData.defects),canonical,'DEFECT_SEVERITY_REFUSAL_CANONICAL_STATE_ORACLE: '+severity);
+  refused.push(severity);
+ }
+ for(const [severity,returned]of [['MAJOR',true],['MINOR',false],['UNKNOWN',true]]){
+  const {prepared}=compare(severity);assert.equal(prepared.validation.valid,true,'DEFECT_SEVERITY_VOCABULARY_ADMISSION_ORACLE: '+severity+' '+JSON.stringify(prepared.validation.issues));
+  const accepted=ingestion.commit(prepared.project,prepared.proposal.proposalId,{operator:'SEVERITY_ROUTING_FIXTURE'}).project,subject=engine.confirmationCorrectionSubject(accepted);
+  assert.equal(Boolean(subject),returned,'DEFECT_SEVERITY_ROUTING_ORACLE: '+severity);
+  if(returned){assert.equal(subject.kind,'FAILED_UNCHANGED_CONFIRMATION');assert.equal(subject.defectIds.length,1);assert.equal(engine.operationalNextAction(accepted,19).failedConfirmationReturn,true,'DEFECT_SEVERITY_ROUTING_ACTION_ORACLE: '+severity);}
+  else assert.equal(engine.operationalNextAction(accepted,19).failedConfirmationReturn,undefined,'DEFECT_SEVERITY_ROUTING_ACTION_ORACLE: '+severity);
+  routing.push({severity,returnedForCorrection:returned});
+ }
+ observations.push({checkId:'S19-DEFECT-SEVERITY-FAIL-CLOSED',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:2775'],boundary:'published defect severity vocabulary -> actual Stage 19 COMPARE admission/commit -> confirmation correction routing; converged corrected iteration -> convergence reducer with one unresolved confirmed defect',scopeLimit:'Synthetic external actor and one synthetic unresolved defect row for the convergence cases; no release or browser claim.',expected:{refused:['HIGH','Sev-1 blocker','major'],unknownReturnedForCorrection:true,unknownBlocksConvergence:true,minorNonBlocking:true},observed:{refused,unknownReturnedForCorrection:routing.find(row=>row.severity==='UNKNOWN').returnedForCorrection,unknownBlocksConvergence:convergence.find(row=>row.severity==='UNKNOWN').converged===false,minorNonBlocking:convergence.find(row=>row.severity==='MINOR').converged===true&&routing.find(row=>row.severity==='MINOR').returnedForCorrection===false},convergence,routing,passed:true});
+}
 console.log(JSON.stringify({stage19DiscoveryChallenge:'PASS',syntheticExternalActor:true,verificationObservations:observations},null,2));

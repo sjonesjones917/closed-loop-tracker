@@ -264,7 +264,7 @@ verify();
 }
 // One current response mode: an older success cannot hide a newer rejection.
 {
- const runtime=createVerifierRuntime({...inactiveMobileAcceptance,safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>null,acceptedLaneChanges:()=>[{changeId:'OLD-CHANGE'}],stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false});
+ const runtime=createVerifierRuntime({...inactiveMobileAcceptance,safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>null,acceptedLaneChanges:()=>[{changeId:'OLD-CHANGE'}],stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false,returnedFileCorrectionPending:()=>false,returnedFileSlotsMarkup:()=>''});
  const source=(app.match(/^function (?:latestResponseAttempt|latestResponseValidation|interactionModeMarkup)\([^\n]+/gm)||[]).join('\n');
  vm.runInContext(source+'\nglobalThis.mode=interactionModeMarkup;',runtime);
  for(let stage=1;stage<=30;stage++){
@@ -283,6 +283,31 @@ verify();
   runtime.pendingProposal=()=>({proposalId:'PENDING'});assert.match(runtime.mode(stage),/Review the proposal/);assert.doesNotMatch(runtime.mode(stage),/already recorded|same rejected/);runtime.pendingProposal=()=>null;
 
  }
+ // Specification 39.5, third mode: a preserved response that waits for its returned files shows that one mode.
+ // It does not ask for the response again, whatever was accepted earlier, and also at Stage 01.
+ const returnedFilesMode=modeSource=>{
+  const slots='<section id="returned-file-slots"></section>',waiting=/cannot be processed until the listed returned files are selected into their named attachment slots/,otherModes=/One final JSON response file is now required|Do not import a final response file yet|Response accepted|Return a corrected final JSON|already recorded/;
+  const state={accepted:[{changeId:'OLD-CHANGE'}],proposal:null,slots,awaiting:false};
+  const runtime=createVerifierRuntime({...inactiveMobileAcceptance,safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>state.proposal,acceptedLaneChanges:()=>state.accepted,stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false,returnedFileCorrectionPending:()=>state.awaiting,returnedFileSlotsMarkup:()=>state.slots});
+  vm.runInContext(modeSource+'\nglobalThis.mode=interactionModeMarkup;',runtime);
+  for(let stage=1;stage<=30;stage++){
+   Object.assign(state,{accepted:[{changeId:'OLD-CHANGE'}],proposal:null,slots,awaiting:false});
+   runtime.current={activeStage:stage,stages:{[stage]:{status:'BLOCKED',gate:{complete:false}}},projectData:{generatedPrompts:[{instructionId:'CURRENT',stage,operation:'COMPLETE',scope:{}}],rawResponses:[{rawResponseId:'NEW',stage,status:'PRESERVED',promptInstructionId:'CURRENT'}],responseValidations:[]}};
+   for(const accepted of [[{changeId:'OLD-CHANGE'}],[]]){state.accepted=accepted;const markup=runtime.mode(stage);assert.match(markup,waiting,'RETURNED_FILES_MODE_ORACLE: '+stage);assert.doesNotMatch(markup,otherModes,'RETURNED_FILES_MODE_ORACLE: '+stage);assert.match(markup,/Canonical state changed: NO/,'RETURNED_FILES_MODE_ORACLE: '+stage);}
+   state.proposal={proposalId:'PENDING'};assert.match(runtime.mode(stage),/Review the proposal/,'RETURNED_FILES_MODE_PROPOSAL_ORACLE: '+stage);assert.doesNotMatch(runtime.mode(stage),waiting,'RETURNED_FILES_MODE_PROPOSAL_ORACLE: '+stage);state.proposal=null;
+   // Without a listed slot the mode is not claimed.
+   state.slots='';assert.doesNotMatch(runtime.mode(stage),waiting,'RETURNED_FILES_MODE_SLOT_ORACLE: '+stage);state.slots=slots;
+   // A rejection that only awaits returned files keeps the response; any other rejection still asks for a corrected file.
+   Object.assign(runtime.current.projectData.rawResponses[0],{status:'VALIDATION_FAILED',validationId:'FAILED'});runtime.current.projectData.responseValidations=[{validationId:'FAILED',stage,valid:false}];
+   state.awaiting=true;assert.match(runtime.mode(stage),waiting,'RETURNED_FILES_MODE_RETRY_ORACLE: '+stage);assert.doesNotMatch(runtime.mode(stage),otherModes,'RETURNED_FILES_MODE_RETRY_ORACLE: '+stage);
+   state.awaiting=false;assert.match(runtime.mode(stage),/Return a corrected final JSON/,'RETURNED_FILES_MODE_REJECTION_ORACLE: '+stage);assert.doesNotMatch(runtime.mode(stage),waiting,'RETURNED_FILES_MODE_REJECTION_ORACLE: '+stage);
+  }
+ };
+ returnedFilesMode(source);
+ {const anchor="if((String(latestRaw?.status||'').toUpperCase()==='PRESERVED'||",retry="latestValidation&&!latestValidation.valid&&returnedFileCorrectionPending(n,latestValidation))&&returnedFileSlotsMarkup())";for(const text of [anchor,retry])assert.equal(source.split(text).length-1,1,'RETURNED_FILES_MODE_FAULT_ANCHOR_ORACLE');
+  assert.throws(()=>returnedFilesMode(source.replace(anchor,"if(false&&(String(latestRaw?.status||'').toUpperCase()==='PRESERVED'||")),/RETURNED_FILES_MODE_ORACLE: 1/,'RETURNED_FILES_MODE_FAULT_ORACLE: a preserved response waiting for returned files showed another mode');
+  assert.throws(()=>returnedFilesMode(source.replace(retry,"false)&&returnedFileSlotsMarkup())")),/RETURNED_FILES_MODE_RETRY_ORACLE: 1/,'RETURNED_FILES_MODE_FAULT_ORACLE: a returned-file retry asked for a corrected response');
+  assert.throws(()=>returnedFilesMode(source.replace(retry,"latestValidation&&!latestValidation.valid&&returnedFileCorrectionPending(n,latestValidation)))")),/RETURNED_FILES_MODE_SLOT_ORACLE: 1/,'RETURNED_FILES_MODE_FAULT_ORACLE: the mode was claimed without a listed slot');}
 }
 // An action on an inspected stage belongs to that selected stage in the active version.
 {

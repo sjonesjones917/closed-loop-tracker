@@ -1,4 +1,6 @@
 import {createRetainedStage11Prerequisite} from './test-accepted-run-correction-journey.mjs';
+import {recordProposal,evidence} from './test-fixtures.mjs';
+import fs from 'node:fs';
 
 // Restore the real operator-produced prerequisite and verify all current
 // Stage1–10 gates. Each control receives its own clone of this reached state.
@@ -116,6 +118,56 @@ assert(new Set(complete.p.projectData.outputReceipts.filter(receipt=>receipt.sta
   assert(rejected,'A partial active batch was silently topped up instead of failing closed.');
 }
 
+// Specification 26.1 and 26.4. A run's own contamination report is a closed
+// vocabulary: published in the response contract, refused before acceptance
+// when it is anything else, and evaluated fail-closed. An affirmative report
+// is VIOLATED; a blank, UNKNOWN or unrecognised retained wording establishes
+// nothing and is UNKNOWN, never APPLICATION_ESTABLISHED and never VIOLATED.
+const runContaminationVocabulary=['NONE','CONTAMINATED','UNKNOWN'];
+function runContaminationEvaluationOracle(e,completed,iterationId){
+  const observations=[];
+  for(const [value,expected]of [['NONE','APPLICATION_ESTABLISHED'],['CLEAN','APPLICATION_ESTABLISHED'],['CONTAMINATED','VIOLATED'],['DETECTED','VIOLATED'],['UNKNOWN','UNKNOWN'],['','UNKNOWN'],['PENDING','UNKNOWN'],['No contamination detected.','UNKNOWN']]){
+    const p=e.clone(completed),run=e.records(p,'runs',{stage:11})[3],runId=e.recordId(run,'runs');
+    setField(run,'CONTAMINATION_CHECK',value);
+    const result=e.evaluateContextIndependence(p,{role:'RUN_BATCH',iterationId});
+    assert(result.determination===expected,`RUN_CONTAMINATION_EVALUATION_ORACLE: ${JSON.stringify(value)} expected ${expected} observed ${result.determination}`);
+    if(expected!=='APPLICATION_ESTABLISHED')assert(result.affectedRunIds.length===1&&result.affectedRunIds[0]===runId&&result.reasons.length===1&&result.reasons[0]===runId+' contamination is affirmative or unknown.','RUN_CONTAMINATION_AFFECTED_RUN_ORACLE: '+JSON.stringify(value));
+    observations.push({value,determination:result.determination});
+  }
+  return observations;
+}
+function runContaminationResponseOracle(runtime,source){
+  const e=runtime.engine,schema=runtime.runtime.closedLoopWorkflowSchema,p=e.clone(source),scope=e.currentScope(p);
+  const [slot]=e.reserveRunBatch(p,{stage:11,iterationId:scope.iterationId,candidateId:scope.candidateId,count:10});
+  const {prompt}=runtime.prompts.reserveAndBuildPromptRecord(p,11,e.preparePromptContext(p,11,{operation:'EXECUTE_RUN',scope:{runId:slot.runId,contextId:slot.contextId}}).options);
+  assert(JSON.stringify(runtime.prompts.responseContractDescriptor(11,'EXECUTE_RUN').records.runs.agentFields.CONTAMINATION_CHECK.enumValues)===JSON.stringify(runContaminationVocabulary),'RUN_CONTAMINATION_VOCABULARY_CONTRACT_ORACLE');
+  assert(prompt.prompt.includes('CONTAMINATION_CHECK (STRING; '+runContaminationVocabulary.join(' | ')+')'),'RUN_CONTAMINATION_VOCABULARY_INSTRUCTION_ORACLE');
+  const respond=value=>runtime.ingestion.prepare(p,{stage:11,promptRecord:prompt,transport:runtime.copy({authority:'AUTHORITATIVE_RESPONSE_FILE',packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce}),text:JSON.stringify({schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:11,operation:'EXECUTE_RUN',promptIdentity:{instructionId:prompt.instructionId,bodySha256:prompt.bodySha256,contractSha256:prompt.contractSha256,contextSignature:prompt.contextSignature},scope:prompt.scope,packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce,responseType:'DATA_PROPOSAL',humanInputRequests:[],humanAuthorityCandidates:[],stageData:{},records:{runs:[recordProposal(schema,'runs',{targetId:prompt.scope.runId,overrides:{FRESH_CONTEXT_RECORD:prompt.scope.contextId,CONTAMINATION_CHECK:value,TOOL_CONFIGURATION:'Synthetic isolated executor, no real external actor',EXECUTION_STATUS:'COMPLETED',COMPLETE_OUTPUT:'VERIFIED\n'}})]},evidence:[evidence('run')],unresolved:[],warnings:[],attachments:[]})});
+  const canonicalRuns=JSON.stringify(p.projectData.runs),observations=[];
+  for(const value of ['No contamination detected.','none','PENDING']){
+    const prepared=respond(value);
+    assert(prepared.validation.valid===false&&prepared.proposal===null&&prepared.validation.issues.length===1&&prepared.validation.issues[0].code==='INVALID_ENUM_VALUE'&&prepared.validation.issues[0].path==='/records/runs/0/fields/CONTAMINATION_CHECK','RUN_CONTAMINATION_VOCABULARY_REFUSAL_ORACLE: '+JSON.stringify(value));
+    assert(JSON.stringify(prepared.project.projectData.runs)===canonicalRuns&&JSON.stringify(p.projectData.runs)===canonicalRuns,'RUN_CONTAMINATION_REFUSAL_CANONICAL_STATE_ORACLE: '+JSON.stringify(value));
+    observations.push({value,admitted:false});
+  }
+  for(const value of runContaminationVocabulary){const prepared=respond(value);assert(prepared.validation.valid===true&&Boolean(prepared.proposal),'RUN_CONTAMINATION_VOCABULARY_ADMISSION_ORACLE: '+value);observations.push({value,admitted:true});}
+  return observations;
+}
+const runContaminationEvaluations=runContaminationEvaluationOracle(engine,complete.p,complete.iterationId);
+const runContaminationResponses=runContaminationResponseOracle(r,prerequisite);
+{
+  const rejects=(fn,pattern,label)=>{let message='';try{fn();}catch(error){message=String(error?.message||error);}assert(pattern.test(message),label+': '+(message||'the fault was not detected'));};
+  const engineSource=fs.readFileSync('workflow-engine.js','utf8'),schemaSource=fs.readFileSync('workflow-schema.js','utf8');
+  const evaluatorBefore="if(['TRUE','YES','CONTAMINATED','DETECTED','POSITIVE'].includes(contamination))fail(rid+' contamination is affirmative or unknown.');else if(!['NONE','FALSE','CLEAN','NOT CONTAMINATED'].includes(contamination)){packetUnknownReasons.push(rid+' contamination is affirmative or unknown.');affected.add(rid);}",evaluatorAfter="if(!['NONE','FALSE','CLEAN','NOT CONTAMINATED'].includes(contamination))fail(rid+' contamination is affirmative or unknown.');";
+  assert(engineSource.split(evaluatorBefore).length===2,'RUN_CONTAMINATION_EVALUATION_FAULT_ANCHOR');
+  const unknownAsViolated=await createRetainedStage11Prerequisite({sourceOverrides:{'workflow-engine.js':engineSource.replace(evaluatorBefore,evaluatorAfter)}});
+  rejects(()=>runContaminationEvaluationOracle(unknownAsViolated.r.engine,unknownAsViolated.r.copy(complete.p),complete.iterationId),/RUN_CONTAMINATION_EVALUATION_ORACLE: "UNKNOWN" expected UNKNOWN observed VIOLATED/,'RUN_CONTAMINATION_EVALUATION_FAULT_NOT_DETECTED');
+  const vocabularyBefore="definition&&closed?{...definition,enumValues:closed}:definition;}",vocabularyAfter="definition;}";
+  assert(schemaSource.split(vocabularyBefore).length===2,'RUN_CONTAMINATION_VOCABULARY_FAULT_ANCHOR');
+  const openText=await createRetainedStage11Prerequisite({sourceOverrides:{'workflow-schema.js':schemaSource.replace(vocabularyBefore,vocabularyAfter)}});
+  rejects(()=>runContaminationResponseOracle(openText.r,openText.p),/RUN_CONTAMINATION_VOCABULARY_CONTRACT_ORACLE/,'RUN_CONTAMINATION_VOCABULARY_FAULT_NOT_DETECTED');
+}
+
 console.log(JSON.stringify({
   controllerStage:'15',
   applicationStage:'11',
@@ -134,8 +186,14 @@ console.log(JSON.stringify({
     'fewer-than-ten-current-runs',
     'partial-batch-top-up',
     'missing-raw-instruction-link',
-    'missing-retained-instruction'
+    'missing-retained-instruction',
+    'affirmative-run-contamination-report',
+    'unknown-or-unrecognised-run-contamination-report',
+    'run-contamination-wording-outside-published-vocabulary'
   ],
+  runContaminationEvaluations,
+  runContaminationResponses,
+  runContaminationFaultsDetected:['unknown-reported-as-violated','vocabulary-not-published-or-enforced'],
   repairedPathProgressed:true,
   isolatedDisposableProjects:true
 }));

@@ -152,6 +152,8 @@ function safeValue(name){
   if(/SUPERSESSION_STATUS/.test(name))return 'NOT SUPERSEDED';
   if(/CONTROLLING_STATE/.test(name))return 'CONTROLLING WHERE APPLICABLE';
   if(/AUTHORITY_LEVEL|AUTHORITY_ROLE/.test(name))return 'PRIMARY TECHNICAL AUTHORITY';
+  // Published response vocabulary (workflow-schema.js recordResponseFieldDefinition).
+  if(name==='SEVERITY')return 'MINOR';
   if(/STATUS|STATE|DETERMINATION|RESULT/.test(name))return 'SATISFIED';
   if(/PASS_NUMBER/.test(name))return 1;
   return `verified-${name.toLowerCase()}`;
@@ -171,6 +173,8 @@ function validEnvelope(p,stage,promptRecord){
     const fields=['tests','regressions','failureTests'].includes(collection)?Object.fromEntries(schema.TIMING_SCHEDULE_CONTRACT.scalarFields.map(key=>[key,recordProposal(schema,collection).fields[key]])):{};
     for(const name of def.required){if(def.fieldDefinitions[name]?.producer===schema.PRODUCER.AGENT)fields[name]=safeValue(name);}
     if(!Object.keys(fields).length){const agentField=schema.recordAgentFields(collection)[0];if(agentField)fields[agentField]=safeValue(agentField);}
+    // A conforming verifier answers with the context the application issued for its run.
+    if(collection==='verification'&&promptRecord.scope?.contextId)fields.VERIFIER_CONTEXT_ID=promptRecord.scope.contextId;
     records[collection]=[{tempKey:'record-1',fields,relationships:collection==='verification'?{REQ_ID:{recordId:'SYNTHETIC-REQ'},TEST_ID:{recordId:'SYNTHETIC-TEST'},RUN_ID:{recordId:promptRecord.scope.runId}}:{},evidenceRefs:['evidence-1']}];
     if(stage===4&&collection==='requirements'){const obligationManifest=promptRecord.contextManifest.obligationManifest;records.requirements=(obligationManifest.items||[]).map((item,index)=>{const requirementFields={};for(const name of def.required){if(def.fieldDefinitions[name]?.producer===schema.PRODUCER.AGENT)requirementFields[name]=safeValue(name);}requirementFields.USER_INPUT_RELATIONSHIP=item.obligationId;return {tempKey:'requirement-'+String(index+1),fields:requirementFields,relationships:{},evidenceRefs:['evidence-1']};});}
   }
@@ -338,7 +342,7 @@ const closedEnvelopeObservations=[];
     const p=project('JOB-RESERVED-TARGET-STRING-SHAPE'),first=fixtureBuildPrompt(11,p),run=engine.records(p,'runs').find(row=>engine.recordId(row,'runs')===first.scope.runId);
     run.scope={...first.scope};run.fields.CONTEXT_ID=run.CONTEXT_ID=first.scope.contextId;engine.refreshRecordHashes(run,'runs');
     const pr=fixtureBuildPrompt(11,p,{operation:first.operation,scope:first.scope});p.projectData.generatedPrompts.push(pr);
-    const envelope=validEnvelope(p,11,pr),definition=schema.RECORD_SCHEMAS.runs,fields={};for(const key of definition.required)if(definition.fieldDefinitions[key].producer===schema.PRODUCER.AGENT)fields[key]=valueForDefinition(definition.fieldDefinitions[key]);
+    const envelope=validEnvelope(p,11,pr),definition=schema.RECORD_SCHEMAS.runs,fields={};for(const key of definition.required)if(definition.fieldDefinitions[key].producer===schema.PRODUCER.AGENT)fields[key]=valueForDefinition(schema.recordResponseFieldDefinition('runs',key));
     envelope.stageData={};envelope.records={runs:[{targetId:pr.scope.runId,fields,relationships:{},evidenceRefs:['evidence-1']}]};
     const control=ingestion.prepare(p,{stage:11,text:JSON.stringify(envelope),promptRecord:pr});assert.equal(control.validation.valid,true,'RESERVED_TARGET_SETUP_ORACLE: '+JSON.stringify(control.validation.issues));assert.equal(control.proposal.canonicalRecords.runs[0].id,pr.scope.runId);
     for(const malformed of [{targetId:[pr.scope.runId]},{targetId:{id:pr.scope.runId}},{targetId:pr.scope.runId,tempKey:null},{targetId:pr.scope.runId,tempKey:''}]){const changed=engine.clone(envelope);Object.assign(changed.records.runs[0],malformed);rejected('RESERVED_TARGET_STRING_SHAPE_ORACLE',p,()=>ingestion.prepare(p,{stage:11,text:JSON.stringify(changed),promptRecord:pr}),'INVALID_RECORD_IDENTITY','/records/runs/0');}
@@ -467,6 +471,48 @@ negative('agent human field',(e)=>{e.records.blockers=[{tempKey:'blocker-1',fiel
 }
 {const externalRepoIssues=schema.sourceClassificationIssues({TITLE:'Official vendor reference implementation',ISSUING_ORGANIZATION_OR_AUTHOR:'Example Vendor',SOURCE_TYPE:'OFFICIAL SOURCE CODE REPOSITORY',PUBLICATION_ORIGIN:'Vendor-maintained repository',URL_REFERENCE:'https://github.com/example-vendor/reference-implementation',AUTHORITY_LEVEL:'PRIMARY DIRECT EVIDENCE',AUTHORITY_ROLE:'SUPPORTING EVIDENCE',RELEVANCE:'Direct evidence of the vendor implementation',APPLICABLE_PORTIONS:'Published implementation behavior',INSPECTION_STATUS:'INSPECTED',CURRENCY_STATUS:'CURRENT',SUPERSESSION_STATUS:'NOT SUPERSEDED',CONTROLLING_STATE:'NON-GOVERNING EVIDENCE'});if(externalRepoIssues.length)throw new Error(`Legitimate external source-code repository was rejected: ${externalRepoIssues.join(' | ')}`);}
 {const currentPatentForms=schema.sourceClassificationIssues({TITLE:'Current application forms and filing instructions',ISSUING_ORGANIZATION_OR_AUTHOR:'Independent Patent Office',SOURCE_TYPE:'OFFICIAL ADMINISTRATIVE SOURCE',PUBLICATION_ORIGIN:'Independent official website',URL_REFERENCE:'https://example.gov/current-application-forms',AUTHORITY_LEVEL:'OFFICIAL',AUTHORITY_ROLE:'OPERATIONAL GUIDANCE',RELEVANCE:'Current application forms for an external filing process',APPLICABLE_PORTIONS:'Current application forms',INSPECTION_STATUS:'INSPECTED',CURRENCY_STATUS:'CURRENT',SUPERSESSION_STATUS:'NOT SUPERSEDED',CONTROLLING_STATE:'GOVERNING WHERE APPLICABLE'});if(currentPatentForms.length)throw new Error(`Legitimate external source containing the phrase current application was rejected: ${currentPatentForms.join(' | ')}`);}
+// Specification 8.5: source byte identity, authenticity and freshness. Every claim on a source record arrives in an
+// accepted external response and the application verifies none of them, so each newly accepted source records exactly
+// that. The statuses are application-owned (no response can assert one), they are never promoted, they block nothing,
+// and a source accepted before they were recorded is left exactly as it was stored.
+const SOURCE_IDENTITY_STATUSES=Object.freeze({BYTE_IDENTITY_STATUS:'UNKNOWN',AUTHENTICITY_BASIS:'SELF_ASSERTED',AUTHENTICITY_STATUS:'SELF_ASSERTED',FRESHNESS_STATUS:'UNKNOWN'});
+function verifySourceIdentityDeclaration(implementation){assert.deepEqual(JSON.parse(JSON.stringify(implementation.applicationInitialFields('sources'))),{...SOURCE_IDENTITY_STATUSES},'SOURCE_IDENTITY_STATUS_ORACLE: a newly accepted source must record that its byte identity and freshness are UNKNOWN and its authenticity is SELF_ASSERTED, and nothing stronger');}
+let sourceIdentityStatuses;
+{
+  verifySourceIdentityDeclaration(engine);
+  for(const name of Object.keys(SOURCE_IDENTITY_STATUSES))assert.equal(schema.RECORD_SCHEMAS.sources.fieldDefinitions[name]?.producer,schema.PRODUCER.APPLICATION,'SOURCE_IDENTITY_STATUS_ORACLE: '+name+' must be application-owned');
+  const p=project('JOB-SOURCE-IDENTITY-STATUS'),pr=savePrompt(p,2),envelope=validEnvelope(p,2,pr);envelope.records={sources:[sourceProposal('source-identity-status')]};
+  const prepared=ingestion.prepare(p,{stage:2,text:JSON.stringify(envelope),promptRecord:pr});assert.equal(prepared.validation.valid,true,'SOURCE_IDENTITY_STATUS_SETUP_ORACLE: '+JSON.stringify(prepared.validation.issues));
+  const planned=prepared.proposal.canonicalRecords.sources[0],derived=prepared.proposal.changes.filter(row=>row.canonicalCollection==='sources'&&row.canonicalRecordId===planned.id&&row.origin==='APPLICATION_DERIVATION');
+  assert.deepEqual(derived.map(row=>[row.canonicalField,row.normalizedValue,row.derivationKey]),Object.entries(SOURCE_IDENTITY_STATUSES).map(([name,value])=>[name,value,'sources.initial.'+name]),'SOURCE_IDENTITY_STATUS_ORACLE: the proposal must show each status as an application derivation, not an agent value');
+  const accepted=ingestion.commit(prepared.project,prepared.proposal.proposalId,{operator:'VERIFICATION_OPERATOR'}).project,stored=engine.records(accepted,'sources').find(row=>engine.recordId(row,'sources')===planned.id);
+  assert.ok(stored,'SOURCE_IDENTITY_STATUS_SETUP_ORACLE: the accepted source must be stored');
+  for(const [name,value]of Object.entries(SOURCE_IDENTITY_STATUSES)){assert.equal(stored.fields[name],value,'SOURCE_IDENTITY_STATUS_ORACLE: stored '+name);assert.equal(engine.recordValue(stored,name),value,'SOURCE_IDENTITY_STATUS_ORACLE: readable '+name);}
+  assert.equal(Object.hasOwn(stored.fields,'LOCAL_COPY_SHA256'),false,'SOURCE_IDENTITY_STATUS_ORACLE: no stored-copy digest may be recorded for bytes the application does not know to be the source');
+  // A source accepted before these statuses existed is not rewritten, and the statuses change no Stage 02 or 03 gate result.
+  const legacy=engine.clone(accepted),legacyRow=legacy.projectData.sources.find(row=>engine.recordId(row,'sources')===planned.id);
+  for(const name of Object.keys(SOURCE_IDENTITY_STATUSES)){delete legacyRow.fields[name];delete legacyRow[name];}engine.refreshRecordHashes(legacyRow,'sources');
+  const legacyBytes=JSON.stringify(legacyRow);engine.ensureShape(legacy);engine.recalculate(legacy);
+  assert.equal(JSON.stringify(legacy.projectData.sources.find(row=>engine.recordId(row,'sources')===planned.id)),legacyBytes,'SOURCE_IDENTITY_STATUS_LEGACY_ORACLE: a source stored without these statuses was rewritten');
+  const labelled=engine.clone(accepted);engine.recalculate(labelled);
+  for(const stage of [2,3])assert.deepEqual(engine.gate(stage,legacy).reasons,engine.gate(stage,labelled).reasons,'SOURCE_IDENTITY_STATUS_GATE_ORACLE: the statuses changed the Stage '+stage+' gate');
+  const sourceIdentityFaults=[],engineSource=fs.readFileSync('workflow-engine.js','utf8');
+  for(const [fault,before,after]of [
+    ['source-statuses-not-recorded',"sources:Object.freeze({BYTE_IDENTITY_STATUS:'UNKNOWN',AUTHENTICITY_BASIS:'SELF_ASSERTED',AUTHENTICITY_STATUS:'SELF_ASSERTED',FRESHNESS_STATUS:'UNKNOWN'})","sources:Object.freeze({})"],
+    ['source-authenticity-promoted',"AUTHENTICITY_BASIS:'SELF_ASSERTED',AUTHENTICITY_STATUS:'SELF_ASSERTED',FRESHNESS_STATUS:'UNKNOWN'})","AUTHENTICITY_BASIS:'VERIFIED_EXTERNAL',AUTHENTICITY_STATUS:'VERIFIED',FRESHNESS_STATUS:'UNKNOWN'})"],
+    ['source-freshness-promoted',"AUTHENTICITY_STATUS:'SELF_ASSERTED',FRESHNESS_STATUS:'UNKNOWN'})","AUTHENTICITY_STATUS:'SELF_ASSERTED',FRESHNESS_STATUS:'CURRENT'})"],
+    ['source-stored-copy-claimed',"sources:Object.freeze({BYTE_IDENTITY_STATUS:'UNKNOWN',","sources:Object.freeze({BYTE_IDENTITY_STATUS:'VERIFIED',"]
+  ]){
+    assert.equal(engineSource.split(before).length,2,'Unique source identity status fault required: '+fault);
+    const altered=createVerifierRuntime({Event:globalThis.Event,dispatchEvent:()=>true});
+    for(const file of ['workbook.js','workflow-schema.js','test-runtime.js'])createVerifierRuntime.loadScript(altered,fs.readFileSync(file,'utf8'),{filename:file});
+    createVerifierRuntime.loadScript(altered,engineSource.replace(before,after),{filename:'workflow-engine.js'});
+    assert.throws(()=>verifySourceIdentityDeclaration(altered.closedLoopWorkflowEngine),error=>error.code==='ERR_ASSERTION'&&error.message.startsWith('SOURCE_IDENTITY_STATUS_ORACLE'),'SOURCE_IDENTITY_STATUS_FAULT_DETECTION_ORACLE: '+fault);
+    sourceIdentityFaults.push({fault,result:'DETECTED'});
+  }
+  sourceIdentityStatuses={recorded:{...SOURCE_IDENTITY_STATUSES},recordedAsApplicationDerivations:true,legacySourceUnchanged:true,gatesUnchanged:[2,3],faults:sourceIdentityFaults};
+}
+for(const [name,value]of [['BYTE_IDENTITY_STATUS','VERIFIED'],['AUTHENTICITY_BASIS','VERIFIED_EXTERNAL'],['AUTHENTICITY_STATUS','VERIFIED'],['FRESHNESS_STATUS','CURRENT']])negative('agent asserts source '+name,(e)=>{e.stageData={};e.records={sources:[sourceProposal('source-asserted-status',{[name]:value})]};},'FIELD_OWNERSHIP_VIOLATION');
 negative('target product source',(e)=>{e.stageData={};e.records={sources:[sourceProposal('source-target',{TITLE:'Current application repository',ISSUING_ORGANIZATION_OR_AUTHOR:'Project repository',SOURCE_TYPE:'repository source code',PUBLICATION_ORIGIN:'current application',URL_REFERENCE:'https://github.com/sjonesjones917/closed-loop-tracker',AUTHORITY_LEVEL:'PRIMARY',AUTHORITY_ROLE:'GOVERNING',RELEVANCE:'target product',APPLICABLE_PORTIONS:'app-core.js',CONTROLLING_STATE:'CONTROLLING'})]};},'INVALID_EXTERNAL_SOURCE');
 negative('duplicate temp key',(e)=>{e.stageData={};e.records={sources:[sourceProposal('dup'),sourceProposal('dup',{TITLE:'Second source'})]};},'DUPLICATE_TEMPORARY_KEY');
 {
@@ -580,6 +626,14 @@ await verifyNonfiniteResponseNumbers();
 await verifyResponseCanonicalValueBoundaries();
 console.log(JSON.stringify(await verifySyntaxTransportStage1()));
 console.log(JSON.stringify(await verifyReturnedAttachmentBoundaries()));
+// The device transport name and the browser media type are claims (Sections 19.7
+// and 19.9). Each restored unsound comparison must fail its own named case.
+const returnedTransportClaimFaults=[];
+for(const [name,oracle]of [["device-name-is-canonical","RETURNED_TRANSPORT_CLAIM_STORED_NAME_ORACLE duplicate-suffix-parenthesized"],["suffix-ignores-digest","RETURNED_TRANSPORT_CLAIM_STORED_NAME_ORACLE duplicate-suffix-different-bytes"],["suffix-ignores-declared-name","RETURNED_TRANSPORT_CLAIM_STORED_NAME_ORACLE renamed-stem-with-suffix-equal-bytes"],["exact-media-type-string","RETURNED_TRANSPORT_CLAIM_ACCEPT_ORACLE media-type-parameter"],["plan-exact-media-type-string","RETURNED_TRANSPORT_CLAIM_PLAN_ORACLE media-type-parameter"]]){
+ await assert.rejects(()=>verifyReturnedAttachmentBoundaries({fault:name}),error=>error.code==='ERR_ASSERTION'&&error.message.includes(oracle),'RETURNED_TRANSPORT_CLAIM_INTENDED_SOURCE_FAULT_ORACLE: '+name);
+ returnedTransportClaimFaults.push({name,oracle,detected:true});
+}
+console.log(JSON.stringify({returnedTransportClaims:'PASS',faults:returnedTransportClaimFaults}));
 
 negative('invalid record identity',(e)=>{e.stageData={};const r=sourceProposal('source-both');r.targetId='SOURCE-ALSO';e.records={sources:[r]};},'INVALID_RECORD_IDENTITY');
 // The published research PASS_NUMBER field is STRING. Keep relationship
@@ -660,7 +714,7 @@ for(const [name,definition,value,code] of [
   ['empty required array',{valueType:'STRING_ARRAY',enumValues:[],nullable:false},[],'EMPTY_REQUIRED_ARRAY']
 ]){const issues=[];ingestion.validateValue(definition,value,`/${name}`,issues,{required:true});if(!issues.some(i=>i.code===code))throw new Error(`${name}: expected ${code}.`);negativeCount++;}
 
-console.log(JSON.stringify({stagesExercised:allStages.length,responseSchema:schema.RESPONSE_SCHEMA,negativeCases:negativeCount,clarificationLoop:true,atomicPrecommit:true,extractionManifest:true,canonicalIdsApplicationAssigned:true,scopeIdentityMatrix:true,scopeChecks,negativeObservations,verifiedAttachmentBinding:true},null,2));
+console.log(JSON.stringify({stagesExercised:allStages.length,responseSchema:schema.RESPONSE_SCHEMA,negativeCases:negativeCount,clarificationLoop:true,atomicPrecommit:true,extractionManifest:true,canonicalIdsApplicationAssigned:true,scopeIdentityMatrix:true,scopeChecks,negativeObservations,verifiedAttachmentBinding:true,sourceIdentityStatuses},null,2));
 
 // PR3 transaction/disposition invariants.
 {let p=project('JOB-PR3-IDEMP'),stage=2,pr=savePrompt(p,stage),e=validEnvelope(p,stage,pr);const first=ingestion.prepare(p,{stage,text:JSON.stringify(e),promptRecord:pr});const accepted=ingestion.commit(first.project,first.proposal.proposalId,{operator:'VERIFY'});const again=ingestion.commit(accepted.project,first.proposal.proposalId,{operator:'VERIFY'});if(!again.idempotent||again.project.projectData.acceptedChanges.length!==accepted.project.projectData.acceptedChanges.length)throw new Error('Repeat acceptance was not idempotent.');const repeated=ingestion.prepare(accepted.project,{stage,text:JSON.stringify(e),promptRecord:pr});if(!repeated.duplicate||repeated.receipt?.receiptId!==accepted.receipt?.receiptId)throw new Error('Repeated canonical envelope did not return existing receipt/disposition.');const manifest=accepted.manifest;if(!manifest.entries.some(x=>/^\/records\/[^/]+\/0\/fields\//.test(x.jsonPointer||''))&&!manifest.entries.some(x=>/^\/stageData\//.test(x.jsonPointer||'')))throw new Error('Extraction manifest does not contain exact response JSON pointers.');}
