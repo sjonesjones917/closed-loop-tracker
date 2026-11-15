@@ -22,6 +22,66 @@ const report={sourceRevision:revision,operation:'Actual registerStageFiles handl
 assert.match(id,new RegExp(`^${prefix}-[0-9a-v]{32}$`),'CANONICAL_INTAKE_IDENTITY_ORACLE: file intake must use the registered canonical artifact allocator.');
 assert.equal(accepted.projectData.allocationReceipts.filter(row=>row.resultingId===id).length,1,'CANONICAL_INTAKE_RECEIPT_ORACLE: committed artifact identity has one authoritative allocation receipt.');
 
+// Specification 6.5A, closed-loop-raw-units/1: a supplied file whose exact bytes are valid UTF-8 keeps its physical line
+// units, and "BOM bytes, if present, remain part of the exact projection, not silently removed". A file saved with a
+// byte-order mark (a spreadsheet "CSV UTF-8" export) must therefore not fall back to one whole-file unit, the mark stays
+// in the first unit, and a project holding such a file must still copy. Each fault restores one former decision in the
+// actual source and must be caught.
+const intakeBomFaults={
+ 'bom-dropped-from-kept-text':['app-core.js',"text:await suppliedUtf8BomPrefix(file)+await file.text()","text:await file.text()",'INTAKE_BOM_LINE_UNITS_ORACLE'],
+ 'copy-requires-bomless-text':['project-store.js',"!sameCopiedTextProjection(text.text,await row.blob.text())","await row.blob.text()!==text.text",'INTAKE_BOM_COPY_ORACLE']
+};
+async function intakeTextKeepsBom(fault=null){
+ let owner=app,options={};
+ if(fault!==null){const [file,before,after]=intakeBomFaults[fault],text=file==='app-core.js'?app:fs.readFileSync(file,'utf8');assert.equal(text.split(before).length,2,'INTAKE_BOM_FAULT_ANCHOR: '+fault);if(file==='app-core.js')owner=app.replace(before,after);else options={fault:{file,id:fault,before,after}};}
+ const t=projectStoreRuntime(options),project=await t.store.createProject({commandId:'INTAKE-TEXT-KEEPS-BOM'});
+ Object.assign(t.runtime,{current:project,engine:t.engine,core:t.core,projectStore:t.store,clone:t.copy,announce(){},render(){},recordMobileOperation:async()=>{},reportActionFailure(error){throw typeof error==='string'?new Error(error):error;},persistReplacement:async next=>{t.runtime.current=await t.store.writeProject(next,{expectedProjectRevision:t.runtime.current.revision});}});
+ vm.runInContext(owner.slice(owner.indexOf('const artifactIdFor='),owner.indexOf('async function digestFile('))+'\nglobalThis.register=registerStageFiles;',t.runtime,{filename:'app-core.js:file-intake-bom'});
+ const mark=[0xef,0xbb,0xbf],encode=text=>[...new TextEncoder().encode(text)],bytes=(...parts)=>Uint8Array.from(parts.flat());
+ const cases=[
+  {name:'excel-export.csv',type:'text/csv',bytes:bytes(mark,encode('name,quantity\r\nwidget,2\r\n')),marks:1,units:2},
+  {name:'notes.txt',type:'text/plain',bytes:bytes(mark,encode('gamma\ndelta\n')),marks:1,units:2},
+  {name:'unterminated.md',type:'',bytes:bytes(mark,encode('first line\nlast line without a terminator')),marks:1,units:2},
+  {name:'two-marks.txt',type:'text/plain',bytes:bytes(mark,mark,encode('after two marks\n')),marks:2,units:1},
+  {name:'mark-only.txt',type:'text/plain',bytes:bytes(mark),marks:1,units:1},
+  {name:'plain.csv',type:'text/csv',bytes:bytes(encode('name,quantity\r\nwidget,2\r\n')),marks:0,units:2},
+  {name:'two-bytes.txt',type:'text/plain',bytes:bytes(encode('ab')),marks:0,units:1},
+  {name:'mark-then-invalid.txt',type:'text/plain',bytes:bytes(mark,encode('valid line\n'),[0xff,0xfe]),marks:1,units:null}
+ ];
+ await t.runtime.register(cases.map(row=>new File([row.bytes],row.name,{type:row.type})));
+ const saved=await t.store.readProject(project.job.JOB_ID),manifest=t.engine.intakeCoverageManifest(saved),rows=[];
+ const units=(projection,target,name)=>{const artifact=t.engine.records(target,'artifacts').find(item=>t.engine.recordValue(item,'FILENAME')===name);assert(artifact,'INTAKE_BOM_FIXTURE_ORACLE: '+name);const id=t.engine.recordId(artifact,'artifacts');return {id,inventory:projection.units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL'&&unit.artifactId===id),content:projection.units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL_CONTENT'&&unit.artifactId===id)};};
+ assert.equal(t.engine.records(saved,'artifacts').length,cases.length,'INTAKE_BOM_FIXTURE_ORACLE');
+ for(const row of cases){
+  const {id,inventory,content}=units(manifest,saved,row.name),kept=saved.projectData.userEntered.suppliedArtifactText?.[id];
+  assert.equal(inventory.length,1,'INTAKE_BOM_INVENTORY_ORACLE: '+row.name);
+  if(row.units!==null){
+   const exact=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(row.bytes);
+   assert.equal(inventory[0].unitizationBasis,'VERIFIED_UTF8_PHYSICAL_LINES','INTAKE_BOM_LINE_UNITS_ORACLE: '+row.name+' was left as one whole-file unit.');
+   assert.equal(content.length,row.units,'INTAKE_BOM_LINE_UNITS_ORACLE: '+row.name+' line units.');
+   assert.equal(content.map(unit=>unit.rawValueText).join(''),exact,'INTAKE_BOM_EXACT_PROJECTION_ORACLE: '+row.name);
+   assert.deepEqual([...Buffer.from(kept.text,'utf8')],[...row.bytes],'INTAKE_BOM_EXACT_PROJECTION_ORACLE: the kept text of '+row.name+' must re-encode to the stored bytes.');
+   let marks=0;while(content[0].rawValueText.charCodeAt(marks)===0xfeff)marks++;
+   assert.equal(marks,row.marks,'INTAKE_BOM_RETAINED_ORACLE: '+row.name+' must keep exactly its own leading marks in the first unit.');
+  }else{
+   assert.equal(inventory[0].unitizationBasis,'WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION','INTAKE_BOM_INEXACT_WHOLE_FILE_ORACLE: '+row.name);
+   assert.equal(content.length,0,'INTAKE_BOM_INEXACT_WHOLE_FILE_ORACLE: '+row.name);
+  }
+  rows.push({filename:row.name,byteSize:row.bytes.length,leadingMarks:row.marks,unitizationBasis:inventory[0].unitizationBasis,contentUnits:content.length});
+ }
+ // The production project copy rechecks every kept text against its stored bytes.
+ let copied;try{copied=await t.store.createProject({commandId:'INTAKE-TEXT-KEEPS-BOM-COPY',sourceJobId:saved.job.JOB_ID,expectedSourceSha256:saved.projectSha256});}catch(error){throw new Error('INTAKE_BOM_COPY_ORACLE: a project holding a supplied file with a byte-order mark must copy: '+(error?.code||'')+' '+(error?.message||error));}
+ const copiedManifest=t.engine.intakeCoverageManifest(copied);
+ for(const row of cases)assert.equal(units(copiedManifest,copied,row.name).content.length,row.units??0,'INTAKE_BOM_COPY_ORACLE: '+row.name);
+ return rows;
+}
+const intakeBomRows=await intakeTextKeepsBom(),intakeBomFaultRows=[];
+for(const [name,[,,,oracle]] of Object.entries(intakeBomFaults)){
+ await assert.rejects(()=>intakeTextKeepsBom(name),error=>String(error?.message).includes(oracle),'INTAKE_BOM_INTENDED_SOURCE_FAULT_ORACLE: '+name);
+ intakeBomFaultRows.push({name,oracle,detected:true});
+}
+Object.assign(report,{intakeTextKeepsBom:'PASS',intakeBomRows,intakeBomFaults:intakeBomFaultRows});
+
 // The free-text inventory is optional. Actual retained input custody, rather
 // than that text or an arbitrary view entry, must drive the one-time file hint.
 const inputMarkupStart=app.indexOf('function stageOneInputCorrectionMarkup('),markupStart=app.indexOf('function artifactControlMarkup(',inputMarkupStart),markupEnd=app.indexOf('function runBatchMarkup(',markupStart);
@@ -81,11 +141,11 @@ async function intakeTextFollowsBytes(fault=null){
   {name:'late-invalid.dat',type:'',bytes:lateInvalid,units:null},
   {name:'truncated.dat',type:'',bytes:join(encode('Complete line.\nIncomplete '),[0xe2,0x82]),units:null},
   {name:'same-length.dat',type:'',bytes:sameLength,units:null},
-  {name:'bom.rst',type:'',bytes:join([0xef,0xbb,0xbf],encode(lines('bom.rst'))),units:null}
+  {name:'bom.rst',type:'',bytes:join([0xef,0xbb,0xbf],encode(lines('bom.rst'))),units:3}
  ];
  const files=cases.map(row=>{const file=new File([row.bytes],row.name,{type:row.type});
   // Bytes that are not valid UTF-8 are rejected slice by slice and never read whole as text.
-  if(row.units===null&&row.name!=='bom.rst')file.text=async()=>{throw new Error('INTAKE_NON_UTF8_NOT_READ_AS_TEXT_ORACLE: '+row.name);};return file;});
+  if(row.units===null)file.text=async()=>{throw new Error('INTAKE_NON_UTF8_NOT_READ_AS_TEXT_ORACLE: '+row.name);};return file;});
  await t.runtime.register(files);
  const saved=await t.store.readProject(project.job.JOB_ID),manifest=t.engine.intakeCoverageManifest(saved),rows=[];
  assert.equal(t.engine.records(saved,'artifacts').length,cases.length,'INTAKE_TEXT_FIXTURE_ORACLE');
@@ -98,8 +158,8 @@ async function intakeTextFollowsBytes(fault=null){
    assert.equal(inventory[0].unitizationBasis,'VERIFIED_UTF8_PHYSICAL_LINES','INTAKE_TEXT_FOLLOWS_BYTES_ORACLE: '+row.name+' was left as one whole-file unit.');
    assert.equal(content.length,row.units,'INTAKE_TEXT_FOLLOWS_BYTES_ORACLE: '+row.name+' line units.');
    assert.equal(content.map(unit=>unit.rawValueText).join(''),exact,'INTAKE_TEXT_EXACT_PROJECTION_ORACLE: '+row.name);
-   // Project copy requires the kept text to equal the stored Blob's own text projection.
-   assert.equal(cached?.text,await (await t.store.getArtifact(id)).blob.text(),'INTAKE_TEXT_COPY_PROJECTION_ORACLE: '+row.name);
+   // Project copy requires the kept text to be the exact text of the stored bytes, a leading byte-order mark included.
+   assert.deepEqual([...Buffer.from(cached?.text??'','utf8')],[...row.bytes],'INTAKE_TEXT_COPY_PROJECTION_ORACLE: '+row.name);
   }else{
    assert.equal(inventory[0].unitizationBasis,'WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION','INTAKE_NON_UTF8_WHOLE_FILE_ORACLE: '+row.name);
    assert.equal(content.length,0,'INTAKE_NON_UTF8_WHOLE_FILE_ORACLE: '+row.name);

@@ -30,6 +30,46 @@ export async function verifyArtifactByteSharing({sourceOverrides={}}={}){
  const cases=[],{r,p,ids}=await fixture(sourceOverrides),owner=p.job.JOB_ID;
  assertShared(r,ids);assert.equal(r.engine.records(p,'artifacts').length,3);
  for(const id of ids){const row=await r.store.getArtifact(id);assert.deepEqual(await rowBytes(row),bytes);assert.equal(row.blob.type,'text/plain');assert(!Object.hasOwn(row,'byteReference'),'PUBLIC_ARTIFACT_ROW_ORACLE');}
+ // A stored body carries the media type its record declares, so a read hands the
+ // stored Blob back as it is. A view with a content type taken at read time is
+ // counted; hashing reads take untyped slices and are not counted.
+ {const typedBytes=Buffer.from('SYNTHETIC: stored bytes carry the media type of their record.'),typedSha=digest(typedBytes),t=projectStoreRuntime({sourceOverrides}),tp=await t.store.createProject({commandId:'SYNTHETIC-TYPED-BODY'}),typedOwner=tp.job.JOB_ID,storedBody=hash=>{const rows=bodyRows(t,hash);assert.equal(rows.length,1,'TYPED_BODY_ONE_PHYSICAL_ROW_ORACLE');return rows[0].value.blob;};
+  const nativeSlice=Blob.prototype.slice;let typedViews=0;Blob.prototype.slice=function(...args){if(args[2]!==undefined)typedViews++;return nativeSlice.apply(this,args);};
+  try{
+   await t.store.putArtifact({artifactId:'TYPED-JSON',jobId:typedOwner,blob:new Blob([typedBytes]),filename:'typed.json',mediaType:'application/json'});
+   const body=storedBody(typedSha);
+   assert.equal(body.type,'application/json','STORED_BODY_TYPE_EQUALS_RECORD_MEDIA_TYPE_ORACLE');
+   assert.deepEqual(Buffer.from(await body.arrayBuffer()),typedBytes,'STORED_BODY_BYTES_UNCHANGED_BY_TYPING_ORACLE');
+   assert.equal(digest(Buffer.from(await body.arrayBuffer())),typedSha,'STORED_BODY_DIGEST_UNCHANGED_BY_TYPING_ORACLE');
+   typedViews=0;const read=await t.store.getArtifact('TYPED-JSON');
+   assert.equal(typedViews,0,'READ_TAKES_NO_RETYPED_VIEW_OF_STORED_BODY_ORACLE');
+   assert.equal(read.blob,body,'READ_RETURNS_STORED_BODY_ITSELF_ORACLE');
+   assert.equal(read.blob.type,'application/json');assert.equal(read.sha256,typedSha);assert.deepEqual(await rowBytes(read),typedBytes);
+   const untypedBytes=Buffer.from('SYNTHETIC: a record without a media type keeps its Blob.'),untypedSha=digest(untypedBytes),untyped=new Blob([untypedBytes],{type:'text/csv'});
+   t.rows.get('artifacts').set('UNTYPED-LEGACY',t.copy({artifactId:'UNTYPED-LEGACY',jobId:typedOwner,blob:untyped,filename:'untyped.csv',byteSize:untypedBytes.length,sha256:untypedSha,lineage:{stage:1,role:'STAGE_ARTIFACT'},createdAt:'2026-01-01T00:00:00.000Z'}));
+   await t.store.listArtifacts(typedOwner);
+   assert(Object.hasOwn(t.rows.get('artifacts').get('UNTYPED-LEGACY'),'byteReference'),'UNTYPED_LEGACY_ROW_CONVERTED_ORACLE');
+   assert.equal(storedBody(untypedSha),untyped,'RECORD_WITHOUT_MEDIA_TYPE_STORES_BLOB_UNCHANGED_ORACLE');
+   typedViews=0;const untypedRead=await t.store.getArtifact('UNTYPED-LEGACY');
+   assert.equal(typedViews,0,'RECORD_WITHOUT_MEDIA_TYPE_READ_TAKES_NO_VIEW_ORACLE');assert.equal(untypedRead.blob.type,'text/csv');assert.deepEqual(await rowBytes(untypedRead),untypedBytes);
+   // The shape seeded by the browser scenario that ended the tab: a legacy inline
+   // row whose untyped Blob's record declares application/json.
+   const legacyJsonBytes=Buffer.from('{"synthetic":"legacy inline JSON bytes stored without a Blob type"}'),legacyJsonSha=digest(legacyJsonBytes),legacyJson=new Blob([legacyJsonBytes]);
+   t.rows.get('artifacts').set('LEGACY-INLINE-JSON',t.copy({artifactId:'LEGACY-INLINE-JSON',jobId:typedOwner,blob:legacyJson,filename:'legacy.json',mediaType:'application/json',byteSize:legacyJsonBytes.length,sha256:legacyJsonSha,lineage:{stage:1,role:'STAGE_ARTIFACT'},createdAt:'2026-01-01T00:00:00.000Z'}));
+   await t.store.listArtifacts(typedOwner);
+   assert(Object.hasOwn(t.rows.get('artifacts').get('LEGACY-INLINE-JSON'),'byteReference'),'LEGACY_INLINE_JSON_ROW_CONVERTED_ORACLE');
+   const legacyJsonBody=storedBody(legacyJsonSha);
+   assert.equal(legacyJsonBody.type,'application/json','LEGACY_INLINE_UNTYPED_BODY_STORED_WITH_RECORD_MEDIA_TYPE_ORACLE');
+   assert.deepEqual(Buffer.from(await legacyJsonBody.arrayBuffer()),legacyJsonBytes,'LEGACY_INLINE_BODY_BYTES_UNCHANGED_BY_TYPING_ORACLE');
+   assert.equal(digest(Buffer.from(await legacyJsonBody.arrayBuffer())),legacyJsonSha,'LEGACY_INLINE_BODY_DIGEST_UNCHANGED_BY_TYPING_ORACLE');
+   typedViews=0;const legacyJsonRead=await t.store.getArtifact('LEGACY-INLINE-JSON');
+   assert.equal(typedViews,0,'LEGACY_INLINE_CONVERTED_READ_TAKES_NO_RETYPED_VIEW_ORACLE');
+   assert.equal(legacyJsonRead.blob,legacyJsonBody,'LEGACY_INLINE_CONVERTED_READ_RETURNS_STORED_BODY_ORACLE');assert.equal(legacyJsonRead.blob.type,'application/json');assert.deepEqual(await rowBytes(legacyJsonRead),legacyJsonBytes);
+   await t.store.putArtifact({artifactId:'TYPED-TEXT',jobId:typedOwner,blob:new Blob([typedBytes]),filename:'typed.txt',mediaType:'text/plain'});
+   for(const [id,type] of [['TYPED-JSON','application/json'],['TYPED-TEXT','text/plain']]){const row=await t.store.getArtifact(id);assert.equal(row.blob.type,type,'SHARED_BODY_ROWS_KEEP_THEIR_OWN_MEDIA_TYPE_ORACLE: '+id);assert.deepEqual(await rowBytes(row),typedBytes,'SHARED_BODY_ROWS_KEEP_EXACT_BYTES_ORACLE: '+id);}
+   assert.equal(bodyRows(t,typedSha).length,1,'SHARED_BODY_DIFFERENT_MEDIA_TYPES_ONE_PHYSICAL_ROW_ORACLE');
+  }finally{Blob.prototype.slice=nativeSlice;}
+ }
  cases.push('same-bytes-distinct-occurrences-filenames-and-roles');
  const cold=projectStoreRuntime({sourceOverrides});cloneRows(r,cold);assert.equal((await cold.store.readProject(owner)).projectSha256,p.projectSha256);for(const id of ids)assert.deepEqual(await rowBytes(await cold.store.getArtifact(id)),bytes);assertShared(cold,ids);cases.push('cold-reload-canonical-identity-and-exact-bytes');
  const other=Buffer.from('different body'),otherId='ARTIFACT-SYNTHETIC-OTHER';await r.store.putArtifact({artifactId:otherId,jobId:owner,blob:new Blob([other]),filename:'other.bin',mediaType:'application/octet-stream'});assert.equal(bodyRows(r,digest(other)).length,1);assert.deepEqual(await rowBytes(await r.store.getArtifact(ids[0])),bytes);cases.push('different-bytes-do-not-alias');

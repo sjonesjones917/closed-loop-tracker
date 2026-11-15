@@ -141,6 +141,59 @@ await check('D20 supplementary Unicode CSV quotes work',()=>passed(csv('🧪a,b�
 await check('D20 doubled supplementary Unicode CSV quotes work',()=>passed(csv('🧪a🧪🧪b🧪',[['a🧪b']],{quote:literal('🧪')})));
 await check('CSV quoted newlines and doubled quotes preserve literal text',()=>passed(csv('"a\nb","c""d"',[['a\nb','c"d']])));
 await check('Parsed data with a determination property is not labelled assertion evidence',async()=>{const result=await passed(dag([{op:'PARSE_JSON',inputs:{text:literal('{"determination":"SATISFIED"}')}},eq(reference('S001'),{determination:'SATISFIED'})]));assert.equal(result.observations[0].kind,'OBJECT');verificationObservations.push({checkId:'RUNTIME-EXTERNAL-DETERMINATION-DATA-ONLY',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:1840'],boundary:'Application Test IR execution: parsed claim is data, registered assertion supplies the result',expected:{parsedObservationKind:'OBJECT',nativeAssertionDetermination:'SATISFIED'},observed:{parsedObservationKind:result.observations[0].kind,nativeAssertionDetermination:result.determination},passed:true});});
+// D21–D24: invalid-data dispositions, explicit XML node extraction, JSON member
+// access and COUNT length. Expected codes, dispositions and values are literal.
+const rejectsAs=async(spec,code,disposition,extra={})=>{const admitted=runtime.validateSpec(spec,extra.metadata?.bindings);assert.equal(admitted.valid,true,JSON.stringify(admitted.issues));let caught;try{await execute(spec,extra);}catch(error){caught=error;}assert.ok(caught,`expected ${code} but the execution completed`);assert.deepEqual({name:caught.name,code:caught.code,disposition:caught.disposition},{name:'ClosedLoopTestRuntimeError',code,disposition});};
+for(const [name,spec,code] of [
+ ['an unterminated CSV quote',csv('a,b\n"x,y\n',[]),'MALFORMED_CSV'],
+ ['a ragged CSV row',csv('a,b\n1\n',[],{header:literal(true)}),'MALFORMED_CSV'],
+ ['a mismatched XML closing tag',xml('<a><b></a>','/a',[]),'MALFORMED_XML'],
+ ['an XML document type declaration',xml('<!DOCTYPE a><a/>','/a',[]),'UNSAFE_XML'],
+ ['an undefined XML entity',xml('<a>&nbsp;</a>','/a',[]),'UNSUPPORTED_XML_ENTITY'],
+ ['an XML 1.1 declaration',xml('<?xml version="1.1"?><a/>','/a',[]),'UNSUPPORTED_XML_DECLARATION'],
+ ['SUM over a parsed object',dag([{op:'PARSE_JSON',inputs:{text:literal('{"a":1}')}},{op:'SUM',inputs:{value:reference('S001')}},eq(reference('S002'),1)]),'INVALID_INPUT_TYPE'],
+ ['COUNT over a parsed number',dag([{op:'PARSE_JSON',inputs:{text:literal('5')}},{op:'COUNT',inputs:{value:reference('S001')}},eq(reference('S002','count'),1)]),'INVALID_INPUT_TYPE']
+])await check(`D21 ${name} is invalid data and UNDETERMINED`,()=>rejectsAs(spec,code,'UNDETERMINED'));
+await check('D21 a registered limit stays EXECUTION_FAILED and one published list owns the distinction',async()=>{
+ await rejectsAs(csv('a\n'+'1\n'.repeat(100001),[]),'COLLECTION_LIMIT','EXECUTION_FAILED');
+ assert.deepEqual(plain(runtime.authoringContract().executionContract.undeterminedErrorCodes),['INVALID_UTF8','JSON_PATH_MISSING','XML_PATH_MISSING','MALFORMED_JSON','UNSUPPORTED_JSON_NUMBER','DUPLICATE_JSON_MEMBER','UNSUPPORTED_NUMERIC_PRECISION','SORT_DOMAIN','COUNT_INPUT','EMPTY_COLLECTION','INTEGER_OVERFLOW','MALFORMED_CSV','MALFORMED_XML','UNSUPPORTED_XML_DECLARATION','UNSUPPORTED_XML_ENTITY','UNSAFE_XML','INVALID_INPUT_TYPE','XML_NODE_REQUIRED']);
+});
+const elementXml='<a><b id="1"><c>x</c></b><b id="2"><c>y</c></b></a>';
+const elementSteps=[{op:'PARSE_XML',inputs:{text:literal(elementXml)}},{op:'SELECT_XML',inputs:{value:reference('S001'),path:literal('/a/b')}}];
+const extracted=(extract,path,expected)=>dag([...elementSteps,{op:'SELECT_JSON_PATH',inputs:{value:reference('S002','selection'),path:literal(extract)}},{op:'SELECT_XML',inputs:{value:reference('S003','selection'),path:literal(path)}},eq(reference('S004','selection'),expected)]);
+await check('D22 SELECT_XML accepts one element node explicitly extracted by SELECT_JSON_PATH',async()=>{
+ const second=await passed(extracted('$[1]','/b/c/text()',['y']));assert.deepEqual(plain(second.actual),['y']);
+ const first=await passed(extracted('$[0]','/b/@id',['1']));assert.deepEqual(plain(first.actual),['1']);
+ assert.deepEqual(plain(runtime.operationContracts().SELECT_XML.inputs.value.acceptedExtractionOperations),['SELECT_JSON_PATH']);
+});
+await check('D22 an element-result array is never implicitly unwrapped',async()=>{
+ const direct=invalid(dag([...elementSteps,{op:'SELECT_XML',inputs:{value:reference('S002','selection'),path:literal('/b')}},eq(reference('S003','selection'),[])]));
+ assert.deepEqual(plain(direct.issues),['Step 2 input value requires XML_NODE but S002.selection produces VALUE.']);
+ const parsedJson=invalid(dag([{op:'PARSE_JSON',inputs:{text:literal('{}')}},{op:'SELECT_XML',inputs:{value:reference('S001'),path:literal('/b')}},eq(reference('S002','selection'),[])]));
+ assert.deepEqual(plain(parsedJson.issues),['Step 1 input value requires XML_NODE but S001.value produces VALUE.']);
+ await rejectsAs(extracted('$','/b',[]),'XML_NODE_REQUIRED','UNDETERMINED');
+});
+await check('D22 a lookalike object gains no node provenance through extraction',()=>rejectsAs(dag([{op:'PARSE_JSON',inputs:{text:literal('{"n":{"name":"b","attributes":{},"children":[],"content":[]}}')}},{op:'SELECT_JSON_PATH',inputs:{value:reference('S001'),path:literal('$.n')}},{op:'SELECT_XML',inputs:{value:reference('S002','selection'),path:literal('/b')}},eq(reference('S003','selection'),[])]),'XML_NODE_REQUIRED','UNDETERMINED'));
+for(const path of ['$.items.length',"$.items['0']"])await check(`D23 child selector ${path} finds no member on an array`,()=>rejectsAs(json('{"items":[7,2,3]}',path,7),'JSON_PATH_MISSING','UNDETERMINED'));
+await check('D23 object members named like array properties and array indexes still resolve',async()=>{await passed(json('{"items":{"length":4,"0":"z"}}','$.items.length',4));await passed(json('{"items":{"length":4,"0":"z"}}',"$.items['0']",'z'));await passed(json('{"items":[7,2,3]}','$.items[0]',7));});
+await check('D23 artifact transport metadata and bytes are not selectable structured data',async()=>{
+ const bytes=new TextEncoder().encode('hello'),extra={artifacts:{P:{artifactId:'A1',filename:'p.txt',byteSize:5,bytes}},metadata:{bindings:{P:{kind:'ARTIFACT',artifactId:'A1'}}}},load={op:'LOAD_ARTIFACT',inputs:{binding:{bindingRef:'P'}}};
+ await rejectsAs(dag([load,{op:'SELECT_JSON_PATH',inputs:{value:reference('S001','artifact'),path:literal('$.filename')}},eq(reference('S002','selection'),'p.txt')]),'INVALID_INPUT_TYPE','UNDETERMINED',extra);
+ await rejectsAs(dag([{op:'SELECT_JSON_PATH',inputs:{value:{bindingRef:'P'},path:literal('$.byteSize')}},eq(reference('S001','selection'),5)]),'INVALID_INPUT_TYPE','UNDETERMINED',extra);
+ await rejectsAs(dag([load,{op:'READ_BYTES',inputs:{artifact:reference('S001','artifact')}},{op:'SELECT_JSON_PATH',inputs:{value:reference('S002','bytes'),path:literal("$['0']")}},eq(reference('S003','selection'),104)]),'INVALID_INPUT_TYPE','UNDETERMINED',extra);
+ const canonical=await execute(dag([{op:'LOAD_ARTIFACT',inputs:{binding:{bindingRef:'SOURCE'}}},{op:'SELECT_JSON_PATH',inputs:{value:reference('S001','artifact'),path:literal('$.filename')}},eq(reference('S002','selection'),'x')]),{canonicalBindings:{SOURCE:{value:{filename:'x',byteSize:1}}},metadata:{bindings:{SOURCE:{kind:'CANONICAL_VALUE',canonicalKey:'SOURCE'}}}});assert.equal(canonical.determination,'SATISFIED');
+});
+for(const length of [99999,100000,100001,150000])await check(`D24 COUNT returns byte length and UTF-16 length ${length} without the collection limit`,async()=>{
+ const extra={artifacts:{P:{artifactId:'A1',bytes:new Uint8Array(length).fill(97)}},metadata:{bindings:{P:{kind:'ARTIFACT',artifactId:'A1'}}}},read=[{op:'LOAD_ARTIFACT',inputs:{binding:{bindingRef:'P'}}},{op:'READ_BYTES',inputs:{artifact:reference('S001','artifact')}}];
+ const byteCount=await execute(dag([...read,{op:'COUNT',inputs:{value:reference('S002','bytes')}},eq(reference('S003','count'),length)]),extra);assert.equal(byteCount.determination,'SATISFIED');assert.equal(byteCount.actual,length);
+ const textCount=await execute(dag([...read,{op:'DECODE_UTF8',inputs:{bytes:reference('S002','bytes')}},{op:'COUNT',inputs:{value:reference('S003','text')}},eq(reference('S004','count'),length)]),extra);assert.equal(textCount.determination,'SATISFIED');assert.equal(textCount.actual,length);
+});
+await check('D24 COUNT keeps UTF-16 code units and the array collection limit',async()=>{
+ await passed(dag([{op:'COUNT',inputs:{value:literal('a🧪')}},eq(reference('S001','count'),3)]));
+ const items=size=>({canonicalBindings:{ITEMS:{value:Array(size).fill(0)}},metadata:{bindings:{ITEMS:{kind:'CANONICAL_VALUE',canonicalKey:'ITEMS'}}}}),counted=size=>dag([{op:'COUNT',inputs:{value:{bindingRef:'ITEMS'}}},eq(reference('S001','count'),size)]);
+ const atLimit=await execute(counted(100000),items(100000));assert.equal(atLimit.determination,'SATISFIED');assert.equal(atLimit.actual,100000);
+ await rejectsAs(counted(100001),'COLLECTION_LIMIT','EXECUTION_FAILED',items(100001));
+});
 await check('Corrected registry digests are reproducible and superseded executable identities fail closed',()=>{
  const registry=JSON.parse(fs.readFileSync(new URL('verification/runtime-integrity-registry.json',import.meta.url),'utf8'));
  for(const item of registry.registryDigests){context.registryDescriptorJson=JSON.stringify(item.descriptor);const descriptor=vm.runInContext('JSON.parse(registryDescriptorJson)',context);assert.equal(context.closedLoopHash.sha256Value(descriptor),item.sha256);assert.equal(runtime[item.constant],item.sha256);assert.notEqual(item.previousSha256,item.sha256);}

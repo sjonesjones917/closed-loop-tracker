@@ -127,8 +127,8 @@ function verifySourceBoundaries(source){
  assert.equal(source.split(open).length-1,2,'RENDER_LANE_MEMO_SCOPE_OPEN_ORACLE');assert.equal(source.split(close).length-1,2,'RENDER_LANE_MEMO_SCOPE_CLOSE_ORACLE');
  const render=source.slice(source.indexOf('function render(){'),source.indexOf('\n',source.indexOf('function render(){')));
  assert.ok(render.indexOf(close)>render.indexOf(open)&&render.indexOf(close)<render.indexOf("document.dispatchEvent(new Event('closed-loop-rendered'))"),'RENDER_LANE_MEMO_RENDER_SCOPE_ORACLE: the render scope must close before the rendered event');
- const preserve=source.slice(source.indexOf('const preserveView=()=>'),source.indexOf('\n',source.indexOf('const preserveView=()=>')));
- assert.ok(preserve.indexOf(open)>preserve.indexOf('if(!canPreserveView())return;')&&preserve.indexOf(close)>preserve.indexOf('void captureCurrentView().catch(reportActionFailure);'),'RENDER_LANE_MEMO_PRESERVE_SCOPE_ORACLE');
+ const preserve=source.slice(source.indexOf('const preserveView=(typed=null)=>'),source.indexOf('\n',source.indexOf('const preserveView=(typed=null)=>')));
+ assert.ok(preserve.indexOf(open)>preserve.indexOf('if(!canPreserveView())return;')&&preserve.indexOf(close)>preserve.indexOf('void captureCurrentView({coalesce:true,typed}).catch(reportActionFailure);'),'RENDER_LANE_MEMO_PRESERVE_SCOPE_ORACLE');
  return {scopeGuards:3,regionUnchanged:true,renderScopeClosesBeforeEvent:true,preserveViewScope:true};
 }
 

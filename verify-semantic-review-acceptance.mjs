@@ -4,12 +4,20 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import vm from 'node:vm';
-import {stage01AcceptanceFixture,stage04AcceptanceFixture,stage04AcceptanceEnvelope,boundedSearchProposal,registerFixtureSourceSearchCapability,recordProposal,evidence} from './test-fixtures.mjs';
+import {stage01AcceptanceFixture,stage04AcceptanceFixture,stage04AcceptanceEnvelope,boundedSearchProposal,registerFixtureSourceSearchCapability,recordProposal,evidence,acceptPrerequisite} from './test-fixtures.mjs';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 
 globalThis.dispatchEvent=()=>true;
+// Each row restores one former Stage 02 current-conflict decision.
+const sourceConflictFaults=Object.freeze({
+ "source-conflict-gate-current":["const conflicts = currentSourceConflicts(project).filter(row => Number(row.stage) === 2);", "const conflicts = recordsForCurrentScope(project, 'sourceConflicts').filter(row => Number(row.stage) === 2);"],
+ "source-conflict-derived-current":["conflicts=currentSourceConflicts(project),unresolved=", "conflicts=recordsForCurrentScope(project,'sourceConflicts'),unresolved="],
+ "source-conflict-omission-retires":["  const at = row => order.get(recordId(row, 'sourceConflicts')) ?? -1, stated = rows.filter(row => Number(row.stage) === 2 && order.has(recordId(row, 'sourceConflicts')));\n  const text = value => String(value || '').normalize('NFC').replace(/[\\u00AD\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]/g, '').trim().replace(/\\s+/g, ' ').toUpperCase();\n  const claim = row => { const parts = ['CONFLICTING_PROPOSITION', 'SOURCE_A_AUTHORITY', 'SOURCE_B_AUTHORITY'].map(name => text(recordValue(row, name))); return parts.every(Boolean) ? JSON.stringify([parts[0], ...parts.slice(1).sort()]) : ''; };\n  return rows.filter(row => !stated.includes(row) || !claim(row) || !stated.some(later => at(later) > at(row) && claim(later) === claim(row)));", "  const at = (row, family) => order.get(recordId(row, family)) ?? -1, stated = rows.filter(row => Number(row.stage) === 2 && order.has(recordId(row, 'sourceConflicts')));\n  const latest = Math.max(-1, ...recordsForCurrentScope(project, 'sources').filter(row => Number(row.stage) === 2).map(row => at(row, 'sources')), ...stated.map(row => at(row, 'sourceConflicts')));\n  return rows.filter(row => !stated.includes(row) || at(row, 'sourceConflicts') === latest);"],
+ "source-conflict-proposition-only-key":["  const text = value => String(value || '').normalize('NFC').replace(/[\\u00AD\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]/g, '').trim().replace(/\\s+/g, ' ').toUpperCase();\n  const claim = row => { const parts = ['CONFLICTING_PROPOSITION', 'SOURCE_A_AUTHORITY', 'SOURCE_B_AUTHORITY'].map(name => text(recordValue(row, name))); return parts.every(Boolean) ? JSON.stringify([parts[0], ...parts.slice(1).sort()]) : ''; };", "  const claim = row => String(recordValue(row, 'CONFLICTING_PROPOSITION') || '').trim().replace(/\\s+/g, ' ').toUpperCase();"]
+});
 for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js']){
  let source=fs.readFileSync(file,'utf8');
+ for(const [name,[before,after]] of Object.entries(sourceConflictFaults))if(file==='workflow-engine.js'&&process.argv.includes('--fault='+name)){assert.ok(source.includes(before),'The source-conflict fault must reach the current owner: '+name);source=source.replace(before,after);}
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=source-search-completeness')){const anchor='function sourceSearchContractIssues(fields){';assert.ok(source.includes(anchor));source=source.replace(anchor,anchor+'return [];');}
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=stage04-review-subjects')){const before="DISPOSITION_CHALLENGE:Object.freeze({readCollections:['research','candidateRequirements','sources','evidenceRecords','sourceConflicts','requirements']";assert.ok(source.includes(before),'Stage04 disposition withholding fault must reach the repaired read owner.');source=source.replace(before,before.replace(",'requirements'",''));}
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=stage04-atomicity-subjects')){const before="ATOMICITY_CHALLENGE:Object.freeze({readCollections:['research','candidateRequirements','sources','evidenceRecords','sourceConflicts','requirements','propositions']";assert.ok(source.includes(before),'Stage04 atomicity withholding fault must reach the repaired read owner.');source=source.replace(before,before.replace(",'propositions'",''));}
@@ -29,7 +37,7 @@ async function verifySourceApplicabilityCalculation(){
   assert.equal(typeof engine.sourceApplicabilityState,'function','SOURCE_APPLICABILITY_OWNER_ORACLE: application calculation owner is missing.');
   // Sections13.2/34.3 require activation into the current registered owner.
   // Keep a literal expected identity so silently retaining a legacy receipt fails.
-  const currentProjectionId='closed-loop-derivation/project-current-projection/18';
+  const currentProjectionId='closed-loop-derivation/project-current-projection/19';
   assert.equal(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id,currentProjectionId,'SOURCE_APPLICABILITY_CURRENT_REGISTRY_ORACLE');
   const results=[],base=stage01AcceptanceFixture(runtime,'JOB-SOURCE-APPLICABILITY-CALCULATION');
   const stageData={AUTHORITY_HIERARCHY:'The complete controlled hermetic fixture and its declared independent synthetic authorities.',KNOWN_CONTROLLING_SOURCES_EXAMINED:'All declared source classes, supplied references, locations and final query rounds were inspected.'};
@@ -189,6 +197,145 @@ async function verifySourceApplicabilityCalculation(){
   return {sourceApplicabilityCalculation:'PASS',syntheticExternalClaims:true,cases:results,legacy:{fixtureSha256:'f2b6904821ca57b3b3faa5d1e33dc0a9218bfec8b296f40b8a1a79ac2f264ef0',fixtureClock:fixture.capturedAt,sourceSha256:fixture.sourceSha256,results:legacyResults},boundary:'Current production reservation/admission/acceptance, capability command, independent-review and Stage02/03/04 consumers; explicitly scoped retained-state faults and original /4→/7 Map-store activation. No real agent, external-system or native browser claim.'};
 }
 
+// A Stage 02 conflict is a statement about the source set it was recorded
+// against. Actual author, independent review and reconciliation responses
+// through the production prepare/commit path; synthetic external claims. The
+// stored-state control derives the unchanged canonical records with the former
+// current-conflict decisions restored in a separate runtime.
+async function verifySourceConflictClosure(){
+  const base=stage01AcceptanceFixture(runtime,'JOB-SOURCE-CONFLICT-CLOSURE'),cases=[];
+  const stageData={AUTHORITY_HIERARCHY:'The complete controlled hermetic fixture and its declared independent synthetic authorities.',KNOWN_CONTROLLING_SOURCES_EXAMINED:'All declared source classes, supplied references, locations and final query rounds were inspected.'};
+  const source=(tempKey,title)=>recordProposal(schema,'sources',{tempKey,overrides:{TITLE:title,ISSUING_ORGANIZATION_OR_AUTHOR:'Independent synthetic fixture authority',SOURCE_TYPE:'PUBLIC_WEBSITE',PUBLICATION_ORIGIN:'Independent authority fixture publication',URL_REFERENCE:'https://example.invalid/independent-fixture-authority/'+tempKey,AUTHORITY_LEVEL:'Controlling within the synthetic fixture',AUTHORITY_ROLE:'Governing synthetic checklist condition',RELEVANCE:'Explicitly supplies a synthetic governing condition.',APPLICABLE_PORTIONS:'The complete single synthetic condition.',INSPECTION_STATUS:'INSPECTED',CURRENCY_STATUS:'CURRENT',SUPERSESSION_STATUS:'NOT_SUPERSEDED',CONTROLLING_STATE:'CONTROLLING'}});
+  const pair=()=>[source('authority-a','Independent source A'),source('authority-b','Independent source B')];
+  const conflict=(status,relationships={SOURCE_A:{tempKey:'authority-a'},SOURCE_B:{tempKey:'authority-b'}},{proposition='The two synthetic authorities require mutually exclusive wording.',tempKey='authority-conflict',authorities=['Independent authority A','Independent authority B']}={})=>recordProposal(schema,'sourceConflicts',{tempKey,relationships,overrides:{CONFLICTING_PROPOSITION:proposition,SOURCE_A_AUTHORITY:authorities[0],SOURCE_B_AUTHORITY:authorities[1],AUTHORITY_RESOLUTION_RULE:status==='RESOLVED'?'Authority A is the later controlling revision by its own retained supersession clause.':'No applicable precedence has yet been established.',CONTROLLING_SOURCE_OBJECTIVELY_ESTABLISHED:status==='RESOLVED'?'TRUE':'FALSE',RESOLUTION:status==='RESOLVED'?'Authority A controls; the retained supersession clause is the evidence.':'Unresolved; do not pick a favorable authority.',RESOLUTION_STATUS:status,AFFECTED_WORK:'The synthetic checklist wording.',EVIDENCE:'Exact conflicting synthetic provisions are retained.'}});
+  const author=(project,operation,records)=>accept(prepare(project,2,operation,()=>({stageData,records:{sourceSearchContracts:[boundedSearchProposal(schema)],...records}})));
+  const review=(project,result)=>{registerFixtureSourceSearchCapability(runtime,project);return accept(prepare(project,2,'SEARCH_ADEQUACY_REVIEW',()=>({records:{semanticReviews:[recordProposal(schema,'semanticReviews',{tempKey:'conflict-adequacy',overrides:{REVIEW_QUESTION:'Does the exact current source inventory and conflict set establish adequate governing sources?',FINDING:result==='ACCEPTED'?'The current inventory and conflict dispositions are adequate.':'The disagreement between the two authorities is real and unresolved.',REASONING:'Independent synthetic comparison of the declared scope, executed search, current sources and current conflict records; this is not a live external-system claim.',RESULT:result}})]}})));};
+  const ids=(project,family)=>engine.recordsForCurrentScope(project,family).filter(row=>Number(row.stage)===2).map(row=>engine.recordId(row,family));
+  const conflictReason='A current external-source conflict remains unresolved.';
+  const observe=project=>{const gate=engine.gate(2,project),derived=engine.deriveStageData(project,2);return {gate,unresolved:derived.UNRESOLVED_CONTROLLING_CONFLICTS};};
+  const latestConflict=project=>engine.recordId(engine.recordsForCurrentScope(project,'sourceConflicts').at(-1),'sourceConflicts');
+  // An accepted author response records a real UNRESOLVED disagreement; the
+  // independent review rejects it and routes to the existing correction.
+  const authored=author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED')]});
+  const originalConflict=latestConflict(authored);
+  const rejected=review(authored,'REJECTED');
+  assert.equal(rejected.job.NEXT_REQUIRED_ACTION.operation,'RECONCILE_SOURCE_SEARCH','SOURCE_CONFLICT_SETUP_ORACLE: the rejected review must route to reconciliation.');
+  assert.deepEqual(observe(rejected).unresolved,[originalConflict],'SOURCE_CONFLICT_SETUP_ORACLE: the authored UNRESOLVED conflict must control before correction.');
+  const sources=ids(rejected,'sources');
+  const closes=(label,project)=>{
+    const before=hash.sha256Value(project),state=observe(project);
+    assert.equal(hash.sha256Value(project),before,'SOURCE_CONFLICT_PURITY_ORACLE: '+label);
+    assert.equal(state.gate.complete,true,'SOURCE_CONFLICT_CLOSURE_GATE_ORACLE: '+label+' '+JSON.stringify(state.gate.reasons));
+    assert.deepEqual(state.unresolved,[],'SOURCE_CONFLICT_CLOSURE_DERIVED_ORACLE: '+label);
+    assert.equal(project.stages[2].gate.complete,true,'SOURCE_CONFLICT_CLOSURE_GATE_ORACLE: stored '+label);
+  };
+  // The correction restates the same disagreement as resolved with evidence,
+  // with and without restating the unchanged source set.
+  const restatedReconciled=author(structuredClone(rejected),'RECONCILE_SOURCE_SEARCH',{sources:pair(),sourceConflicts:[conflict('RESOLVED')]}),restated=latestConflict(restatedReconciled);
+  // A reconciliation that changed the conflict set is never reviewed by the
+  // earlier independent result.
+  const pending=observe(restatedReconciled);
+  assert.equal(pending.gate.complete,false,'SOURCE_CONFLICT_REVIEW_STALE_ORACLE: reconciliation approved itself.');
+  assert(pending.gate.reasons.includes('Stage 02 requires current independent SEARCH_ADEQUACY_REVIEW after its authored decisions.'),'SOURCE_CONFLICT_REVIEW_STALE_ORACLE: '+JSON.stringify(pending.gate.reasons));
+  assert.equal(engine.sourceSearchAdequacyState(restatedReconciled).complete,false,'SOURCE_CONFLICT_REVIEW_STALE_ORACLE: adequacy reused the rejected review.');
+  const restatedProject=review(restatedReconciled,'ACCEPTED');
+  assert([].concat(engine.recordValue(engine.recordsForCurrentScope(restatedProject,'semanticReviews').at(-1),'REVIEWED_RECORD_IDS')||[]).includes(restated),'SOURCE_CONFLICT_REVIEW_TARGET_ORACLE: the independent review must bind the restated conflict.');
+  closes('resolved by restatement',restatedProject);
+  const conflictOnly=review(author(structuredClone(rejected),'RECONCILE_SOURCE_SEARCH',{sourceConflicts:[conflict('RESOLVED',{SOURCE_A:{recordId:sources[0]},SOURCE_B:{recordId:sources[1]}})]}),'ACCEPTED');
+  assert.deepEqual(ids(conflictOnly,'sources'),sources,'SOURCE_CONFLICT_SETUP_ORACLE: a conflict-only correction keeps the source set.');
+  closes('resolved by conflict-only restatement',conflictOnly);
+  cases.push({caseId:'resolved-by-restatement',variants:['sources-restated','conflict-only'],result:'PASS'});
+  // Leaving a real conflict out never closes it: not after the sources were
+  // replaced, not after the same pair was restated, not after a second author
+  // response; and restating one conflict cannot retire another.
+  const blocksOn=(label,project,open,oracle='SOURCE_CONFLICT_OMISSION_ORACLE')=>{
+    const state=observe(project);
+    assert.equal(state.gate.complete,false,oracle+': '+label);
+    assert(state.gate.reasons.includes(conflictReason),oracle+': '+label+' '+JSON.stringify(state.gate.reasons));
+    assert.deepEqual(state.unresolved,open,oracle+': derived '+label);
+  };
+  const replaced=review(author(structuredClone(rejected),'RECONCILE_SOURCE_SEARCH',{sources:[source('authority-a','Independent source A only')]}),'ACCEPTED');
+  blocksOn('source set replaced without restating the conflict',replaced,[originalConflict]);
+  const sameSources=review(author(structuredClone(rejected),'RECONCILE_SOURCE_SEARCH',{sources:[source('authority-a','Independent source A'),source('authority-b','Independent source B corrected title')]}),'ACCEPTED');
+  blocksOn('sources restated without the conflict',sameSources,[originalConflict]);
+  const twice=review(author(author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED')]}),'COMPLETE',{sources:pair()}),'ACCEPTED');
+  blocksOn('second author response omits the conflict',twice,engine.recordsForCurrentScope(twice,'sourceConflicts').map(row=>engine.recordId(row,'sourceConflicts')));
+  const two=author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED',undefined,{proposition:'Real conflict one: the authorities set different limits.',tempKey:'conflict-one'}),conflict('UNRESOLVED',undefined,{proposition:'Second conflict: the authorities use different units.',tempKey:'conflict-two'})]});
+  const [firstReal]=engine.recordsForCurrentScope(two,'sourceConflicts').map(row=>engine.recordId(row,'sourceConflicts')),twoSources=ids(two,'sources');
+  const partial=review(author(review(two,'REJECTED'),'RECONCILE_SOURCE_SEARCH',{sourceConflicts:[conflict('RESOLVED',{SOURCE_A:{recordId:twoSources[0]},SOURCE_B:{recordId:twoSources[1]}},{proposition:'Second conflict: the authorities use different units.',tempKey:'conflict-two'})]}),'ACCEPTED');
+  blocksOn('only the second of two conflicts restated',partial,[firstReal]);
+  cases.push({caseId:'omitted-conflict-keeps-blocking',variants:['sources-replaced','same-sources-restated','second-COMPLETE','other-conflict-restated'],result:'PASS'});
+  // A restatement retires only the conflict with the same proposition between
+  // the same two authorities; one response cannot retire its own twin.
+  const shared='The sources disagree.',cd={SOURCE_A:{tempKey:'authority-c'},SOURCE_B:{tempKey:'authority-d'}};
+  const collided=author(structuredClone(base),'COMPLETE',{sources:[...pair(),source('authority-c','Independent source C'),source('authority-d','Independent source D')],sourceConflicts:[conflict('UNRESOLVED',undefined,{proposition:shared,tempKey:'shared-ab'}),conflict('UNRESOLVED',cd,{proposition:shared,tempKey:'shared-cd',authorities:['Independent authority C','Independent authority D']})]});
+  const collidedIds=engine.recordsForCurrentScope(collided,'sourceConflicts').map(row=>engine.recordId(row,'sourceConflicts')),collidedSources=ids(collided,'sources');
+  const collision=review(author(review(collided,'REJECTED'),'RECONCILE_SOURCE_SEARCH',{sourceConflicts:[conflict('RESOLVED',{SOURCE_A:{recordId:collidedSources[0]},SOURCE_B:{recordId:collidedSources[1]}},{proposition:'the sources  disagree.',tempKey:'shared-ab'})]}),'ACCEPTED');
+  blocksOn('same proposition between other authorities',collision,[collidedIds[1]],'SOURCE_CONFLICT_COLLISION_ORACLE');
+  const twins=review(author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED',undefined,{tempKey:'twin-open'}),conflict('RESOLVED',undefined,{tempKey:'twin-closed'})]}),'ACCEPTED');
+  blocksOn('same key twice in one response',twins,[engine.recordsForCurrentScope(twins,'sourceConflicts')[0]].map(row=>engine.recordId(row,'sourceConflicts')),'SOURCE_CONFLICT_COLLISION_ORACLE');
+  cases.push({caseId:'restatement-keyed-by-authority-pair',variants:['same-proposition-other-authorities','same-response-twins'],result:'PASS'});
+  // Text that differs only invisibly (NFD form, zero-width space, no-break
+  // space, soft hyphen) names the same conflict.
+  const accented='Les autorités divergent sur la durée.',accentedAuthorities=['Autorité A','Autorité B'];
+  const accentedRejected=review(author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED',undefined,{proposition:accented,authorities:accentedAuthorities})]}),'REJECTED');
+  const variant=accented.normalize('NFD').replace('divergent','diver​gent').replace('sur la','sur la'),variantAuthorities=accentedAuthorities.map(name=>name.normalize('NFD').replace('Auto','Auto\u00ad')).reverse();
+  assert.notEqual(variant,accented,'SOURCE_CONFLICT_SETUP_ORACLE: the Unicode restatement must differ in bytes.');
+  closes('restated with invisibly different text',review(author(accentedRejected,'RECONCILE_SOURCE_SEARCH',{sources:pair(),sourceConflicts:[conflict('RESOLVED',undefined,{proposition:variant,authorities:variantAuthorities})]}),'ACCEPTED'));
+  cases.push({caseId:'restatement-normalized-text',variants:['NFD','zero-width-space','no-break-space','soft-hyphen','authority-order'],result:'PASS'});
+  // Compatibility forms carry meaning: a superscript power is not a digit.
+  const powered=author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED',undefined,{proposition:'The limit is 10\u00b2 mg.',tempKey:'power'}),conflict('UNRESOLVED',undefined,{proposition:'The limit is 102 mg.',tempKey:'digits'})]});
+  const poweredIds=engine.recordsForCurrentScope(powered,'sourceConflicts').map(row=>engine.recordId(row,'sourceConflicts'));
+  const poweredResolved=review(author(review(powered,'REJECTED'),'RECONCILE_SOURCE_SEARCH',{sources:pair(),sourceConflicts:[conflict('RESOLVED',undefined,{proposition:'The limit is 102 mg.',tempKey:'digits'})]}),'ACCEPTED');
+  blocksOn('superscript power and digits are different conflicts',poweredResolved,[poweredIds[0]],'SOURCE_CONFLICT_COLLISION_ORACLE');
+  cases.push({caseId:'compatibility-forms-stay-distinct',variants:['superscript-two-versus-digit-two'],result:'PASS'});
+  // After the sources were replaced, the agent closes the conflict by
+  // recording it again with the same proposition (case and spacing ignored).
+  const replacedRestated=review(author(structuredClone(replaced),'RECONCILE_SOURCE_SEARCH',{sourceConflicts:[conflict('RESOLVED',{},{proposition:'  the two synthetic AUTHORITIES require   mutually exclusive wording. '})]}),'ACCEPTED');
+  closes('restated after the sources were replaced',replacedRestated);
+  cases.push({caseId:'restated-after-source-set-replaced',result:'PASS'});
+  // The latest accepted statement still reports the disagreement, either by
+  // restating it or by correcting only the search over the same sources.
+  const still=review(author(structuredClone(rejected),'RECONCILE_SOURCE_SEARCH',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED')]}),'ACCEPTED'),restatedOpen=latestConflict(still);
+  const unchanged=review(author(structuredClone(rejected),'RECONCILE_SOURCE_SEARCH',{}),'ACCEPTED');
+  for(const [label,project,open] of [['restated UNRESOLVED',still,restatedOpen],['search-only correction',unchanged,originalConflict]]){
+    const state=observe(project);
+    assert.equal(state.gate.complete,false,'SOURCE_CONFLICT_STILL_UNRESOLVED_ORACLE: '+label);
+    assert(state.gate.reasons.includes(conflictReason),'SOURCE_CONFLICT_STILL_UNRESOLVED_ORACLE: '+label+' '+JSON.stringify(state.gate.reasons));
+    assert.deepEqual(state.unresolved,[open],'SOURCE_CONFLICT_STILL_UNRESOLVED_ORACLE: derived '+label);
+  }
+  cases.push({caseId:'latest-statement-unresolved-blocks',variants:['restated-UNRESOLVED','search-only-correction'],result:'PASS'});
+  // A project saved by the former derivation is stuck with these exact
+  // canonical records; the current derivation reopens it complete without
+  // another response, review or operator action.
+  const former=createVerifierRuntime({dispatchEvent:()=>true,Event:globalThis.Event});
+  for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js']){let text=fs.readFileSync(file,'utf8');if(file==='workflow-engine.js')for(const [before,after] of ['source-conflict-gate-current','source-conflict-derived-current'].map(name=>sourceConflictFaults[name])){assert.ok(text.includes(before),'SOURCE_CONFLICT_STORED_STATE_ORACLE: former decision anchor');text=text.replace(before,after);}createVerifierRuntime.loadScript(former,text,{filename:'former-source-conflict:'+file});}
+  for(const [label,project] of [['resolved by restatement',restatedProject],['restated after the sources were replaced',replacedRestated]]){
+    const stored=JSON.parse(createVerifierRuntime.loadScript(former,'(()=>{const p=JSON.parse('+JSON.stringify(JSON.stringify(project))+');closedLoopWorkflowEngine.recalculate(p);return JSON.stringify(p);})()',{filename:'former-source-conflict:stored'}));
+    assert.equal(stored.stages[2].gate.complete,false,'SOURCE_CONFLICT_STORED_STATE_ORACLE: former derivation must reproduce the stuck state: '+label);
+    assert(stored.stages[2].gate.reasons.includes(conflictReason)&&stored.stages[2].derivedData.UNRESOLVED_CONTROLLING_CONFLICTS.includes(originalConflict),'SOURCE_CONFLICT_STORED_STATE_ORACLE: former stuck reason '+label);
+    const canonical=p=>hash.sha256Value(['sources','sourceConflicts','sourceSearchContracts','semanticReviews','acceptedChanges','rawResponses'].map(family=>p.projectData[family]));
+    const records=canonical(stored);engine.recalculate(stored);
+    assert.equal(canonical(stored),records,'SOURCE_CONFLICT_STORED_STATE_ORACLE: derivation changed canonical records '+label);
+    assert.equal(engine.sourceSearchAdequacyState(stored).complete,true,'SOURCE_CONFLICT_STORED_STATE_ORACLE: the saved independent review must remain current '+label);
+    assert.equal(stored.stages[2].gate.complete,true,'SOURCE_CONFLICT_STORED_STATE_ORACLE: '+label+' '+JSON.stringify(stored.stages[2].gate.reasons));
+    assert.deepEqual(stored.stages[2].derivedData.UNRESOLVED_CONTROLLING_CONFLICTS,[],'SOURCE_CONFLICT_STORED_STATE_ORACLE: derived '+label);
+  }
+  {const recalculated=structuredClone(replaced);engine.recalculate(recalculated);blocksOn('stored state without a restatement',recalculated,[originalConflict]);}
+  cases.push({caseId:'stored-stuck-state-derives-unstuck',variants:['resolved-by-restatement','restated-after-source-set-replaced','unrestated-stays-blocked'],result:'PASS'});
+  // An accepted review of a set that still contains the UNRESOLVED conflict
+  // cannot approve the author's later corrected set.
+  const accepted=review(author(structuredClone(base),'COMPLETE',{sources:pair(),sourceConflicts:[conflict('UNRESOLVED')]}),'ACCEPTED');
+  assert.equal(observe(accepted).gate.complete,false,'SOURCE_CONFLICT_STILL_UNRESOLVED_ORACLE: accepted review waived the conflict.');
+  const reauthored=author(accepted,'COMPLETE',{sources:pair(),sourceConflicts:[conflict('RESOLVED')]});registerFixtureSourceSearchCapability(runtime,reauthored);
+  assert.equal(engine.sourceSearchAdequacyState(reauthored).complete,false,'SOURCE_CONFLICT_REVIEW_STALE_ORACLE: the earlier accepted review approved the changed set.');
+  assert.equal(engine.gate(2,reauthored).complete,false,'SOURCE_CONFLICT_REVIEW_STALE_ORACLE: changed set completed without review.');
+  assert.equal(engine.operationalNextAction(reauthored,2).operation,'SEARCH_ADEQUACY_REVIEW','SOURCE_CONFLICT_REVIEW_STALE_ORACLE: the changed set must route to independent review.');
+  closes('re-authored after review',review(reauthored,'ACCEPTED'));
+  cases.push({caseId:'review-stale-after-changed-set',result:'PASS'});
+  return {sourceConflictClosure:'PASS',syntheticExternalClaims:true,cases};
+}
+if(process.argv.includes('--source-conflict-closure-only')){console.log(JSON.stringify({semanticReviewAcceptance:'PASS',sourceConflictClosure:await verifySourceConflictClosure()}));process.exit(0);}
 if(process.argv.includes('--source-applicability-only')){const sourceApplicabilityCalculation=await verifySourceApplicabilityCalculation();console.log(JSON.stringify({semanticReviewAcceptance:'PASS',sourceApplicabilityCalculation}));process.exit(0);}
 let author=stage04AcceptanceFixture(runtime,'JOB-SEMANTIC-REVIEW-ACCEPTANCE');
 // Specification9.6/37Stage04: the independent reviewer must receive the
@@ -263,6 +410,65 @@ assert.equal(engine.gate(4,mergedAccepted).complete,false,'MERGED_OBLIGATION_CHA
 assert.equal(engine.operationalNextAction(mergedAccepted,4).operation,'ATOMICITY_CHALLENGE','MERGED_OBLIGATION_CONTINUATION_ORACLE');
 const mergeReviewed=accept(prepare(mergedAccepted,4,'ATOMICITY_CHALLENGE',()=>({records:{semanticChallenges:[recordProposal(schema,'semanticChallenges',{tempKey:'independent-merge-review',overrides:{FINDINGS:'The independent reviewer assessed the merged obligation identities and exact source context.',DISPOSITION:'ACCEPTED',REASONING:'The semantic equivalence decision is recorded in the independent review context.'}})]}})));
 assert.equal(engine.gate(4,mergeReviewed).complete,true,'MERGED_OBLIGATION_REVIEW_COMPLETION_ORACLE');
+
+// Specification 8.4: "Stage 03 MUST independently challenge extraction completeness when triggered by ... conflicting
+// provisions"; 26.5: "APPLICATION owns trigger". A source conflict recorded in the current source set is the trigger the
+// application itself can observe. It is recorded on the accepted author change when the research is accepted; the
+// researcher cannot approve its own extraction over it. Without a conflict record nothing is demanded, whatever the
+// author's prose says, and research accepted before this rule (no recorded trigger) is not reopened.
+function stage03ConflictChallengeJourney(rt){
+ const {schema:s,engine:e}=rt,json=value=>JSON.stringify(value),copy=value=>JSON.parse(JSON.stringify(value));
+ const reason='Stage 03 requires current independent SEMANTIC_CHALLENGE after its authored decisions.';
+ const authority=key=>recordProposal(s,'sources',{tempKey:key,overrides:{TITLE:'Stage 03 trigger '+key,ISSUING_ORGANIZATION_OR_AUTHOR:'Independent synthetic fixture authority '+key,SOURCE_TYPE:'OFFICIAL_STANDARD',PUBLICATION_ORIGIN:'Independent synthetic fixture publication',URL_REFERENCE:'https://example.invalid/stage03-trigger/'+key,AUTHORITY_LEVEL:'PRIMARY',AUTHORITY_ROLE:'GOVERNING',RELEVANCE:'Supplies one controlled governing provision.',APPLICABLE_PORTIONS:'Complete controlled source',INSPECTION_STATUS:'INSPECTED',CURRENCY_STATUS:'CURRENT',SUPERSESSION_STATUS:'NOT_SUPERSEDED',CONTROLLING_STATE:'CONTROLLING'}});
+ const conflict=recordProposal(s,'sourceConflicts',{tempKey:'trigger-conflict',relationships:{SOURCE_A:{tempKey:'trigger-authority-a'},SOURCE_B:{tempKey:'trigger-authority-b'}},overrides:{CONFLICTING_PROPOSITION:'The two synthetic authorities state the same obligation with different limits.',SOURCE_A_AUTHORITY:'Independent synthetic fixture authority trigger-authority-a',SOURCE_B_AUTHORITY:'Independent synthetic fixture authority trigger-authority-b',AUTHORITY_RESOLUTION_RULE:'The more specific statement controls within this closed fixture.',CONTROLLING_SOURCE_OBJECTIVELY_ESTABLISHED:'TRUE',RESOLUTION:'The specific statement controls; both are retained.',RESOLUTION_STATUS:'RESOLVED',AFFECTED_WORK:'The controlled checklist obligation.',EVIDENCE:'Both exact synthetic provisions are retained.'}});
+ const sourceSet=(jobId,withConflict)=>{
+  let project=acceptPrerequisite(rt,stage01AcceptanceFixture(rt,jobId),2,{stageData:{AUTHORITY_HIERARCHY:'The two declared independent synthetic authorities govern the closed fixture.',KNOWN_CONTROLLING_SOURCES_EXAMINED:'The bounded search inspected both declared synthetic authorities.'},records:{sources:[authority('trigger-authority-a'),authority('trigger-authority-b')],...(withConflict?{sourceConflicts:[conflict]}:{}),sourceSearchContracts:[boundedSearchProposal(s)]}}).project;
+  registerFixtureSourceSearchCapability(rt,project);
+  project=acceptPrerequisite(rt,project,2,{operation:'SEARCH_ADEQUACY_REVIEW',records:{semanticReviews:[recordProposal(s,'semanticReviews',{tempKey:'trigger-search-review',overrides:{REVIEW_QUESTION:'Was the bounded fixture search executed adequately?',FINDING:'The closed fixture input universe is exhausted.',REASONING:'Compared the declared source classes, locations, executed query evidence, stopping criteria, source dispositions, exclusions and residual risk with the controlled fixture scope.',RESULT:'ACCEPTED'}})]}}).project;
+  assert.equal(e.gate(2,project).complete,true,'STAGE03_CONFLICT_SETUP_ORACLE: the Stage 02 source set must be complete: '+e.gate(2,project).reasons.join(' | '));
+  assert.equal(e.recordsForCurrentScope(project,'sourceConflicts').length,withConflict?1:0,'STAGE03_CONFLICT_SETUP_ORACLE: recorded conflict population');
+  return project;
+ };
+ const research=(project,prose={})=>acceptPrerequisite(rt,project,3,{stageData:{EXCEPTIONS_AND_EDGE_CONDITIONS:'NONE',CONFLICTING_OR_INVALIDATING_MATERIAL:'NONE',RESEARCH_GAPS_AND_BLOCKERS:'NONE',SECOND_CONFLICT_AND_EXCEPTION_PASS_COMPLETED:true,LATEST_PASS_NUMBER:2,NEW_MATERIAL_CATEGORY_FOUND_IN_LATEST_PASS:false,...prose},records:{research:e.recordsForCurrentScope(project,'sources').map((row,index)=>recordProposal(s,'research',{tempKey:'trigger-research-'+index,relationships:{SOURCE_ID:{recordId:e.recordId(row,'sources')}},overrides:{PASS_NUMBER:'2',EXACT_PORTION_EXAMINED:'Complete controlled source',FINDING_CLASSIFICATION:'CONTROLLING_INPUT',SOURCE_EVIDENCE:'Exact synthetic source statement retained in the accepted Stage 02 inventory.',SATURATION_STATUS:'SATURATED'}}))}}).project;
+ const challenge=(project,disposition)=>acceptPrerequisite(rt,copy(project),3,{operation:'SEMANTIC_CHALLENGE',records:{semanticChallenges:[recordProposal(s,'semanticChallenges',{tempKey:'trigger-challenge-'+disposition.toLowerCase(),overrides:{FINDINGS:disposition==='ACCEPTED'?'The independent source inspection found no omitted or reduced provision.':'The independent source inspection found a provision the research does not carry.',DISPOSITION:disposition,REASONING:'Both declared synthetic authorities and their recorded conflict were inspected independently of the author research.'}})]}}).project;
+ const author=project=>e.acceptedChanges(project,3).filter(row=>row.operation==='COMPLETE').at(-1);
+ // A recorded conflict: the trigger is recorded and the stage waits for the independent challenge.
+ const conflicted=research(sourceSet('JOB-STAGE03-CONFLICT-CHALLENGE',true));
+ assert.equal(json(author(conflicted).omissionChallengeTriggers),json(['CONFLICTING_PROVISIONS']),'STAGE03_CONFLICT_TRIGGER_RECORD_ORACLE: the accepted research must carry the trigger the application observed');
+ assert.equal(e.gate(3,conflicted).complete,false,'STAGE03_CONFLICT_CHALLENGE_REQUIRED_ORACLE: research over a recorded source conflict completed on the researcher\'s own response');
+ assert.equal(e.gate(3,conflicted).reasons.includes(reason),true,'STAGE03_CONFLICT_CHALLENGE_REQUIRED_ORACLE: '+json(e.gate(3,conflicted).reasons));
+ assert.equal(e.operationalNextAction(conflicted,3).operation,'SEMANTIC_CHALLENGE','STAGE03_CONFLICT_CHALLENGE_ROUTE_ORACLE');
+ const restored=copy(conflicted);
+ assert.equal(e.gate(3,restored).complete,false,'STAGE03_CONFLICT_CHALLENGE_REQUIRED_ORACLE: a stored and reopened project must keep the requirement');
+ const challenged=challenge(conflicted,'ACCEPTED');
+ assert.equal(e.gate(3,challenged).complete,true,'STAGE03_CONFLICT_CHALLENGE_COMPLETION_ORACLE: an accepted independent challenge of the current research must complete Stage 03: '+e.gate(3,challenged).reasons.join(' | '));
+ const rejected=challenge(conflicted,'REJECTED');
+ assert.equal(e.gate(3,rejected).complete,false,'STAGE03_CONFLICT_CHALLENGE_FINDING_ORACLE: a negative challenge finding completed Stage 03');
+ assert.equal(e.operationalNextAction(rejected,3).operation,'RECONCILE_RESEARCH','STAGE03_CONFLICT_CHALLENGE_FINDING_ORACLE: a negative finding must route to reconciliation');
+ // No conflict record: nothing is demanded, and the author's own prose about conflicts or gaps is not a trigger.
+ const plain=research(sourceSet('JOB-STAGE03-NO-CONFLICT',false),{CONFLICTING_OR_INVALIDATING_MATERIAL:'The author reports that two provisions appear to conflict.',RESEARCH_GAPS_AND_BLOCKERS:'The author reports one section without findings.'});
+ assert.equal(Object.hasOwn(author(plain),'omissionChallengeTriggers'),false,'STAGE03_NO_TRIGGER_ORACLE: no trigger may be recorded without a source conflict record');
+ assert.equal(e.gate(3,plain).complete,true,'STAGE03_NO_TRIGGER_ORACLE: research without a recorded source conflict must complete without a challenge: '+e.gate(3,plain).reasons.join(' | '));
+ // Research accepted before this rule carries no recorded trigger: it stays complete and its bytes are not rewritten.
+ const earlier=copy(conflicted);delete author(earlier).omissionChallengeTriggers;const earlierBytes=json(earlier.projectData.acceptedChanges);
+ assert.equal(e.gate(3,earlier).complete,true,'STAGE03_EARLIER_ACCEPTANCE_ORACLE: research accepted before the trigger existed was reopened: '+e.gate(3,earlier).reasons.join(' | '));
+ e.recalculate(earlier);
+ assert.equal(json(earlier.projectData.acceptedChanges),earlierBytes,'STAGE03_EARLIER_ACCEPTANCE_ORACLE: recalculation rewrote an earlier accepted change');
+ assert.equal(earlier.stages[3].gate.complete,true,'STAGE03_EARLIER_ACCEPTANCE_ORACLE: the stored gate of an earlier acceptance changed');
+ return {triggerRecorded:true,challengeRequired:true,acceptedChallengeCompletes:true,negativeFindingReconciles:true,noConflictNoChallenge:true,authorProseIsNotATrigger:true,earlierAcceptanceUnchanged:true};
+}
+const stage03ConflictChallenge=stage03ConflictChallengeJourney(runtime);
+// Detecting controls: the same journey against the actual sources with one statement removed, in an isolated context.
+const stage03ConflictChallengeFaults=[];
+for(const [name,file,statement,oracle]of [
+ ['conflict-does-not-require-challenge','workflow-engine.js',"if((n===1||n===3)&&author&&safe(author.omissionChallengeTriggers).length)requested.add('SEMANTIC_CHALLENGE');",/STAGE03_CONFLICT_CHALLENGE_REQUIRED_ORACLE/],
+ ['observed-trigger-not-recorded','response-ingestion.js',"if(omissionChallengeTriggers.length)acceptedChange.omissionChallengeTriggers=omissionChallengeTriggers;",/STAGE03_CONFLICT_TRIGGER_RECORD_ORACLE/]
+]){
+ const context=createVerifierRuntime({TextEncoder,TextDecoder,Event:class Event{constructor(type){this.type=type;}},dispatchEvent:()=>true});
+ for(const name of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js']){let source=fs.readFileSync(name,'utf8');if(name===file){assert.equal(source.split(statement).length,2,'STAGE03_CONFLICT_FAULT_ANCHOR: '+name);source=source.replace(statement,'');}vm.runInContext(source,context,{filename:name});}
+ assert.throws(()=>stage03ConflictChallengeJourney({core:context.closedLoopCore,schema:context.closedLoopWorkflowSchema,engine:context.closedLoopWorkflowEngine,prompts:context.closedLoopPromptEngine,ingestion:context.closedLoopResponseIngestion}),oracle,'STAGE03_CONFLICT_FAULT_UNDETECTED: '+name);
+ stage03ConflictChallengeFaults.push(name);
+}
 
 // Reuse the same accepted merge after serialization, and exercise an actual
 // accepted authored response large enough to require manifest-bound context.
@@ -425,6 +631,20 @@ const sourceSearchCompletionObservations=[];
   assert.equal(emitted.contractSha256,hash.sha256Value(descriptor),'The final required contract is not bound to the existing instruction identity.');
   assert(emitted.prompt.includes('Include JURISDICTION_OR_SYSTEM_SCOPE where applicable; when supplied it must be a nonempty string.'),'Conditional jurisdiction instructions were not delivered.');
   assert(emitted.prompt.includes('no exclusions or access limitations are represented by [], not by omitting the component.'),'Empty-array contract instructions were not delivered.');
+  // Specification 8.3 (line 686): the versioned source-class checklist derives from
+  // the closed generic class set, and the contract declares six stopping criteria.
+  // These literals come from the controlling text, not from the producer. The
+  // reviewer and reconciliation instructions are checked by verify-stage-prompts-complete.mjs.
+  const controllingSourceClasses=['governing law and regulation','standards and specifications','controlling contracts and prior agreements','authoritative technical documentation','official registries and databases','scholarly and measurement literature','project-supplied references'],controllingStoppingCriteria=['every registered location searched','query saturation, meaning no new candidate source in the final registered query round','authority-chain closure, meaning every authority cited by an accepted controlling source received a disposition','the declared date or version cutoff','a disposition for every inaccessible location','the residual-risk statement'],checklist=schema.SOURCE_SEARCH_CHECKLIST;
+  assert(checklist&&Object.isFrozen(checklist)&&Object.isFrozen(checklist.sourceClasses)&&Object.isFrozen(checklist.stoppingCriteria),'SOURCE_SEARCH_CHECKLIST_CONSTANT_ORACLE: the published checklist is absent or mutable.');
+  assert.equal(checklist.version,'closed-loop-source-search-checklist/1','SOURCE_SEARCH_CHECKLIST_VERSION_ORACLE');
+  assert.deepEqual([...checklist.sourceClasses],controllingSourceClasses,'SOURCE_SEARCH_CHECKLIST_CLASSES_ORACLE: published classes differ from the closed generic class set.');
+  assert.deepEqual([...checklist.stoppingCriteria],controllingStoppingCriteria,'SOURCE_SEARCH_CHECKLIST_CRITERIA_ORACLE: published stopping criteria differ from the declared six.');
+  assert(emitted.prompt.includes('SOURCE-CLASS CHECKLIST AND DECLARED STOPPING CRITERIA — closed-loop-source-search-checklist/1'),'SOURCE_SEARCH_CHECKLIST_DELIVERY_ORACLE: the Stage 02 instruction does not name the versioned checklist.');
+  for(const name of [...controllingSourceClasses,...controllingStoppingCriteria])assert(emitted.prompt.includes(name),'SOURCE_SEARCH_CHECKLIST_DELIVERY_ORACLE: the Stage 02 instruction omits '+name);
+  assert(emitted.prompt.includes('independent SEARCH_ADEQUACY_REVIEW checks every class and every criterion by name before ACCEPTED'),'SOURCE_SEARCH_CHECKLIST_REVIEW_ORACLE');
+  // Prose guidance only: an accepted contract is not refused for its class list.
+  assert.deepEqual(schema.sourceSearchContractIssues({...boundedSearchProposal(schema).fields,SOURCE_CLASSES_CONSIDERED:['a class outside the checklist']}),[],'SOURCE_SEARCH_CHECKLIST_NO_NEW_REFUSAL_ORACLE');
   let p=accept(prepare(structuredClone(base),2,'COMPLETE',()=>({stageData,records:{sourceSearchContracts:[complete]}})));
   registerFixtureSourceSearchCapability(runtime,p);
   const review=()=>({records:{semanticReviews:[recordProposal(schema,'semanticReviews',{tempKey:'complete-contract-review',overrides:{REVIEW_QUESTION:'Does the exact closed fixture contract define and evidence an adequate executed search?',FINDING:'The complete hermetic fixture contract is adequate; no jurisdiction or external system applies.',REASONING:'Independently checked actual scope, all declared classes and locations, query/cutoff observations, candidate dispositions, the explicit no-jurisdiction basis, empty exclusions/access limitations and residual risk against the exact current contract and registered performer report. This is synthetic external-claim evidence, not live external-source execution.',RESULT:'ACCEPTED'}})]}});
@@ -792,5 +1012,6 @@ engine.invalidateAcceptedResponse(legacy,{stage:5,rawResponseId:legacyReview.raw
 assert.equal(engine.recordsForCurrentScope(legacy,'semanticReviews').filter(r=>Number(r.stage)===5).length,0,'Correction left invalid Stage05 findings current.');
 const replacement=prompts.reserveAndBuildPromptRecord(legacy,5,{operation:'SEMANTIC_REVIEW'}).prompt;
 assert.equal(replacement.contextManifest.semanticReviewBinding.bindingStatus,'BOUND','The existing correction action cannot produce a replacement review.');
+await verifySourceConflictClosure();
 const sourceApplicabilityCalculation=await verifySourceApplicabilityCalculation();
-console.log(JSON.stringify({semanticReviewAcceptance:'PASS',semanticReviewSelfApproval,sourceApplicabilityCalculation,stage04ReviewSubjectObservations,verificationObservations:sourceSearchCompletionObservations,inapplicableDispositionRequiresIndependentReview:true,mergedObligationsRequireIndependentReview:true,malformedReviewCases,browserAcceptanceCases,orphanAuditIsNotLiveAttempt:true,requestedReviewPreservesAcceptedProgress:true,pendingReviewIsSeparatelyActionable:true,semanticReviewStages:[1,2,3,4,5,6],pendingProposalsPreserved:true,recordedOperationSelectionPreserved:true,commandGatesUseCurrentOwner:true,automaticNextInstruction:true,explicitLegacyRecovery:true,restorationDoesNotExecuteCorrection:true,reconciliationThenIndependentReview:true,invalidResultsRejected:true,mixedFindingsCannotPass:true,negativeFindingsRouteToCorrection:true,legacyEvidencePreserved:true,validReviewUnlocksStage6:true}));
+console.log(JSON.stringify({semanticReviewAcceptance:'PASS',semanticReviewSelfApproval,sourceApplicabilityCalculation,stage04ReviewSubjectObservations,verificationObservations:sourceSearchCompletionObservations,inapplicableDispositionRequiresIndependentReview:true,mergedObligationsRequireIndependentReview:true,sourceConflictRequiresIndependentResearchChallenge:stage03ConflictChallenge,sourceConflictChallengeFaultsDetected:stage03ConflictChallengeFaults,malformedReviewCases,browserAcceptanceCases,orphanAuditIsNotLiveAttempt:true,requestedReviewPreservesAcceptedProgress:true,pendingReviewIsSeparatelyActionable:true,semanticReviewStages:[1,2,3,4,5,6],pendingProposalsPreserved:true,recordedOperationSelectionPreserved:true,commandGatesUseCurrentOwner:true,automaticNextInstruction:true,explicitLegacyRecovery:true,restorationDoesNotExecuteCorrection:true,reconciliationThenIndependentReview:true,invalidResultsRejected:true,mixedFindingsCannotPass:true,negativeFindingsRouteToCorrection:true,legacyEvidencePreserved:true,validReviewUnlocksStage6:true}));

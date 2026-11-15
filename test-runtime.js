@@ -14,11 +14,11 @@ const EXECUTABLE_KIND='TEST_IR';
 const CAPABILITY='CLOSED_LOOP_TEST_IR';
 const TEST_IR_LANGUAGE_VERSION='closed-loop-test-ir-language/1';
 const OPERATION_REGISTRY_VERSION='closed-loop-test-ir-operations/1';
-const OPERATION_REGISTRY_SHA256='aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d';
+const OPERATION_REGISTRY_SHA256='790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89';
 const JSON_SELECTOR_REGISTRY_VERSION='closed-loop-json-selector/1';
-const JSON_SELECTOR_REGISTRY_SHA256='3136dbd1f69ee7039a178a1c682bcf1f21da94f11e89bbddc2fd0f8eb668fbc3';
+const JSON_SELECTOR_REGISTRY_SHA256='ff0e2738a562db79c632a8f7f6c94f17d87839a62771adedb883b11ca18d2dfe';
 const XML_SELECTOR_REGISTRY_VERSION='closed-loop-xml-selector/1';
-const XML_SELECTOR_REGISTRY_SHA256='5acde5bb0468acc83a53f3ba66819e2af85d8a1d5d77fb11f45e97ca7f716659';
+const XML_SELECTOR_REGISTRY_SHA256='3f90e8937632ca03ce747d066b93968100ca3f74d663e26e1889521f6279f0e4';
 const REGEX_REGISTRY_VERSION='closed-loop-regex/1';
 const REGEX_REGISTRY_SHA256='329a75cbbd3f7c9cf899a13aad8ba3a49f945981b6d9e3e39b108fce592aa354';
 const MAX_REGEX_UNBOUNDED_QUANTIFIERS=16;
@@ -123,6 +123,10 @@ const INPUT_PORT_TYPES=Object.freeze({
   HASH_SHA256:Object.freeze({bytes:Object.freeze(['BYTES'])}),
   BYTE_COMPARE:Object.freeze({left:Object.freeze(['BYTES']),right:Object.freeze(['BYTES'])})
 });
+// The one explicit extraction the language defines: SELECT_JSON_PATH may hand
+// SELECT_XML a single element node taken from an element-result array. Parser
+// provenance is still checked when that step executes.
+const INPUT_PORT_EXTRACTION_OPERATIONS=Object.freeze({SELECT_XML:Object.freeze({value:Object.freeze(['SELECT_JSON_PATH'])})});
 // Published argument vocabularies and validation share this owner. The language
 // identities describe execution semantics; exposing these existing rules does
 // not introduce another operation or another executable language.
@@ -136,7 +140,7 @@ const ARGUMENT_ENUMS=Object.freeze({
 const VALUE_PORT_KINDS=Object.freeze({
   PARSE_JSON:{text:'STRING'},PARSE_XML:{text:'STRING'},PARSE_CSV:{text:'STRING'},REGEX:{value:'STRING'},ASSERT_MATCH:{actual:'STRING'},
   SUM:{value:'ARRAY'},MIN:{value:'ARRAY'},MAX:{value:'ARRAY'},SORT:{value:'ARRAY'},UNIQUE:{value:'ARRAY'},
-  ASSERT_SET_EQUAL:{actual:'ARRAY',expected:'ARRAY'},ASSERT_CONTAINS:{actual:'STRING_OR_ARRAY'},ASSERT_NOT_CONTAINS:{actual:'STRING_OR_ARRAY'},COUNT:{value:'STRING_OR_ARRAY_OR_BYTES'}
+  ASSERT_SET_EQUAL:{actual:'ARRAY',expected:'ARRAY'},ASSERT_CONTAINS:{actual:'STRING_OR_ARRAY'},ASSERT_NOT_CONTAINS:{actual:'STRING_OR_ARRAY'},COUNT:{value:'STRING_OR_ARRAY_OR_BYTES'},SELECT_JSON_PATH:{value:'STRUCTURED_VALUE'}
 });
 const ARGUMENT_DESCRIPTIONS=Object.freeze({
   string:{valueType:'STRING'},boolean:{valueType:'BOOLEAN'},array:{valueType:'ARRAY'},binding:{valueType:'STRING',pattern:'^[A-Z][A-Z0-9_]{0,63}$'},
@@ -152,9 +156,9 @@ const OPERATION_EXECUTION_CONTRACTS=Object.freeze({
   PARSE_JSON:{cost:'BOUNDED_PARSE',errors:['MALFORMED_JSON','UNSUPPORTED_JSON_NUMBER','DUPLICATE_JSON_MEMBER','PARSED_DEPTH_LIMIT','PARSED_NODE_LIMIT','COLLECTION_LIMIT'],meaning:'Strict JSON with unique decoded object members and Unicode-scalar-valid strings and member names. Invalid scalar values are MALFORMED_JSON and UNDETERMINED. JSON numbers must be safe integers without fraction, exponent or negative zero; member order is retained for selection.'},
   PARSE_CSV:{cost:'BOUNDED_PARSE',errors:['UNSUPPORTED_ENCODING','MALFORMED_CSV','CSV_CELL_LIMIT','COLLECTION_LIMIT','PARSED_NODE_LIMIT','PARSED_DEPTH_LIMIT'],meaning:'Explicit delimiter, quote, header, newline and UTF-8 settings. Delimiter and quote must differ. Double the quote character inside a quoted cell. After a closing quote only delimiter, contracted newline or end is allowed. Header false returns row arrays; true returns objects with unique exact header names and equal cell counts. Empty input returns [].'},
   PARSE_XML:{cost:'BOUNDED_PARSE',errors:['MALFORMED_XML','UNSUPPORTED_XML_DECLARATION','UNSUPPORTED_XML_ENTITY','UNSAFE_XML','XML_NODE_LIMIT','PARSED_DEPTH_LIMIT','PARSED_NODE_LIMIT','COLLECTION_LIMIT'],meaning:'XML 1.0 UTF-8 subset with one root; ASCII element/attribute names, legal XML characters, predefined and legal numeric entities, comments and CDATA. DTDs, custom entities and processing instructions are prohibited. XML newline and literal attribute-whitespace normalization apply.'},
-  SELECT_JSON_PATH:{cost:'BOUNDED_SELECTION',errors:['UNSUPPORTED_JSON_SELECTOR','SELECTOR_LIMIT','JSON_PATH_MISSING'],meaning:'Use the jsonSelector registry. Without wildcard return the selected value; with wildcard return selected values in document order. No match is UNDETERMINED.'},
-  SELECT_XML:{cost:'BOUNDED_SELECTION',errors:['XML_NODE_REQUIRED','UNSUPPORTED_XML_SELECTOR','SELECTOR_LIMIT','XML_PATH_MISSING'],meaning:'Use the xmlSelector registry on an actual PARSE_XML node. Element selections return arrays. Final @name and text() return arrays of existing exact strings in document order. A wholly empty selection at any segment, including a final attribute selection, is UNDETERMINED. Missing matches under one parent do not discard matches under other parents; an existing empty attribute value or selected element with no text yields an empty string, not a missing selection.'},
-  COUNT:{cost:'LENGTH',errors:['COUNT_INPUT','COLLECTION_LIMIT'],meaning:'Array item count, string UTF-16 code-unit length, or byte length; bounded by maxCollectionItems.'},
+  SELECT_JSON_PATH:{cost:'BOUNDED_SELECTION',errors:['UNSUPPORTED_JSON_SELECTOR','SELECTOR_LIMIT','JSON_PATH_MISSING'],meaning:'Use the jsonSelector registry on canonical structured data; an artifact transport or bytes is INVALID_INPUT_TYPE. Child access addresses object members only: an array has no members, so length or a quoted index is no match. Without wildcard return the selected value; with wildcard return selected values in document order. No match is UNDETERMINED.'},
+  SELECT_XML:{cost:'BOUNDED_SELECTION',errors:['XML_NODE_REQUIRED','UNSUPPORTED_XML_SELECTOR','SELECTOR_LIMIT','XML_PATH_MISSING'],meaning:'Use the xmlSelector registry on an actual PARSE_XML node, or on one element node that SELECT_JSON_PATH extracted from an element selection of that parse (for example $[0]); the first segment then names that node. An array, literal or lookalike object is never a node. Element selections return arrays. Final @name and text() return arrays of existing exact strings in document order. A wholly empty selection at any segment, including a final attribute selection, is UNDETERMINED. Missing matches under one parent do not discard matches under other parents; an existing empty attribute value or selected element with no text yields an empty string, not a missing selection.'},
+  COUNT:{cost:'LENGTH',errors:['COUNT_INPUT','COLLECTION_LIMIT'],meaning:'Array item count bounded by maxCollectionItems, string UTF-16 code-unit length, or byte length. Text and byte length are bounded by the text and input byte limits, not by maxCollectionItems.'},
   SUM:{cost:'LINEAR_COLLECTION',errors:['COLLECTION_REQUIRED','COLLECTION_LIMIT','UNSUPPORTED_NUMERIC_PRECISION','INTEGER_OVERFLOW'],meaning:'Exact safe-integer sum; empty array gives 0, each intermediate sum must remain safe.'},
   MIN:{cost:'LINEAR_COLLECTION',errors:['COLLECTION_REQUIRED','COLLECTION_LIMIT','UNSUPPORTED_NUMERIC_PRECISION','EMPTY_COLLECTION'],meaning:'Minimum of a nonempty safe-integer array.'},
   MAX:{cost:'LINEAR_COLLECTION',errors:['COLLECTION_REQUIRED','COLLECTION_LIMIT','UNSUPPORTED_NUMERIC_PRECISION','EMPTY_COLLECTION'],meaning:'Maximum of a nonempty safe-integer array.'},
@@ -180,6 +184,9 @@ const encoder=new TextEncoder();
 // Parser-only metadata cannot collide with keys supplied by an artifact.
 const jsonMemberOrder=new WeakMap();
 const parsedXmlNodes=new WeakSet();
+// Byte-backed artifact transports of the current executions; their transport
+// metadata is not structured data a selector may read.
+const artifactTransports=new WeakSet();
 const hasOwn=(object,key)=>Object.prototype.hasOwnProperty.call(object,key);
 const DIAGNOSTIC_POLICY=Object.freeze({mode:'FAIL_FAST_CLOSED_SHAPE_OR_RESOURCE_BOUND',maxValuePreviewCodeUnits:256,retainedSource:'Complete submitted values remain in the original response; diagnostic previews do not transform accepted data.'});
 const diagnosticLabel=value=>{if(typeof value!=='string')return '<non-string>';if(value.length<=DIAGNOSTIC_POLICY.maxValuePreviewCodeUnits)return value;let end=DIAGNOSTIC_POLICY.maxValuePreviewCodeUnits;if(value.charCodeAt(end-1)>=0xd800&&value.charCodeAt(end-1)<=0xdbff&&value.charCodeAt(end)>=0xdc00&&value.charCodeAt(end)<=0xdfff)end--;return value.slice(0,end)+'… ['+value.length+' UTF-16 code units; complete value retained in source]';};
@@ -192,7 +199,11 @@ const byteLength=value=>encoder.encode(String(value)).byteLength;
 class RuntimeError extends Error{
   constructor(code,message,disposition=STATUS.EXECUTION_FAILED){super(message);this.name='ClosedLoopTestRuntimeError';this.code=code;this.disposition=disposition;}
 }
-const fail=(code,message,disposition)=>{throw new RuntimeError(code,message,disposition);};
+// Data that cannot establish the proposition is UNDETERMINED; registered limits,
+// platform and worker failures keep the EXECUTION_FAILED default. This list is
+// the single owner of that distinction and is published unchanged to authors.
+const UNDETERMINED_ERROR_CODES=Object.freeze(['INVALID_UTF8','JSON_PATH_MISSING','XML_PATH_MISSING','MALFORMED_JSON','UNSUPPORTED_JSON_NUMBER','DUPLICATE_JSON_MEMBER','UNSUPPORTED_NUMERIC_PRECISION','SORT_DOMAIN','COUNT_INPUT','EMPTY_COLLECTION','INTEGER_OVERFLOW','MALFORMED_CSV','MALFORMED_XML','UNSUPPORTED_XML_DECLARATION','UNSUPPORTED_XML_ENTITY','UNSAFE_XML','INVALID_INPUT_TYPE','XML_NODE_REQUIRED']);
+const fail=(code,message,disposition=UNDETERMINED_ERROR_CODES.includes(code)?STATUS.UNDETERMINED:undefined)=>{throw new RuntimeError(code,message,disposition);};
 
 async function sha256(bytes){
   const data=bytesOf(bytes);if(!data)fail('BYTES_REQUIRED','SHA-256 requires byte input.');
@@ -277,7 +288,7 @@ function selectJsonPath(value,path){
     const next=[];
     for(const node of current){
       if(part.kind==='child'){
-        if(node!==null&&typeof node==='object'&&hasOwn(node,part.key))next.push(node[part.key]);
+        if(node!==null&&typeof node==='object'&&!Array.isArray(node)&&hasOwn(node,part.key))next.push(node[part.key]);
       }else if(part.kind==='index'){
         if(Array.isArray(node)&&part.index<node.length)next.push(node[part.index]);
       }else if(part.kind==='wildcard'){
@@ -574,6 +585,7 @@ function valueInputType(op,name,value){
   if(kind==='ARRAY')return Array.isArray(value);
   if(kind==='STRING_OR_ARRAY')return Array.isArray(value)||typeof value==='string';
   if(kind==='STRING_OR_ARRAY_OR_BYTES')return Array.isArray(value)||typeof value==='string'||Boolean(bytesOf(value));
+  if(kind==='STRUCTURED_VALUE')return !bytesOf(value)&&!artifactTransports.has(value);
   return true;
 }
 function forbidsLiteralInput(op,name){return Boolean(INPUT_PORT_TYPES[op]?.[name]?.some(type=>['ARTIFACT','BYTES','XML_NODE'].includes(type)));}
@@ -654,7 +666,7 @@ function validateDagSpec(spec,bindings,{allowPriorRegistry=false}={}){
       if(hasOwn(ref,'bindingRef')&&bindings!==undefined&&!hasOwn(bindings||{},ref.bindingRef))issues.push(`Step ${index} references undeclared binding ${diagnosticLabel(ref.bindingRef)}.`);
       if(hasOwn(ref,'stepRef')){
         if(!prior.has(ref.stepRef))issues.push(`Step ${index} has a forward, missing, or cyclic reference to ${diagnosticLabel(ref.stepRef)}.`);
-        else {const priorStep=prior.get(ref.stepRef),priorContract=PORT_CONTRACTS[priorStep.op];if(!priorContract||!hasOwn(priorContract.outputs,ref.output))issues.push(`Step ${index} references unknown output port ${diagnosticLabel(ref.output)} on ${diagnosticLabel(ref.stepRef)}.`);else {const producedType=priorContract.outputs[ref.output],acceptedTypes=INPUT_PORT_TYPES[step.op]?.[name];if(acceptedTypes&&!acceptedTypes.includes(producedType))issues.push(`Step ${index} input ${diagnosticLabel(name)} requires ${acceptedTypes.join(' or ')} but ${diagnosticLabel(ref.stepRef)}.${diagnosticLabel(ref.output)} produces ${producedType}.`);}}
+        else {const priorStep=prior.get(ref.stepRef),priorContract=PORT_CONTRACTS[priorStep.op];if(!priorContract||!hasOwn(priorContract.outputs,ref.output))issues.push(`Step ${index} references unknown output port ${diagnosticLabel(ref.output)} on ${diagnosticLabel(ref.stepRef)}.`);else {const producedType=priorContract.outputs[ref.output],acceptedTypes=INPUT_PORT_EXTRACTION_OPERATIONS[step.op]?.[name]?.includes(priorStep.op)?null:INPUT_PORT_TYPES[step.op]?.[name];if(acceptedTypes&&!acceptedTypes.includes(producedType))issues.push(`Step ${index} input ${diagnosticLabel(name)} requires ${acceptedTypes.join(' or ')} but ${diagnosticLabel(ref.stepRef)}.${diagnosticLabel(ref.output)} produces ${producedType}.`);}}
       }
     }
     if(['COMPARE','ASSERT_EQ'].includes(step.op))issues.push(...comparisonIssues(Object.fromEntries(Object.entries(step.inputs).filter(([,ref])=>ref&&hasOwn(ref,'literal')).map(([key,ref])=>[key,ref.literal])),`Step ${index}`));
@@ -841,6 +853,7 @@ async function execute({spec,artifacts={},canonicalBindings={},metadata={}}){
   canonicalBindings=Object.fromEntries(Object.entries(canonicalBindings).map(([name,entry])=>{if(!entry||typeof entry!=='object'||!hasOwn(entry,'value'))fail('INVALID_CANONICAL_BINDING',`Canonical binding ${name} must have its explicit transport value.`);return [name,{...entry,value:snapshotCanonicalValue(entry.value)}];}));
   const normalized=normalizeSpec(spec,{allowPriorRegistry:true});const check=validateDagSpec(normalized,metadata.bindings,{allowPriorRegistry:true});if(!check.valid)fail('INVALID_TEST_IR',check.issues.join(' '));
   const bindingCheck=validateBindings(metadata.bindings||Object.fromEntries([...Object.keys(artifacts),...Object.keys(canonicalBindings)].map(key=>[key,hasOwn(artifacts,key)?{kind:'ARTIFACT',artifactId:String(artifacts[key]?.artifactId||key)}:{kind:'CANONICAL_VALUE',canonicalKey:key}])));if(!bindingCheck.valid)fail('INVALID_BINDINGS',bindingCheck.issues.join(' '));
+  for(const artifact of Object.values(artifacts||{}))if(artifact&&typeof artifact==='object')artifactTransports.add(artifact);
   const inputViews=new Map();let totalInputBytes=0;for(const artifact of Object.values(artifacts||{})){const bytes=bytesFrom(artifact);if(!bytes)continue;let views=inputViews.get(bytes.buffer);if(!views){views=new Set();inputViews.set(bytes.buffer,views);}const view=`${bytes.byteOffset}:${bytes.byteLength}`;if(!views.has(view)){views.add(view);totalInputBytes+=bytes.byteLength;}}
   const envelope=validateResourceEnvelope({totalInputBytes});if(!envelope.valid)fail('INPUT_BYTE_LIMIT',envelope.issues.join(' '));
   const observations=[],outputs=new Map(),inputArtifactIds=[],inputArtifactSha256Values=[],inputCanonicalIdentities=[];let decisiveResult=null;
@@ -865,7 +878,7 @@ async function execute({spec,artifacts={},canonicalBindings={},metadata={}}){
       case 'PARSE_XML':{const value=parseXml(inputs.text);inspectStructure(value);out={value};break;}
       case 'SELECT_JSON_PATH':out={selection:selectJsonPath(inputs.value,inputs.path)};break;
       case 'SELECT_XML':out={selection:selectXml(inputs.value,inputs.path)};break;
-      case 'COUNT':{const value=inputs.value;if(value==null||typeof value.length!=='number')fail('COUNT_INPUT','COUNT requires an array, string, or array-like value.',STATUS.UNDETERMINED);if(value.length>LIMITS.maxCollectionItems)fail('COLLECTION_LIMIT','COUNT input exceeds the registered collection limit.');out={count:value.length};break;}
+      case 'COUNT':{const value=inputs.value;if(value==null||typeof value.length!=='number')fail('COUNT_INPUT','COUNT requires an array, string, or array-like value.',STATUS.UNDETERMINED);if(Array.isArray(value)&&value.length>LIMITS.maxCollectionItems)fail('COLLECTION_LIMIT','COUNT input exceeds the registered collection limit.');out={count:value.length};break;}
       case 'SUM':case 'MIN':case 'MAX':{const values=collection(inputs.value,step.op);if(!values.every(isSafeIntegerValue))fail('UNSUPPORTED_NUMERIC_PRECISION',`${step.op} supports safe integers only in version 1.`,STATUS.UNDETERMINED);if(step.op!=='SUM'&&!values.length)fail('EMPTY_COLLECTION',`${step.op} requires at least one integer.`,STATUS.UNDETERMINED);const value=step.op==='SUM'?values.reduce((sum,item)=>{const next=sum+item;if(!Number.isSafeInteger(next))fail('INTEGER_OVERFLOW','SUM exceeded exact safe-integer range.',STATUS.UNDETERMINED);return next;},0):step.op==='MIN'?values.reduce((a,b)=>a<b?a:b):values.reduce((a,b)=>a>b?a:b);out={value};break;}
       case 'SORT':{const items=[...collection(inputs.value,'SORT')],domain=sortDomain(items,inputs.domain);items.sort((a,b)=>compareSortValues(a,b,domain));if((inputs.direction||'ASC')==='DESC')items.reverse();out={value:items};break;}
       case 'UNIQUE':{const seen=new Set(),value=collection(inputs.value,'UNIQUE').filter(item=>{const key=canonical(item);if(seen.has(key))return false;seen.add(key);return true;});out={value};break;}
@@ -987,6 +1000,7 @@ function operationContracts(){
         referenceForms:bindingOnly?['bindingRef']:settingType&&name!=='message'?['literal']:forbidsLiteralInput(op,name)?['bindingRef','stepOutput']:['literal','bindingRef','stepOutput'],
         ...(settingType&&!bindingOnly?{argumentType:settingType,...argumentContract(settingType)}:{valueType:VALUE_PORT_KINDS[op]?.[name]||INPUT_PORT_TYPES[op]?.[name]?.join('_OR_')||'VALUE'}),
         ...(INPUT_PORT_TYPES[op]?.[name]?{acceptedPriorOutputTypes:[...INPUT_PORT_TYPES[op][name]],literalPermitted:!forbidsLiteralInput(op,name)}:{}),
+        ...(INPUT_PORT_EXTRACTION_OPERATIONS[op]?.[name]?{acceptedExtractionOperations:[...INPUT_PORT_EXTRACTION_OPERATIONS[op][name]]}:{}),
         ...(bindingOnly?{bindingNamePattern:INPUT_BINDING_CONTRACT.bindingName.pattern}:{}),
         ...(op==='SORT'&&name==='direction'?{defaultValue:'ASC'}:op==='COMPARE'&&name==='operator'?{defaultValue:'EQ'}:{})}];
     }));
@@ -1033,7 +1047,7 @@ function authoringContract(){
     executionContract:{
       sharedErrorCodes:['INVALID_TEST_IR','INVALID_BINDINGS','INVALID_INPUT_TYPE','INVALID_CANONICAL_BINDING','INVALID_CANONICAL_VALUE','MISSING_BINDING','MISSING_CANONICAL_VALUE','MISSING_STEP_OUTPUT','INPUT_BYTE_LIMIT','ARTIFACT_HASH_MISMATCH','CANONICAL_IDENTITY_MISMATCH','CANONICAL_HASH_MISMATCH','CANONICAL_HASH_AUTHORITY_UNAVAILABLE','RESULT_OUTPUT_UNAVAILABLE','UNDEFINED_OPERATION_OUTPUT','IMPLICIT_OPERAND_MISSING','UNKNOWN_OPERATION'],
       workerErrorCodes:['STALE_EXECUTABLE_SPEC_IDENTITY','WORKER_UNAVAILABLE','WORKER_TIMEOUT','WORKER_ERROR','WORKER_EXECUTION_FAILED','WORKER_DIGEST_IDENTITY_MISSING','WORKER_RESULT_IDENTITY_MISMATCH'],
-      undeterminedErrorCodes:['INVALID_UTF8','JSON_PATH_MISSING','XML_PATH_MISSING','MALFORMED_JSON','UNSUPPORTED_JSON_NUMBER','DUPLICATE_JSON_MEMBER','UNSUPPORTED_NUMERIC_PRECISION','SORT_DOMAIN','COUNT_INPUT','EMPTY_COLLECTION','INTEGER_OVERFLOW'],
+      undeterminedErrorCodes:[...UNDETERMINED_ERROR_CODES],
       errorPropagation:'Validation rejects malformed definitions before execution. A typed error stops execution; no dependent or later step consumes a failed output. execute throws that typed error; the isolated executeTest boundary returns its registered UNDETERMINED disposition or EXECUTION_FAILED, determination UNDETERMINED, and no partial observations/evidence. Unexpected worker/platform failures are EXECUTION_FAILED, never SATISFIED.',
       assertionPropagation:'A VIOLATED assertion terminates the DAG and becomes the decisive result; otherwise the explicitly selected ASSERTION result determines the outcome. Ordinary data cannot create a determination.',
       intermediateLifetime:'Current execution only, except explicitly emitted observations/evidence.',
