@@ -5022,7 +5022,12 @@ async function sharedByteRecord(tx,row){
  const reference=artifactByteReference(row),key=historyFileKey(reference.jobId,reference.sha256),meta=tx.objectStore(META),existing=await request(meta.get(key));
  // All writers hash their supplied Blob before entering the transaction. The
  // same content address is replaced only with those exact verified bytes.
- meta.put({...existing,key,value:{...existing?.value,sha256:reference.sha256,blob:row.blob},updatedAt:now()});
+ // The stored bytes carry the media type their record declares, so reading
+ // them back needs no retyped view. That view is a slice taken the moment the
+ // browser hands the Blob over, and a browser can end the page for a slice of
+ // a Blob it has not finished registering. Same bytes, same digest.
+ const stored=row.mediaType&&row.blob.type!==row.mediaType?row.blob.slice(0,row.blob.size,row.mediaType):row.blob;
+ meta.put({...existing,key,value:{...existing?.value,sha256:reference.sha256,blob:stored},updatedAt:now()});
  const {blob,byteReference,...metadata}=row;return {...metadata,byteReference:reference};
 }
 async function storeArtifactRow(tx,row){tx.objectStore(ARTIFACTS).put(await sharedByteRecord(tx,row));}
