@@ -46,3 +46,25 @@ export async function verifyUiAcceptancePresentation(schema,source=fs.readFileSy
  }
  return {caseId:'UI_ACCEPTANCE_PRESENTATION',cases,synthetic:true,actualBrowser:false};
 }
+
+export function verifyStageHelpPresentation(source=fs.readFileSync('app-core.js','utf8'),html=fs.readFileSync('index.html','utf8')){
+ assert.match(html,/id="stage-external-help"><ol>/,'STAGE_HELP_CONTAINER_ORACLE');assert.match(html,/id="stage-local-help" hidden/);
+ const nodes=new Map(['stage-artifact-help','stage-external-help','stage-local-help'].map(id=>['#'+id,{hidden:false,innerHTML:''}]));
+ let external=false,action={actionType:'RUN_APP_TESTS',heading:'Run application tests',explanation:'Check the stored product bytes.',filesToSend:[]};
+ const context=createVerifierRuntime({current:{activeStage:22,job:{}},safe:value=>Array.isArray(value)?value:[],esc:value=>String(value??'').replaceAll('<','&lt;'),$:selector=>nodes.get(selector),externalAgentOperation:()=>external,displayedStageAction:()=>action,suppliedFileMaterialLabels:()=>[]});
+ createVerifierRuntime.loadScript(context,source.slice(source.indexOf('function stageArtifactHelpText('),source.indexOf('function reviewerContextMarkup(')),{filename:'stage-help.js'});
+ for(const stage of [22,27,28]){context.current.activeStage=stage;context.updateStageHelp();assert.equal(nodes.get('#stage-external-help').hidden,true,'STAGE_HELP_LOCAL_ORACLE');assert.equal(nodes.get('#stage-local-help').hidden,false);assert.match(nodes.get('#stage-local-help').innerHTML,/Run application tests/);assert.equal(nodes.get('#stage-artifact-help').hidden,true);}
+ external=true;action={...action,actionType:'EXTERNAL_AGENT_TOOL',filesToSend:[{filename:'exact-product.bin'},{filename:'instruction.txt'}],filesToWithhold:[{filename:'private.txt'}]};context.current.activeStage=22;context.updateStageHelp();
+ assert.equal(nodes.get('#stage-external-help').hidden,false,'STAGE_HELP_EXTERNAL_CONTROL');assert.equal(nodes.get('#stage-local-help').hidden,true);assert.match(nodes.get('#stage-artifact-help').innerHTML,/exact-product.bin; instruction.txt/,'STAGE_HELP_EXACT_FILES_ORACLE');assert.doesNotMatch(nodes.get('#stage-artifact-help').innerHTML,/private.txt|when needed/);
+ action={...action,actionType:'BLOCKED'};context.updateStageHelp();assert.equal(nodes.get('#stage-external-help').hidden,true,'STAGE_HELP_BLOCKED_ORACLE');assert.equal(nodes.get('#stage-artifact-help').hidden,true);
+ return {caseId:'STAGE-HELP-BY-OPERATION',stages:[22,27,28],externalStage22:true,blocked:true,actualBrowser:false};
+}
+export function verifyStageHelpFaults(){
+ const source=fs.readFileSync('app-core.js','utf8'),faults=[];
+ for(const [before,after,oracle]of [
+  ["external=externalAgentOperation(n)&&action.actionType!=='BLOCKED'","external=true",'STAGE_HELP_LOCAL_ORACLE'],
+  ["${names.join('; ')}","unspecified files",'STAGE_HELP_EXACT_FILES_ORACLE'],
+  ["external=externalAgentOperation(n)&&action.actionType!=='BLOCKED'","external=externalAgentOperation(n)",'STAGE_HELP_BLOCKED_ORACLE']
+ ]){assert.equal(source.split(before).length,2,'STAGE_HELP_FAULT_ANCHOR');assert.throws(()=>verifyStageHelpPresentation(source.replace(before,after)),new RegExp(oracle));faults.push(oracle);}
+ return faults;
+}

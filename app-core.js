@@ -744,49 +744,17 @@ function suppliedFileMaterialLabels(){
   return named?.[1]?[named[1].trim()]:[];
 }
 function stageArtifactHelpText(n){
-  const supplied=suppliedFileMaterialLabels();
-  const rawSupplied=String(current?.job?.SUPPLIED_MATERIALS_INVENTORY||'').trim();
-  let hasNonMessageSuppliedMaterial=false;
-  if(rawSupplied&&!/^(UNKNOWN|NONE|NOT APPLICABLE)$/i.test(rawSupplied)){
-    try{
-      const parsed=JSON.parse(rawSupplied),items=Array.isArray(parsed)?parsed:[parsed];
-      hasNonMessageSuppliedMaterial=items.some(item=>{
-        if(!item||typeof item!=='object')return true;
-        const type=String(item.type||item.materialType||item.kind||'').trim();
-        return !/^(MESSAGE|TEXT|PROMPT|USER_MESSAGE|CHAT)$/i.test(type);
-      });
-    }catch{hasNonMessageSuppliedMaterial=true;}
-  }
-  if((n===1||n===2)&&(supplied.length||hasNonMessageSuppliedMaterial)){
-    const names=supplied.join('; ');
-    if(n===1)return names
-      ?`Include the supplied project artifact(s) with the Stage 01 prompt if ChatGPT does not already have them in this chat: ${names}.`
-      :'Include the supplied project artifact(s) with the Stage 01 prompt if ChatGPT does not already have those files in this chat.';
-    return 'Stage 02 researches independent external sources. Supplied project artifacts are not required for this stage.';
-  }
-  const later={
-    10:'Include the exact candidate component files selected for the freeze if this operation must inspect their bytes.',
-    11:'Include the exact frozen candidate package required for the selected run.',
-    12:'Include the exact run output, candidate files, test fixtures, or other artifacts required by the accepted test definitions.',
-    17:'Include the exact corrected candidate/package and any test artifacts required by the selected operation.',
-    19:'Include the exact unchanged frozen candidate/package and any test or regression artifacts required by the confirmation operation.',
-    20:'Include the exact approved component files being frozen into the production baseline when byte inspection is required.',
-    21:'Include the exact approved baseline files/materials used to generate the finished product.',
-    22:'Include the exact finished-product files and any deterministic test artifacts required by the accepted tests.',
-    23:'Include the exact finished-product files being reviewed and any source/requirement artifact whose content is required for the meaning comparison.',
-    24:'Include the exact finished-product files under adversarial review and any required regression fixtures or supporting artifacts.',
-    25:'Include every exact delivery file and rendered or packaged representation that must be inspected.',
-    26:'Include the exact finished-product or evidence artifacts this reconciliation operation must inspect.',
-    27:'Include the exact product/evidence artifacts required for the release-gate determination when that determination depends on their contents.',
-    28:'Include the exact audited release files and the exact delivery files whose byte identity is being verified.'
-  };
-  return later[n]||'';
+  if(!externalAgentOperation(n))return '';
+  const names=safe(displayedStageAction(n).filesToSend).map(file=>file.filename||file.canonicalPath||'').filter(Boolean);
+  return names.length?`Send only these files from the current exported package: ${names.join('; ')}.`:'';
 }
 function updateStageHelp(){
   const row=$('#stage-artifact-help');if(!row)return;
-  const text=stageArtifactHelpText(Number(current?.activeStage||1));
+  const n=Number(current?.activeStage||1),action=displayedStageAction(n),external=externalAgentOperation(n)&&action.actionType!=='BLOCKED',text=external?stageArtifactHelpText(n):'';
   row.hidden=!text;
-  row.innerHTML=text?`<strong>Include required artifact(s) when needed.</strong> ${esc(text)}`:'';
+  row.innerHTML=text?`<strong>Exact handoff files.</strong> ${esc(text)}`:'';
+  const handoff=$('#stage-external-help'),local=$('#stage-local-help');if(handoff)handoff.hidden=!external;
+  if(local){local.hidden=external;local.innerHTML=external?'':`<strong>${esc(action.heading||'Follow the current action')}</strong><p>${esc(action.explanation||action.blockingReason||'Use the current action shown in the workflow.')}</p><p>No external prompt or response JSON is used for this operation.</p>`;}
 }
 
 function reviewerContextMarkup(){return '';}

@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
 import {createHash} from 'node:crypto';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
-import {verifyUiAcceptanceContract,verifyUiAcceptancePresentation} from './test-ui-acceptance-contract.mjs';
+import {verifyUiAcceptanceContract,verifyUiAcceptancePresentation,verifyStageHelpPresentation,verifyStageHelpFaults} from './test-ui-acceptance-contract.mjs';
 import {verifyExpectedVarianceContract} from './test-expected-variance-contract.mjs';
 import {verifySpecifiedJobFieldRegistry,verifySpecifiedJobFieldMutants,verifySpecifiedCarrierFieldRegistry,verifySpecifiedCarrierFieldMutants,verifyConditionalDeferredManifestCarrier,verifyRecoverySourceReferenceCarrier,verifyBackupImportStagingCarrier,verifyResponseStagingRecoveryCarriers,verifyJobPointerTargets,verifyMobileAcceptanceSessionCarriers,verifyMobileAcceptanceSessionMergeContract,verifyArtifactByteReferenceCarrier} from './test-specification-field-registry.mjs';
 
@@ -254,6 +254,7 @@ const mixedRecoveryAdmission=verificationCatalog['verify-contract-closure.mjs'].
 assert.equal(mixedRecoveryAdmission.condition(browserExtraMixedRecoveryControl),true,'BROWSER_EXTRA_MIXED_CATALOG_ORACLE: actual control population missing');
 for(const mutate of [value=>value.actualBrowser=true,value=>delete value.positive[Object.keys(value.positive)[0]],value=>value.positive[Object.keys(value.positive)[0]]=false,value=>value.mutationControls.pop(),value=>value.mutationControls.push(value.mutationControls[0]),value=>value.durableMutations.pop(),value=>value.population.intakeOwners--]){const incomplete=structuredClone(browserExtraMixedRecoveryControl);mutate(incomplete);assert.equal(mixedRecoveryAdmission.condition(incomplete),false,'BROWSER_EXTRA_MIXED_CATALOG_ORACLE: incomplete control population admitted');}
 
+console.log(JSON.stringify({stageHelp:verifyStageHelpPresentation(),faults:verifyStageHelpFaults()}));
 const uiAcceptanceRegistry=verifyUiAcceptanceContract(loadSchema(source));
 const uiAcceptancePresentation=await verifyUiAcceptancePresentation(loadSchema(source));
 // The literal source table is checked separately from the declaration-derived

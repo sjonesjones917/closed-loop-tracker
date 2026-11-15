@@ -1,3 +1,4 @@
+import {verifyStageHelpPresentation,verifyStageHelpFaults} from './test-ui-acceptance-contract.mjs';
 import {stage04PromptProvenanceSource} from './test-browser-stage04-provenance.mjs';
 import {verifyAppendOnlyNative} from './test-append-only-native.mjs';
 import {verifyBackupExtensionNative} from './test-backup-extension-native.mjs';
@@ -15,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+verifyStageHelpPresentation();verifyStageHelpFaults();
 const PAGE_URL=process.env.PAGE_URL||'http://127.0.0.1:4173/';
 const browser=process.env.BROWSER||['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chrome'].find(fs.existsSync);
 if(!browser)throw new Error('Chrome/Chromium was not found');
