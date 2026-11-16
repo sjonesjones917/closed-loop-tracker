@@ -494,6 +494,7 @@ function validateEnvelopeWithDiagnostics(project,envelope,{stage,promptRecord,ra
     try{workflow.assertOperationScope(project,stageNumber,expectedOperation,expected);}catch(error){issues.push(issue(error.code||'INVALID_OPERATION_SCOPE',`/scope/${error.dimension||''}`,error.message));}
   }
   if(!schema.RESPONSE_TYPES.includes(envelope.responseType))issues.push(issue('INVALID_RESPONSE_TYPE','/responseType',`Response type must be one of ${schema.RESPONSE_TYPES.join(', ')}.`));
+  else if(stageNumber===27&&expectedOperation==='ADVISORY_REVIEW'&&!safe(operationContract?.responseTypes).includes(envelope.responseType))issues.push(issue('INVALID_RESPONSE_TYPE','/responseType',`Response type ${envelope.responseType} is not permitted for Stage 27 ADVISORY_REVIEW; it is optional and non-gating and accepts only DATA_PROPOSAL. Record concerns in releaseGateReviews.`));
   const materialityBinding=promptRecord?.contextManifest?.comparisonMaterialityBinding;
   if([13,17,19].includes(stageNumber)&&expectedOperation==='COMPARE'){
     if(materialityBinding){
