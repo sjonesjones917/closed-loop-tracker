@@ -1896,6 +1896,7 @@ function withdrawStageOneSuppliedInput(project,{artifactId,replacementArtifactId
   const entered=project.projectData.userEntered||(project.projectData.userEntered={}),event=addHistory(project,'STAGE_ONE_SUPPLIED_INPUT_WITHDRAWN',{stage:1,artifactId,replacementArtifactId,reason,operatorLabel,identityAssurance:'SELF_ASSERTED'}),change={schema:'closed-loop-supplied-input-change/1',action:'WITHDRAW',artifactId,filename:original.filename,sha256:original.sha256,replacementArtifactId,reason,operatorLabel,historyEventId:event.eventId};
   entered.suppliedInputChanges=[...safe(entered.suppliedInputChanges),change];
   for(const key of ['suppliedArtifactFiles','suppliedArtifactText']){entered[key]={...(entered[key]||{})};delete entered[key][artifactId];}
+  if(entered.suppliedArchiveMembers&&Object.hasOwn(entered.suppliedArchiveMembers,artifactId)){entered.suppliedArchiveMembers={...entered.suppliedArchiveMembers};delete entered.suppliedArchiveMembers[artifactId];}
   project.stages[1].authorizedFiles=safe(project.stages[1].authorizedFiles).filter(item=>String(item?.artifactId||item?.id||'')!==artifactId);
   const version=recordHumanInputVersion(project,['STAGE_01_SUPPLIED_ARTIFACTS','STAGE_01_SUPPLIED_INPUT_CHANGES'],operatorLabel);
   // A project created through supported import may not have an earlier input
@@ -1920,12 +1921,28 @@ function suppliedTextSubdivision(project,artifactId,sha256,byteSize){
   const valid=new TextEncoder().encode(source.text).length===byteSize&&hash.sha256Text(source.text)===sha256;
   verifiedIntakeText.set(source,{text:source.text,sha256,byteSize,valid});return valid?source.text:null;
 }
-function appendSuppliedTextUnits(units,text,{artifactId,filename,inputVersion}){
+// A supplied ZIP's member listing is recorded at attach time. Only a listing bound to
+// the archive's exact stored identity subdivides it; a project without one derives
+// exactly as before.
+const SUPPLIED_ARCHIVE_LISTING_SCHEMA='closed-loop-supplied-archive-members/1',SUPPLIED_ARCHIVE_UNIT_MEMBER_KINDS=['FILE','NESTED_ARCHIVE'];
+function suppliedArchiveListing(project,artifactId,sha256,byteSize){
+  const listing=project.projectData.userEntered?.suppliedArchiveMembers?.[artifactId];
+  if(!listing||listing.schema!==SUPPLIED_ARCHIVE_LISTING_SCHEMA||String(listing.archiveSha256||'')!==sha256||Number(listing.archiveByteSize)!==byteSize||!['ENUMERATED','BLOCKED'].includes(listing.status))return null;
+  return listing;
+}
+function suppliedArchiveMemberText(member){
+  const text=member?.text;if(typeof text!=='string')return null;
+  const prior=verifiedIntakeText.get(member);
+  if(prior&&prior.text===text&&prior.sha256===member.sha256&&prior.byteSize===member.byteSize)return prior.valid?text:null;
+  const valid=new TextEncoder().encode(text).length===Number(member.byteSize)&&hash.sha256Text(text)===String(member.sha256||'');
+  verifiedIntakeText.set(member,{text,sha256:member.sha256,byteSize:member.byteSize,valid});return valid?text:null;
+}
+function appendSuppliedTextUnits(units,text,{artifactId,filename,inputVersion,locationPrefix=`artifact.${artifactId}`,kind='SUPPLIED_MATERIAL_CONTENT',labelPrefix=filename,extra={}}){
   let page=1,line=1;
   for(const rawValueText of text.match(/[^\r\n\f]*(?:\r\n|\r|\n|\f|$)/g)||[]){
     if(rawValueText==='')continue;
-    const sourceLocation=`artifact.${artifactId}#page=${page}&line=${line}`,rawValueSha256=hash.sha256Value(rawValueText),kind='SUPPLIED_MATERIAL_CONTENT',unitId=`INPUT-UNIT-${hash.sha256Value({inputVersion,kind,sourceLocation,rawValueSha256}).slice(0,20).toUpperCase()}`;
-    units.push({unitId,kind,sourceLocation,label:`${filename}, page ${page}, line ${line}`,rawValueSha256,rawValueText,artifactId});
+    const sourceLocation=`${locationPrefix}#page=${page}&line=${line}`,rawValueSha256=hash.sha256Value(rawValueText),unitId=`INPUT-UNIT-${hash.sha256Value({inputVersion,kind,sourceLocation,rawValueSha256}).slice(0,20).toUpperCase()}`;
+    units.push({unitId,kind,sourceLocation,label:`${labelPrefix}, page ${page}, line ${line}`,rawValueSha256,rawValueText,artifactId,...extra});
     if(rawValueText.endsWith('\f')){page++;line=1;}else line++;
   }
 }
@@ -1933,7 +1950,7 @@ function intakeCoverageManifest(project){
   project=stageContext(project,core.STAGES[0].number);ensureShape(project);const inputVersion=project.job.CURRENT_INPUT_VERSION||'UNKNOWN',units=[];
   for(const [name,definition] of Object.entries(schema.JOB_FIELDS||{})){if(!['HUMAN','HUMAN_DECISION'].includes(definition?.producer))continue;enumerateInputLeaves(project.job[name],`job.${name}`,definition.producer==='HUMAN'?'JOB_FIELD':'HUMAN_DECISION',name,units,{inputVersion});}
   const mirroredUserEnteredKeys=new Set([
-    'objective','suppliedMaterials','requiredOutputFormat','deadlineOrTemporalScope','desiredSourceCount','knownAuthorities','availableTools','prohibitedActions','explicitRequirements','suppliedArtifactFiles','suppliedArtifactText',
+    'objective','suppliedMaterials','requiredOutputFormat','deadlineOrTemporalScope','desiredSourceCount','knownAuthorities','availableTools','prohibitedActions','explicitRequirements','suppliedArtifactFiles','suppliedArtifactText','suppliedArchiveMembers',
     ...Object.entries(schema.JOB_FIELDS||{}).filter(([,definition])=>['HUMAN','HUMAN_DECISION'].includes(definition?.producer)).map(([name])=>name)
   ]);
   const nonMirroredUserEntered=Object.fromEntries(Object.entries(project.projectData.userEntered||{}).filter(([key])=>!mirroredUserEnteredKeys.has(key)));
@@ -1943,10 +1960,19 @@ function intakeCoverageManifest(project){
   const stageOneArtifacts=stageOneInputArtifacts(project);
   for(const artifact of stageOneArtifacts){
     const artifactId=recordId(artifact,'artifacts'),filename=String(recordValue(artifact,'FILENAME')||artifactId),sha256=String(recordValue(artifact,'SHA256')||''),byteSize=Number(recordValue(artifact,'BYTE_SIZE')||0),availability=String(recordValue(artifact,'AVAILABILITY')||'UNKNOWN'),includedInHandoff=stageOneSelected.has(artifactId),sourceLocation=`artifact.${artifactId}`;
-    const text=suppliedTextSubdivision(project,artifactId,sha256,byteSize),mechanicallyCountablePages=text===null?null:text.split('\f').length,unitizationBasis=text===null?'WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION':'VERIFIED_UTF8_PHYSICAL_LINES';
+    const listing=suppliedArchiveListing(project,artifactId,sha256,byteSize),text=suppliedTextSubdivision(project,artifactId,sha256,byteSize),mechanicallyCountablePages=text===null?null:text.split('\f').length,unitizationBasis=listing?(listing.status==='ENUMERATED'?'ZIP_MEMBERS_ENUMERATED':'ZIP_STRUCTURE_BLOCKED'):text===null?'WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION':'VERIFIED_UTF8_PHYSICAL_LINES';
     const rawValueText=JSON.stringify({artifactId,filename,sha256,byteSize,availability,includedInHandoff,unitizationBasis,mechanicallyCountablePages}),rawValueSha256=hash.sha256Value(rawValueText),unitId=`INPUT-UNIT-${hash.sha256Value({inputVersion,kind:'SUPPLIED_MATERIAL',sourceLocation,rawValueSha256}).slice(0,20).toUpperCase()}`;
     units.push({unitId,kind:'SUPPLIED_MATERIAL',sourceLocation,label:`Supplied material ${filename}`,rawValueSha256,rawValueText,artifactId,filename,artifactSha256:sha256,byteSize,availability,includedInHandoff,unitizationBasis,mechanicallyCountablePages});
     if(text!==null)appendSuppliedTextUnits(units,text,{artifactId,filename,inputVersion});
+    // Each listed file member is its own accounted unit; directories and platform
+    // metadata are listed structure without content and carry no unit.
+    if(listing?.status==='ENUMERATED')for(const member of safe(listing.members)){
+      if(!SUPPLIED_ARCHIVE_UNIT_MEMBER_KINDS.includes(member?.kind))continue;
+      const memberIndex=Number(member.index),memberPath=String(member.canonicalPath||''),memberText=member.kind==='FILE'?suppliedArchiveMemberText(member):null,memberPages=memberText===null?null:memberText.split('\f').length,memberBasis=memberText===null?'WHOLE_FILE_NO_MECHANICALLY_AVAILABLE_SUBDIVISION':'VERIFIED_UTF8_PHYSICAL_LINES',memberLocation=`${sourceLocation}/member.${memberIndex}`;
+      const memberRaw=JSON.stringify({archiveArtifactId:artifactId,index:memberIndex,rawFilename:String(member.rawFilename||''),canonicalPath:memberPath,byteSize:Number(member.byteSize),sha256:String(member.sha256||''),crc32:Number(member.crc32),compressionMethod:Number(member.compressionMethod),kind:member.kind,unitizationBasis:memberBasis,mechanicallyCountablePages:memberPages}),memberSha256=hash.sha256Value(memberRaw),memberUnitId=`INPUT-UNIT-${hash.sha256Value({inputVersion,kind:'SUPPLIED_ARCHIVE_MEMBER',sourceLocation:memberLocation,rawValueSha256:memberSha256}).slice(0,20).toUpperCase()}`;
+      units.push({unitId:memberUnitId,kind:'SUPPLIED_ARCHIVE_MEMBER',sourceLocation:memberLocation,label:`Member ${memberPath} of ${filename}`,rawValueSha256:memberSha256,rawValueText:memberRaw,artifactId,filename,memberIndex,memberPath,memberKind:member.kind,byteSize:Number(member.byteSize),unitizationBasis:memberBasis,mechanicallyCountablePages:memberPages});
+      if(memberText!==null)appendSuppliedTextUnits(units,memberText,{artifactId,filename,inputVersion,locationPrefix:memberLocation,kind:'SUPPLIED_ARCHIVE_MEMBER_CONTENT',labelPrefix:`${filename} member ${memberPath}`,extra:{memberIndex}});
+    }
   }
   const seen=new Set(),deduped=[];for(const unit of units){const key=`${unit.sourceLocation}|${unit.rawValueSha256}`;if(seen.has(key))continue;seen.add(key);deduped.push(unit);}const base={schema:'closed-loop-intake-manifest/1',rawUnitizationVersion:schema.RAW_UNITIZATION_CONTRACT.version,inputVersion,units:deduped,unitCount:deduped.length};return {...base,manifestSha256:hash.sha256Value(base)};
 }
@@ -1983,7 +2009,7 @@ function omissionChallengeTriggers(project,stage,operation){
   const number=Number(stage),triggers=[];if(!schema.SEMANTIC_STAGE_OPERATIONS[number]?.authorOperations.includes(String(operation||'COMPLETE')))return triggers;
   if(number===1){
     const dispositions=new Map(safe(parseCapturedInputSet(project).units).map(unit=>[String(unit?.sourceUnitId||''),unit?.disposition])),units=intakeCoverageManifest(project).units,excludedBytes=new Map();
-    for(const file of units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL'&&Number(unit.byteSize||0)>0)){const content=units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL_CONTENT'&&unit.artifactId===file.artifactId),excluded=(content.length?content:[file]).every(unit=>dispositions.get(String(unit.unitId))==='NO_PROJECT_RELEVANT_INFORMATION'),bytes=String(file.artifactSha256||file.artifactId);excludedBytes.set(bytes,(excludedBytes.get(bytes)??true)&&excluded);}
+    for(const file of units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL'&&Number(unit.byteSize||0)>0)){const content=[...units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL_CONTENT'&&unit.artifactId===file.artifactId),...units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER'&&unit.artifactId===file.artifactId).flatMap(member=>{const lines=units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER_CONTENT'&&unit.artifactId===file.artifactId&&unit.memberIndex===member.memberIndex);return lines.length?lines:[member];})],excluded=(content.length?content:[file]).every(unit=>dispositions.get(String(unit.unitId))==='NO_PROJECT_RELEVANT_INFORMATION'),bytes=String(file.artifactSha256||file.artifactId);excludedBytes.set(bytes,(excludedBytes.get(bytes)??true)&&excluded);}
     if([...excludedBytes.values()].some(Boolean))triggers.push('SUPPLIED_FILE_WITHOUT_PROJECT_RELEVANT_INFORMATION');
   }
   if(number===3&&recordsForCurrentScope(project,'sourceConflicts').length)triggers.push('CONFLICTING_PROVISIONS');
@@ -2039,7 +2065,7 @@ function evaluateIntakeAccounting(project,{capture,onReason=null,onShapeIssue=nu
 function semanticLeaves(value,emit,path='value'){if(value===undefined||value===null)return;if(typeof value==='string'){const lines=value.replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n');for(const [index,line] of lines.entries())if(line.trim())emit(line,lines.length>1?`${path}#line=${index+1}`:path);return;}if(Array.isArray(value)){value.forEach((item,index)=>semanticLeaves(item,emit,`${path}[${index}]`));return;}if(typeof value==='object'){for(const key of Object.keys(value).sort())semanticLeaves(value[key],emit,`${path}.${key}`);return;}emit(String(value),path);}
 function obligationManifest(project){
   ensureShape(project);const inputVersion=project.job.CURRENT_INPUT_VERSION||'UNKNOWN',sourceSetVersion=project.job.CURRENT_SOURCE_SET_VERSION||null,items=[];const add=(text,origin,provenance,sourceIdentity=null,evidenceRefs=[],classification='UNCLASSIFIED')=>{const value=String(text??'');if(!value.trim())return;const obligationId=`OBLIGATION-${hash.withCanonicalDigestScope(null,()=>hash.sha256Value({origin,provenance,text:value})).slice(0,20).toUpperCase()}`;items.push({obligationId,text:value,origin,classification,provenance:clone(provenance),sourceIdentity:sourceIdentity||null,evidenceRefs:[...new Set(safe(evidenceRefs).map(String))]});};
-  const directHumanIntake=intakeCoverageManifest(project);for(const unit of safe(directHumanIntake.units)){if(['SUPPLIED_MATERIAL','SUPPLIED_MATERIAL_CONTENT'].includes(String(unit?.kind||'').toUpperCase()))continue;add(unit?.rawValueText,'CURRENT_USER_JOB_INPUT',{sourceUnitId:String(unit?.unitId||'UNKNOWN'),sourceLocation:String(unit?.sourceLocation||'UNKNOWN'),rawValueSha256:String(unit?.rawValueSha256||''),inputVersion},null,[],'HUMAN_AUTHORITY_RAW');}
+  const directHumanIntake=intakeCoverageManifest(project);for(const unit of safe(directHumanIntake.units)){if(['SUPPLIED_MATERIAL','SUPPLIED_MATERIAL_CONTENT','SUPPLIED_ARCHIVE_MEMBER','SUPPLIED_ARCHIVE_MEMBER_CONTENT'].includes(String(unit?.kind||'').toUpperCase()))continue;add(unit?.rawValueText,'CURRENT_USER_JOB_INPUT',{sourceUnitId:String(unit?.unitId||'UNKNOWN'),sourceLocation:String(unit?.sourceLocation||'UNKNOWN'),rawValueSha256:String(unit?.rawValueSha256||''),inputVersion},null,[],'HUMAN_AUTHORITY_RAW');}
   const capture=parseCapturedInputSet(project);for(const unit of safe(capture.units))for(const [index,statement] of safe(unit?.extractedStatements).entries())add(statement?.text,'STAGE01_CAPTURED_HUMAN_AUTHORITY',{sourceUnitId:String(unit?.sourceUnitId||'UNKNOWN'),statementKey:String(statement?.statementKey||index+1),inputVersion},null,[],String(statement?.statementClass||'UNCLASSIFIED').toUpperCase());
   const stageOne=project.stages?.[1]?.agentData||project.stages?.[1]?.acceptedData||{};for(const field of ['EXACT_DELIVERABLE_REQUESTED','ASSUMPTIONS','UNKNOWN_INFORMATION'])semanticLeaves(stageOne[field],(text,location)=>add(text,'STAGE01_ACCEPTED_JOB_DEFINITION',{field,location,inputVersion}),null,[],'STAGE01_JOB_DEFINITION');
   const stageThree=project.stages?.[3]?.agentData||project.stages?.[3]?.acceptedData||{};for(const field of ['EXCEPTIONS_AND_EDGE_CONDITIONS','CONFLICTING_OR_INVALIDATING_MATERIAL','RESEARCH_GAPS_AND_BLOCKERS'])semanticLeaves(stageThree[field],(text,location)=>add(text,'STAGE03_ACCEPTED_RESEARCH_SUMMARY',{field,location,sourceSetVersion}),null,[],'STAGE03_RESEARCH_SUMMARY');
@@ -2220,7 +2246,7 @@ function inputVersionForStage(project,stage){return inputSnapshotForStage(projec
 
 function recordHumanInputVersion(project,changedFields,operator='HUMAN_OPERATOR'){
   ensureShape(project);
-  const payload={...Object.fromEntries(schema.HUMAN_INTAKE_FIELDS.map(name=>[name,project.job[name]??''])),clarifications:clone(project.projectData.userEntered?.clarifications||[]),suppliedArtifactFiles:clone(project.projectData.userEntered?.suppliedArtifactFiles||{}),suppliedArtifactText:clone(project.projectData.userEntered?.suppliedArtifactText||{}),...(safe(project.projectData.userEntered?.suppliedInputChanges).length?{suppliedInputChanges:clone(project.projectData.userEntered.suppliedInputChanges)}:{})};
+  const payload={...Object.fromEntries(schema.HUMAN_INTAKE_FIELDS.map(name=>[name,project.job[name]??''])),clarifications:clone(project.projectData.userEntered?.clarifications||[]),suppliedArtifactFiles:clone(project.projectData.userEntered?.suppliedArtifactFiles||{}),suppliedArtifactText:clone(project.projectData.userEntered?.suppliedArtifactText||{}),...(safe(project.projectData.userEntered?.suppliedInputChanges).length?{suppliedInputChanges:clone(project.projectData.userEntered.suppliedInputChanges)}:{}),...(Object.keys(project.projectData.userEntered?.suppliedArchiveMembers||{}).length?{suppliedArchiveMembers:clone(project.projectData.userEntered.suppliedArchiveMembers)}:{})};
   const stageInputs=Object.fromEntries(core.STAGES.map(stage=>[stage.number,clone(project.stages?.[stage.number]?.humanData||{})]).filter(([,fields])=>Object.keys(fields).length));if(Object.keys(stageInputs).length)payload.stageInputs=stageInputs;
   const sha256=hash.sha256Value(payload);
   const latest=safe(project.projectData.inputVersions).at(-1);
@@ -3247,7 +3273,7 @@ function stageContext(project,stage){
   context.release={gateState:'',auditedDraft:[],releaseDraft:[],comparisons:[],authorization:'NOT AUTHORIZED',authorizedArtifactIds:[]};
   const input={...project.projectData?.userEntered};if(Array.isArray(input.clarifications))input.clarifications=input.clarifications.filter(row=>permitted(row,'humanInputAnswers'));
   const artifactIds=new Set(safe(context.projectData.artifacts).map(row=>recordId(row,'artifacts')));
-  for(const key of ['suppliedArtifactFiles','suppliedArtifactText'])if(input[key])input[key]=Object.fromEntries(Object.entries(input[key]).filter(([id,row])=>artifactIds.has(String(row.artifactId||id))));
+  for(const key of ['suppliedArtifactFiles','suppliedArtifactText','suppliedArchiveMembers'])if(input[key])input[key]=Object.fromEntries(Object.entries(input[key]).filter(([id,row])=>artifactIds.has(String(row.artifactId||id))));
   context.projectData.userEntered=input;
   for(const key of Object.keys(context.job))if(referencesBlocked(context.job[key]))context.job[key]=null;
   // Scope follows the selected stage's applicable iteration and material. It
@@ -4568,14 +4594,17 @@ function semanticStageReviewState(p,n){
     try{const raw=fv(record,'CONTENT');if(typeof raw!=='string')return false;const parsed=JSON.parse(raw);return schema.obligationDispositionShapeIssues(parsed).length===0&&parsed.disposition==='inapplicable';}catch{return false;}
   })))requested.add('DISPOSITION_CHALLENGE');
   if(n===1&&author){
-    const manifest=e0.intakeCoverageManifest(p),supplied=manifest.units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL'),limits=schema.SEMANTIC_CHALLENGE_LIMITS;
+    const manifest=e0.intakeCoverageManifest(p),supplied=manifest.units.filter(unit=>unit.kind==='SUPPLIED_MATERIAL'),members=manifest.units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER'),limits=schema.SEMANTIC_CHALLENGE_LIMITS;
     const artifacts=new Map(e0.records(p,'artifacts').map(record=>[rid(record,'artifacts'),record]));
     const isTextOrDocument=unit=>{
       if(unit.unitizationBasis==='VERIFIED_UTF8_PHYSICAL_LINES')return true;
       const record=artifacts.get(unit.artifactId),mediaType=String(fv(record,'TYPE')||'').split(';')[0].trim().toLowerCase();
       return mediaType.startsWith('text/')||/^(application\/(pdf|json|xml|rtf|msword|vnd\.ms-(word|excel|powerpoint).*|vnd\.openxmlformats-officedocument\..*|vnd\.oasis\.opendocument\..*))$/.test(mediaType)||/\.(txt|md|csv|tsv|json|xml|html?|rtf|pdf|docx?|xlsx?|pptx?|odt|ods|odp)$/i.test(unit.filename);
     };
-    if(supplied.length>limits.maxSuppliedFiles||supplied.reduce((sum,unit)=>sum+(unit.mechanicallyCountablePages||0),0)>limits.maxMechanicallyCountablePages||manifest.unitCount>limits.maxRawUnits||supplied.reduce((sum,unit)=>sum+unit.byteSize,0)>limits.maxAggregateSuppliedBytes||supplied.some(unit=>isTextOrDocument(unit)&&unit.byteSize>limits.maxTextOrDocumentBytes))requested.add('SEMANTIC_CHALLENGE');
+    // The archive and each listed file member count once (L483); a listing that
+    // could not be read, or a nested archive, is blocked material (L420).
+    const memberIsTextOrDocument=unit=>unit.unitizationBasis==='VERIFIED_UTF8_PHYSICAL_LINES'||/\.(txt|md|csv|tsv|json|xml|html?|rtf|pdf|docx?|xlsx?|pptx?|odt|ods|odp)$/i.test(unit.memberPath);
+    if(supplied.length+members.length>limits.maxSuppliedFiles||[...supplied,...members].reduce((sum,unit)=>sum+(unit.mechanicallyCountablePages||0),0)>limits.maxMechanicallyCountablePages||manifest.unitCount>limits.maxRawUnits||[...supplied,...members].reduce((sum,unit)=>sum+unit.byteSize,0)>limits.maxAggregateSuppliedBytes||supplied.some(unit=>isTextOrDocument(unit)&&unit.byteSize>limits.maxTextOrDocumentBytes)||members.some(unit=>memberIsTextOrDocument(unit)&&unit.byteSize>limits.maxTextOrDocumentBytes)||supplied.some(unit=>unit.unitizationBasis==='ZIP_STRUCTURE_BLOCKED')||members.some(unit=>unit.memberKind==='NESTED_ARCHIVE'))requested.add('SEMANTIC_CHALLENGE');
   }
   const findings=[...scoped(p,'semanticReviews'),...scoped(p,'semanticChallenges')].filter(r=>Number(r.stage)===n),negative=findings.filter(r=>String(fv(r,r.fields?.DISPOSITION!==undefined?'DISPOSITION':'RESULT')||'')!=='ACCEPTED');
   const invalid=negative.some(r=>!schema.SEMANTIC_REVIEW_RESULT_VALUES.includes(String(fv(r,r.fields?.DISPOSITION!==undefined?'DISPOSITION':'RESULT')||'')));

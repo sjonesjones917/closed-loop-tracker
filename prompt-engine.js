@@ -888,7 +888,7 @@ function buildSemanticReviewBinding(stage,state,operation,options={}){
 }
 function promptDisclosureSources(state,stage,contextManifest){
   const ids=new Set(),artifacts=safe(state.projectData?.artifacts),byId=new Map(artifacts.map(record=>[recordId(record,'artifacts'),record]));
-  if(stage===1)for(const unit of safe(contextManifest.intakeCoverageManifest?.units))if(unit.kind==='SUPPLIED_MATERIAL_CONTENT'&&unit.artifactId)ids.add(unit.artifactId);
+  if(stage===1)for(const unit of safe(contextManifest.intakeCoverageManifest?.units))if(['SUPPLIED_MATERIAL_CONTENT','SUPPLIED_ARCHIVE_MEMBER_CONTENT'].includes(unit.kind)&&unit.artifactId)ids.add(unit.artifactId);
   // This mirrors the producer's actual accepted-intake carrier. Independent
   // final reviewers receive a narrow governing projection, not this capture.
   if(stage!==1&&![12,23,24].includes(stage)&&independentRunContextRole(stage,contextManifest.operation)!=='VERIFICATION'){

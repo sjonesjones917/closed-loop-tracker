@@ -189,7 +189,15 @@ const challengeCases=[
   {id:'pages-over',count:1,pages:101,required:true},
   {id:'aggregate-pages-over',count:2,pages:51,required:true},
   {id:'raw-units-at',count:0,rawUnits:500,required:false},
-  {id:'raw-units-over',count:0,rawUnits:501,required:true}
+  {id:'raw-units-over',count:0,rawUnits:501,required:true},
+  // Amendment C1 and L483: the archive and each listed file member count once; directories and platform
+  // metadata do not count. A ZIP that could not be listed, or one holding a nested archive, is blocked
+  // material and always requires the independent challenge (L420).
+  {id:'zip-members-at',count:0,archive:{files:19,directories:3,platform:4},required:false},
+  {id:'zip-members-over',count:0,archive:{files:20},required:true},
+  {id:'zip-members-with-files-over',count:10,archive:{files:10},required:true},
+  {id:'zip-structure-blocked',count:0,archive:{blocked:true},required:true},
+  {id:'zip-nested-archive',count:0,archive:{files:1,nested:true},required:true}
 ];
 for(const testCase of challengeCases){
   const {id,count,required}=testCase;
@@ -201,6 +209,15 @@ for(const testCase of challengeCases){
     const text=testCase.storedText?'a'.repeat(testCase.byteSize):testCase.pages?Array.from({length:testCase.pages},(_,page)=>'File '+index+', page '+(page+1)).join('\f'):'Statement '+index,bytes=new TextEncoder().encode(text),artifactId=artifactFixtureId(engine,project,'count-'+index);
     members.push({stage:1,artifactId,filename:'input-'+index+(testCase.extension||(testCase.mediaType?'.bin':'.txt')),mediaType:testCase.mediaType||'text/plain',byteSize:testCase.byteSize===undefined?bytes.length:testCase.byteSize+(testCase.extraByte&&index===0?1:0),sha256:await hash.sha256Bytes(bytes),role:'HUMAN_INPUT'});
     if(testCase.pages||testCase.storedText){project.projectData.userEntered.suppliedArtifactText??={};project.projectData.userEntered.suppliedArtifactText[artifactId]={...members.at(-1),text};}
+  }
+  if(testCase.archive){
+    const {files=0,directories=0,platform=0,nested=false,blocked=false}=testCase.archive,archiveBytes=new TextEncoder().encode('Archive bytes '+id),artifactId=artifactFixtureId(engine,project,'archive-'+id),rows=[],row=(path,kind,text='')=>rows.push({index:rows.length,rawFilename:path,canonicalPath:path,byteSize:new TextEncoder().encode(text).length,sha256:hash.sha256Text(text),crc32:0,compressionMethod:0,kind,...(kind==='FILE'?{text}:{})});
+    for(let index=0;index<directories;index++)row('folder-'+index+'/','DIRECTORY');
+    for(let index=0;index<platform;index++)row('__MACOSX/._member-'+index+'.txt','PLATFORM_METADATA','resource fork '+index);
+    if(nested)row('inner.zip','NESTED_ARCHIVE','PK nested archive bytes');
+    for(let index=0;index<files;index++)row('member-'+index+'.txt','FILE','Member statement '+index+'\n');
+    members.push({stage:1,artifactId,filename:'bundle-'+id+'.zip',mediaType:'application/zip',byteSize:archiveBytes.length,sha256:await hash.sha256Bytes(archiveBytes),role:'HUMAN_INPUT'});
+    project.projectData.userEntered.suppliedArchiveMembers={[artifactId]:{schema:'closed-loop-supplied-archive-members/1',parserVersion:'closed-loop-inbound-zip/1',archiveSha256:members.at(-1).sha256,archiveByteSize:archiveBytes.length,status:blocked?'BLOCKED':'ENUMERATED',...(blocked?{blockedCode:'INBOUND_ARCHIVE_CRC_MISMATCH'}:{}),members:blocked?[]:rows}};
   }
   engine.registerArtifactBytesBatch(project,members);
   project.stages[1].authorizedFiles=members.map(({artifactId})=>({artifactId}));
@@ -236,6 +253,7 @@ for(const testCase of challengeCases){
     engine.recordStageConfirmation(project,1,true,'The reviewed intake matches the supplied intent.','COUNT_BOUNDARY_FIXTURE',{acceptedChangeId:acceptedReview.acceptedChange.changeId,inputVersion:project.job.CURRENT_INPUT_VERSION});
     assert(engine.gate(1,project).complete,'FILE_CHALLENGE_COMPLETION_ORACLE: a current accepted independent review must close the challenge.');
   }
+  if(testCase.archive){const listed=engine.intakeCoverageManifest(project).units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER').length;assert(listed===(testCase.archive.blocked?0:(testCase.archive.files||0)+(testCase.archive.nested?1:0)),'ZIP_CHALLENGE_MEMBER_UNITS_ORACLE: '+id);}
   fileChallengeCases.push({id,count,required,complete:gate.complete,result:'PASS'});
 }
 // Specification 6.5A: "A material uncovered unit, broad exclusion, INACCESSIBLE_OR_BLOCKED material, material
