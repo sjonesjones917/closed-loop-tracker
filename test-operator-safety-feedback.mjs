@@ -21,8 +21,13 @@ const RUNTIME_SOURCE_NAMES=Object.freeze(['workbook.js','hash.js','workflow-sche
 export async function verifyOperatorSafetyFeedback({appSource=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8'),promptSource=fs.readFileSync(process.env.PROMPT_SOURCE||'prompt-engine.js','utf8'),withPanelFaults=false}={}){
  const names=RUNTIME_SOURCE_NAMES,sourceOverrides=Object.fromEntries(names.map(file=>[file,fs.readFileSync(file,'utf8')])),cases=[];
  sourceOverrides['prompt-engine.js']=promptSource;
+ // One seeded Stage 01 job serves the missing-evidence response below and the Stage 01 summary panel response: each
+ // response is staged, captured and prepared on its own from the seeded project, which neither changes (asserted
+ // before the panels use it), so the costly seeding is paid once per run.
+ const stageOneRuntime=projectStoreRuntime({sourceOverrides}),stageOneSeed=await createStageOneIngestionFixture(stageOneRuntime);
+ const seedDigest=()=>sha(JSON.stringify([stageOneSeed.p,stageOneSeed.prompt,stageOneSeed.manifest])),seededDigest=seedDigest();
  {
-  const r=projectStoreRuntime({sourceOverrides}),f=await createStageOneIngestionFixture(r),slot=f.manifest.attachmentSlots.find(row=>row.role==='SUPPORTING_EVIDENCE');assert(slot);
+  const r=stageOneRuntime,f=stageOneSeed,slot=f.manifest.attachmentSlots.find(row=>row.role==='SUPPORTING_EVIDENCE');assert(slot);
   const bytes=Buffer.from('Exact required returned evidence.'),envelope=stageOneResponseEnvelope(r,f.p,f.prompt);envelope.attachments=[{temporaryKey:'support',attachmentSlotId:slot.attachmentSlotId,role:slot.role,filename:'exact-evidence.txt',mediaType:'text/plain',byteSize:bytes.length,sha256:sha(bytes),required:true}];envelope.evidence[0].attachmentRef={tempKey:'support'};
   const text=JSON.stringify(envelope),staged=await r.store.stageResponseFile({jobId:f.p.job.JOB_ID,stage:1,blob:new Blob([text],{type:'application/json'}),rawFilename:'response.json',mediaType:'application/json',promptIdentity:f.manifest.promptIdentity,packageId:f.manifest.packageId,operationReservationId:f.manifest.operationReservationId,challengeNonce:f.manifest.challengeNonce}),raw=r.ingestion.captureRaw(f.p,{stage:1,text,promptRecord:f.prompt,transport:{...staged,authority:'AUTHORITATIVE_RESPONSE_FILE'}}),prepared=r.ingestion.prepareCaptured(raw.project,{rawResponseId:raw.rawRecord.rawResponseId});
   assert.equal(prepared.validation.valid,false);assert(prepared.validation.issues.some(row=>row.code==='MISSING_REQUIRED_ATTACHMENT'),'MISSING_ATTACHMENT_INTENDED_BOUNDARY_ORACLE');
@@ -40,7 +45,8 @@ export async function verifyOperatorSafetyFeedback({appSource=fs.readFileSync(pr
   for(const value of vectors){const html=ui.field('Imported extension value',value);assert.doesNotMatch(html,/<script|<img|<a\b|<style|<[^>]+\s(?:onclick|onerror|style|href)=/i,'UNTRUSTED_LITERAL_RENDER_ORACLE');assert(html.includes('&lt;')||html.includes('&quot;'),'UNTRUSTED_LITERAL_RENDER_ORACLE');const details=ui.details('Preserved imported text',value,true),id=details.match(/data-detail-id="(\d+)"/)[1],body={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null,replaceChildren(){this.innerHTML='';}},node={dataset:{detailId:id},querySelector:()=>body};ui.renderDetail(node);assert.doesNotMatch(body.innerHTML,/<script|<img|<a\b|<style|<[^>]+\s(?:onclick|onerror|style|href)=/i,'UNTRUSTED_DISCLOSURE_RENDER_ORACLE');}
   // A list disclosure shows its item count under the same boundary. A stored value that is not an array (for example a
   // retained or imported gate-reason list that carries its own "length") is shown as text in the summary, never as markup.
-  const listSummary=source=>{const bound=bindUI(projectStoreRuntime({sourceOverrides}),source,r.core.createBlankState('SYNTHETIC-UNTRUSTED-LIST'));
+  // Both list renderings (the application and its restored fault) bind afresh into one runtime of their own.
+  const listRuntime=projectStoreRuntime({sourceOverrides}),listSummary=source=>{const bound=bindUI(listRuntime,source,r.core.createBlankState('SYNTHETIC-UNTRUSTED-LIST'));
    for(const value of vectors){const html=bound.ui.details('Completion gate is not satisfied.',{length:value},false,null,true);assert.doesNotMatch(html,/<script|<img|<a\b|<style|<[^>]+\s(?:onclick|onerror|style|href)=/i,'UNTRUSTED_LIST_COUNT_RENDER_ORACLE');assert(html.includes('&lt;')||html.includes('&quot;'),'UNTRUSTED_LIST_COUNT_RENDER_ORACLE');}
    assert.match(bound.ui.details('Completion gate is not satisfied.',['first','second'],false,null,true),/<span>2<\/span>/,'UNTRUSTED_LIST_COUNT_RENDER_ORACLE: an ordinary list keeps its count');};
   listSummary(appSource);
@@ -63,7 +69,8 @@ export async function verifyOperatorSafetyFeedback({appSource=fs.readFileSync(pr
   p.projectData.acceptedChanges[0].rawResponseId='';const unknown=checkFailure();assert.match(unknown.message,/lacks its actual operation reservation or raw response provenance/,'INDEPENDENCE_UNKNOWN_PROVENANCE_ORACLE');
   cases.push({caseId:'UI-INDEPENDENCE-BLOCKER-TYPED-AND-ACTIONABLE',result:'PASS',reusedExternalContextRejected:true,distinctRegisteredContextAccepted:true,missingAuthorProvenanceBlocked:true,technicalDetailsPreserved:true,boundary:'Actual prompt binding, independence evaluator and UI error reporter; synthetic provenance isolates the boundary, not a full Stage 26 or external-agent journey.'});
  }
- const panelRuntime=projectStoreRuntime({sourceOverrides});cases.push(...await verifyRecordAndResultPanels({appSource,sourceOverrides,runtime:panelRuntime}));
+ assert.equal(seedDigest(),seededDigest,'STAGE01_SHARED_SEED_UNCHANGED_ORACLE: the missing-evidence response changed the seeded Stage 01 job.');
+ const panelRuntime=stageOneRuntime;cases.push(...await verifyRecordAndResultPanels({appSource,sourceOverrides,runtime:panelRuntime,stageOneSeed}));
  // On request the panel faults run here, in the runtime the unfaulted panels just passed in.
  const panelFaultRows=withPanelFaults?await panelFaultOutcomes({appSource,sourceOverrides,runtime:panelRuntime}):null;
  return {schema:'closed-loop-operator-safety-feedback-check/1',passed:true,synthetic:true,actualBrowser:false,sourceSha256:{...Object.fromEntries(names.map(file=>[file,sha(sourceOverrides[file])])),'app-core.js':sha(appSource),'test-operator-safety-feedback.mjs':sha(fs.readFileSync(import.meta.filename))},...(panelFaultRows?{panelFaults:panelFaultRows}:{}),cases};
@@ -71,7 +78,8 @@ export async function verifyOperatorSafetyFeedback({appSource=fs.readFileSync(pr
 // Record and result panels. The panel cases share one prepared runtime: they read blank or fixture projects and bind
 // the application source afresh for each case, so the runtime set-up is paid once per run rather than once per case.
 const stageOneSummaryFixtures=new WeakMap();
-export async function verifyRecordAndResultPanels({appSource,sourceOverrides,runtime=projectStoreRuntime({sourceOverrides})}){
+// A caller may pass an unchanged seeded Stage 01 job of that runtime (stageOneSeed); otherwise one is seeded here.
+export async function verifyRecordAndResultPanels({appSource,sourceOverrides,runtime=projectStoreRuntime({sourceOverrides}),stageOneSeed=null}){
  const cases=[];
  // Record and result panels. A disclosure page is rendered through the production renderDetail together with every
  // record that page shows open, as wireDetails does in the browser; rows are read from the produced markup.
@@ -83,7 +91,7 @@ export async function verifyRecordAndResultPanels({appSource,sourceOverrides,run
   // each unit of the capture; the summary counts those, and Stage 01 keeps its summary-first review.
   // The prepared Stage 01 response depends on the runtime only, not on the application source, so it is prepared once per runtime.
   const r=runtime,{capture,statements,prepared}=stageOneSummaryFixtures.get(r)||stageOneSummaryFixtures.set(r,await (async()=>{
-  const f=await createStageOneIngestionFixture(r),envelope=stageOneResponseEnvelope(r,f.p,f.prompt),capture=JSON.parse(envelope.stageData.INPUT_SET_CONTENTS),first=capture.units[0];
+  const f=stageOneSeed??await createStageOneIngestionFixture(r),envelope=stageOneResponseEnvelope(r,f.p,f.prompt),capture=JSON.parse(envelope.stageData.INPUT_SET_CONTENTS),first=capture.units[0];
   first.extractedStatements.push(...['Second','Third'].map((ordinal,index)=>({statementKey:'statement-extra-'+(index+1),text:ordinal+' statement of the first unit.',statementClass:'FACT',sourceLocation:first.extractedStatements[0].sourceLocation})));
   envelope.stageData.INPUT_SET_CONTENTS=JSON.stringify(capture);
   const statements=capture.units.reduce((total,unit)=>total+unit.extractedStatements.length,0);assert(statements>capture.units.length,'STAGE01_PROPOSAL_SUMMARY_FIXTURE_ORACLE');
