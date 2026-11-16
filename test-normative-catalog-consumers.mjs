@@ -1725,6 +1725,7 @@ export function verifyProjection7ActivationCatalogConsumers(){
   'verification/deferred-definition-compatibility-legacy-fixture-20261005.json',
   'verification/deferred-definition-current-prerequisite-fixture-20261007.json',
   'verification/deferred-definition-current-prerequisite-fixture-20261016.json',
+  'verification/finished-project-expiry-fixture-20261116.json.gz',
   'verification/handoff-producer88-runtime-owner-fixture-20261011.json.gz',
   'verification/handoff-producer88-source-fixture-20261005.json',
   'verification/handoff-producer89-source-fixture-20261005.json',
@@ -1752,7 +1753,7 @@ export function verifyProjection7ActivationCatalogConsumers(){
 ];
  const declaredFixtures=[...new Set([...Object.values(verificationCatalog),...Object.values(browserVerificationCatalog)].flatMap(row=>row.sourceInputs||[]))].filter(path=>path.startsWith('verification/')).sort();assert.deepEqual(declaredFixtures,expectedFixtures,'PROJECTION7_ACTIVE_FIXTURE_POPULATION12_ORACLE');cases.push('active-fixture-population13-valid');
  const receiptSource=fs.readFileSync(new URL('./verify-executed-evidence.mjs',import.meta.url),'utf8'),first=receiptSource.indexOf('const stage15AuthorFixtureInput='),last=receiptSource.indexOf('const producerFixtureInputs=',first);assert(first>=0&&last>first,'PROJECTION7_EXISTING_RECEIPT_GUARD_OWNER');
- const actualGuard=new Function('assert','activeFixtureInputs','verificationCatalog',receiptSource.slice(first,last)+'return fixtureCatalogMutations;'),guardedMutants=actualGuard(assert,declaredFixtures,verificationCatalog);assert.equal(guardedMutants.length,30);for(const mutant of guardedMutants)cases.push('actual-fixture-guard:'+mutant.file+':'+mutant.mutation);for(const name of ['valid','missing-rejected','duplicate-rejected','wrong-path-rejected','wrong-owner-rejected'])cases.push('actual-fixture-stage15-owner-declaration:'+name);
+ const actualGuard=new Function('assert','activeFixtureInputs','verificationCatalog',receiptSource.slice(first,last)+'return fixtureCatalogMutations;'),guardedMutants=actualGuard(assert,declaredFixtures,verificationCatalog);assert.equal(guardedMutants.length,31);for(const mutant of guardedMutants)cases.push('actual-fixture-guard:'+mutant.file+':'+mutant.mutation);for(const name of ['valid','missing-rejected','duplicate-rejected','wrong-path-rejected','wrong-owner-rejected'])cases.push('actual-fixture-stage15-owner-declaration:'+name);
  for(const name of ['valid','missing-rejected','duplicate-rejected','wrong-path-rejected','wrong-owner-rejected'])cases.push('actual-fixture-scoped-clarification-owner-declaration:'+name);
  for(const name of ['valid','missing-rejected','duplicate-rejected','wrong-path-rejected','wrong-owner-rejected'])cases.push('actual-fixture-stage10-authentic-owner-declaration:'+name);
  for(const name of ['valid','missing-rejected','duplicate-rejected','wrong-path-rejected','wrong-owner-rejected'])cases.push('actual-fixture-historical-binding-owner-declaration:'+name);
