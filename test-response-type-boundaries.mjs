@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {projectStoreRuntime,bindAcceptanceUi} from './test-project-store-runtime.mjs';
 import {readStoreArchive} from './test-zip.mjs';
@@ -155,8 +156,8 @@ export async function verifyUndecodableResponseFileBoundary({appSource=fs.readFi
  if(only===null||only==='reselection-identity'){// Stored bytes that are gone: the message names the exact prior file and classes reselection as a file action.
   const section=name=>{const start=appSource.search(new RegExp('async function '+name+'\\(')),end=appSource.indexOf('\nasync function ',start+1);assert.ok(start>=0&&end>start,'RESELECTION_UI_OWNER: '+name);return appSource.slice(start,end);};
   const bytes=new TextEncoder().encode('{"selected":"bytes"}'),sha256=digest(bytes),fileAction='This is only a file action; nothing you entered has to be supplied again.';
-  const context=vm.createContext({safe:value=>Array.isArray(value)?value:[],current:{job:{JOB_ID:'JOB-RESELECTION'},activeStage:1},projectStore:{getArtifact:async()=>null},currentFileSelection:()=>({files:[{artifactId:'ABSENT-RESPONSE-SELECTION',filename:'response.json',byteSize:bytes.length,sha256}]})});
-  vm.runInContext(section('readFileSelection')+'\n'+section('reverifyReturnedFiles')+'\nglobalThis.readSavedSelection=readFileSelection;globalThis.reverifySavedReturnedFiles=reverifyReturnedFiles;',context,{filename:'app-core.js:reselection-messages'});
+  const context=createVerifierRuntime({safe:value=>Array.isArray(value)?value:[],current:{job:{JOB_ID:'JOB-RESELECTION'},activeStage:1},projectStore:{getArtifact:async()=>null},currentFileSelection:()=>({files:[{artifactId:'ABSENT-RESPONSE-SELECTION',filename:'response.json',byteSize:bytes.length,sha256}]})});
+  createVerifierRuntime.loadScript(context,section('readFileSelection')+'\n'+section('reverifyReturnedFiles')+'\nglobalThis.readSavedSelection=readFileSelection;globalThis.reverifySavedReturnedFiles=reverifyReturnedFiles;',{filename:'app-core.js:reselection-messages'});
   await assert.rejects(()=>context.readSavedSelection('response',1),error=>error.message===`The saved selection response.json (${bytes.length} bytes, SHA-256 ${sha256}) is missing or corrupt. Select that same original file again. ${fileAction}`,'RESELECTION_IDENTITY_ORACLE: a lost saved selection must be named by filename, size and digest');
   await assert.rejects(()=>context.reverifySavedReturnedFiles({files:[{attachmentSlotId:'SLOT-1',artifactId:'ABSENT-RETURNED-FILE',name:'report.txt',type:'text/plain',size:bytes.length,sha256}]}),error=>error.message===`Returned file report.txt (${bytes.length} bytes, SHA-256 ${sha256}) is missing or changed. Select the original bytes in its named slot. ${fileAction}`,'RESELECTION_IDENTITY_ORACLE: a lost returned file must be named by filename, size and digest');
   observations.push({caseId:'reselection-identity',byteSize:bytes.length,sha256,savedSelectionNamed:true,returnedFileNamed:true,classifiedAsFileAction:true});}
