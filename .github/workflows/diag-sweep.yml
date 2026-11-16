@@ -1,0 +1,115 @@
+name: Sweep every verifier on two trees (temporary, never a gate)
+
+# Runs only on this diagnostic branch. It runs each existing verifier file on its
+# own on GitHub's machines, once for the third fix batch and once for main, and
+# keeps going after a failure, so every difference between the two trees is seen
+# in one pass. Nothing is skipped or changed in the real pipeline. This is not a
+# required check and is never merged.
+on:
+  push:
+    branches: ['diag/batch3-sweep']
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: sweep ${{ matrix.code }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [batch3, main]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        include:
+          - code: batch3
+            sha: 3c4862c1ea9d19e9ec8139cbca975612eb36e787
+          - code: main
+            sha: aac97bb6b121229c514e54517076e256d0cffd79
+    env:
+      CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
+      CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
+      VERIFIER_CHILD_EVIDENCE_DIRECTORY: ${{ github.workspace }}/../clrt-verifier-children
+      STATIC_SITE_ROOT: _site
+      CLOSED_LOOP_BROWSER_SCOPE: LOCAL
+      BROWSER: /usr/bin/google-chrome
+      CLOSED_LOOP_BROWSER_SOURCE_COMMIT: ${{ matrix.sha }}
+      SHARDS: 16
+      SHARD: ${{ matrix.shard }}
+      CODE: ${{ matrix.code }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.3'
+      - name: Build the static application
+        env:
+          NODE_OPTIONS: --import ${{ github.workspace }}/verification-evidence-preload.mjs
+        run: node build-static-site.mjs --out _site --source-commit "${{ matrix.sha }}" --workflow-run "$GITHUB_RUN_ID"
+      - name: Run this shard's verifiers one by one
+        run: |
+          set +e
+          set -uo pipefail
+          mkdir -p /tmp/sweep/out
+          cat > /tmp/sweep/oracle.mjs <<'ORACLE'
+          // Observation only: name the catalog checks a verifier's own output does not satisfy.
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import {pathToFileURL} from 'node:url';
+          const [tree, suite, file] = process.argv.slice(2);
+          process.chdir(tree);
+          let line = 'n/a';
+          try {
+            const catalog = await import(pathToFileURL(path.join(tree, 'verification-evidence-catalog.mjs')).href);
+            if (catalog.verificationCatalog?.[suite]) {
+              const evidence = await import(pathToFileURL(path.join(tree, 'verification-evidence.mjs')).href);
+              const rows = evidence.observationsFromReports(suite, evidence.executionReports(fs.readFileSync(file, 'utf8')), {});
+              const bad = rows.filter(row => !row.passed).map(row => row.checkId);
+              line = bad.length ? 'FAILED ' + bad.join(',') : 'ok(' + rows.length + ')';
+            }
+          } catch (error) {
+            line = 'THREW ' + String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400);
+          }
+          console.log(line);
+          ORACLE
+          python3 -m http.server 4173 --directory _site >/tmp/sweep/http.log 2>&1 &
+          SERVER_PID=$!
+          index=0
+          for f in $(ls verify-*.mjs | sort); do
+            mine=$(( index % SHARDS )); index=$(( index + 1 ))
+            case "$f" in
+              # The long journey already ran green for this batch in the real pipeline; the
+              # two aggregates only start the other verifier files, which this sweep runs itself.
+              verify-complete-operator-journey.mjs|verify-conformance-regressions.mjs|verify-complete.mjs) continue ;;
+            esac
+            [ "$mine" = "$SHARD" ] || continue
+            started=$(date +%s)
+            NODE_OPTIONS="--import $PWD/verification-evidence-preload.mjs" timeout --signal=TERM --kill-after=20s 120m node "$PWD/$f" > "/tmp/sweep/out/$f.stdout" 2> "/tmp/sweep/out/$f.stderr"
+            rc=$?
+            secs=$(( $(date +%s) - started ))
+            oracle=$(node /tmp/sweep/oracle.mjs "$PWD" "$f" "/tmp/sweep/out/$f.stdout" 2>&1 | tail -1 | cut -c1-600)
+            changed=$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')
+            echo "SWEEP $CODE $f exit=$rc secs=$secs changed=$changed oracle=$oracle" | tee -a /tmp/sweep/summary.txt
+            if [ "$rc" != 0 ]; then
+              grep -v "BROWSER_EXECUTION_OBSERVER_EVENT" "/tmp/sweep/out/$f.stderr" | tail -c 1800 | sed 's/^/    | /'
+            fi
+            # Keep the kept files small: the verdict above already read the whole output.
+            grep -v "BROWSER_EXECUTION_OBSERVER_EVENT" "/tmp/sweep/out/$f.stderr" | tail -c 30000 > "/tmp/sweep/out/$f.err.txt"
+            head -c 20000 "/tmp/sweep/out/$f.stdout" > "/tmp/sweep/out/$f.out.txt"
+            rm -f "/tmp/sweep/out/$f.stdout" "/tmp/sweep/out/$f.stderr"
+            # A verifier that edits tracked files must not change what the next one reads.
+            if [ "$changed" != 0 ]; then git checkout -- . ; fi
+          done
+          kill "$SERVER_PID" 2>/dev/null || true
+          exit 0
+      - name: Keep the observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sweep-${{ matrix.code }}-${{ matrix.shard }}
+          path: /tmp/sweep/
+          if-no-files-found: warn
+          retention-days: 7
