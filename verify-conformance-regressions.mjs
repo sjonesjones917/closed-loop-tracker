@@ -521,9 +521,9 @@ async function verifyCounterpartRestoredBudget(directory){
 }
 function verifyConformanceGroups(){
  const groups=Object.values(conformanceGroups),population=groups.flat();
- assert.equal(suites.length,91,'CONFORMANCE_FULL_POPULATION_ORACLE');
+ assert.equal(suites.length,92,'CONFORMANCE_FULL_POPULATION_ORACLE');
  assert.deepEqual(Object.keys(conformanceGroups),['core','history','creation','counterpart'],'CONFORMANCE_GROUP_POPULATION_ORACLE');
- assert.deepEqual(groups.map(group=>group.length),[63,24,2,2],'CONFORMANCE_GROUP_POPULATION_ORACLE');
+ assert.deepEqual(groups.map(group=>group.length),[63,25,2,2],'CONFORMANCE_GROUP_POPULATION_ORACLE');
  assert.equal(new Set(population).size,population.length,'CONFORMANCE_GROUP_DISJOINT_ORACLE');
  assert.deepEqual([...population].sort(),[...suites].sort(),'CONFORMANCE_GROUP_UNION_ORACLE');
  assert.ok(Object.isFrozen(suites)&&Object.isFrozen(conformanceGroups)&&groups.every(Object.isFrozen),'CONFORMANCE_GROUP_IMMUTABLE_ORACLE');
