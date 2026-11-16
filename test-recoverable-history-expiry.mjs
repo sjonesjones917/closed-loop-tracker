@@ -12,6 +12,7 @@ const mutation=process.argv.find(arg=>arg.startsWith('--fault='))?.slice(8),faul
  'mutate-retained':{id:'MUTATE-RETAINED-CHECKPOINT',file:'project-store.js',before:"meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');",after:"if(state.entries.length>1){const previous=await request(meta.get(snapshotKey(state.jobId,state.entries[0].id)));previous.value.blob=new Blob(['deliberately mutated retained checkpoint']);meta.put(previous);}meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');"}
 };
 if(mutation&&!faults[mutation])throw new Error('Unknown deliberate mutation.');
+const finishedMode=process.argv.includes('--finished');
 const projectStoreSource=fs.readFileSync('project-store.js','utf8'),legacyProjectionWriterAnchor='try{assertProjectIntegrity(row.project,{verifyDerived:false});}catch(error){if(!legacyJobPointerProjection(row.project,{verifyDerived:false})){await quarantine',legacyProjectionExportAnchor='else{\n      await readCheckpointBody(jobId,';
 assert.equal(projectStoreSource.split(legacyProjectionWriterAnchor).length-1,1,'LEGACY_PROJECTION_WRITER_ANCHOR_ORACLE');
 assert.equal(projectStoreSource.split(legacyProjectionExportAnchor).length-1,1,'LEGACY_PROJECTION_EXPORT_FIXTURE_ANCHOR_ORACLE');
@@ -33,7 +34,7 @@ const record=(name,details={})=>cases.push({name,...details,result:'PASS'});
 // projection that was valid at its preserved application observation time.
 // The fixture is a retained synthetic prior-contract author journey, not real
 // external capability, human acceptance, physical-device or trusted-time proof.
-{
+if(!finishedMode){
  const carrier=JSON.parse(fs.readFileSync('verification/deferred-definition-compatibility-legacy-fixture-20261005.json','utf8'));
  const decoded=Buffer.from(gunzipSync(Buffer.from(carrier.gzipBase64,'base64'))),cohort=JSON.parse(decoded.toString('utf8')).cohorts.failureTests;
  assert.equal(decoded.byteLength,carrier.decodedByteSize);assert.equal(runtime.closedLoopHash.sha256Bytes?await runtime.closedLoopHash.sha256Bytes(new Uint8Array(decoded)):null,carrier.decodedSha256);
@@ -68,5 +69,79 @@ const record=(name,details={})=>cases.push({name,...details,result:'PASS'});
  const strictBadRow=copyProject(target.rows.get('projects').get(jobId));delete strictBadRow.project.stages[2].gate.checkedAt;strictBadRow.projectSha256=owner.projectSha256(strictBadRow.project);target.rows.get('projects').set(jobId,strictBadRow);let strictRejection;await assert.rejects(owner.saveCheckpoint(jobId,{expectedProjectRevision:strictBadRow.revision,label:'Current writer must reject an unproven projection timestamp'}),error=>(strictRejection=error,error.code==='PROJECT_INTEGRITY_FAILED'),'CURRENT_WRITER_INVALID_PROJECTION_QUARANTINE_ORACLE');assert.equal(strictRejection.issues,undefined,'CURRENT_WRITER_WRAPPED_REJECTION_SCOPE_ORACLE');const strictQuarantine=(await owner.listQuarantinedProjects()).find(row=>row.jobId===jobId&&row.completeSnapshot);assert(strictQuarantine,'CURRENT_WRITER_INVALID_PROJECTION_PRESERVATION_ORACLE');assert.equal(strictQuarantine.reason,'PROJECT_CANONICAL_INTEGRITY_FAILED: Canonical project integrity validation failed: '+staleProjectionIssue,'CURRENT_WRITER_INVALID_PROJECTION_REASON_ORACLE');
  record('Expired readiness preserves historical views and exact bytes while current activation and revision refresh stay blocked',{syntheticClock:true,actualExpiry:report.validUntil,canonicalFamiliesPreserved:families,rawResponsesPreserved:originalRaw.length,staleRefreshRejected:true,sameEpochReadiness:true});
  verificationObservations.push({checkId:'history.expired-readiness-preserved',requirementRefs:[spec+':1160',spec+':1345',spec+':1569',spec+':2646'],boundary:'Production storage transaction adapter: exact legacy fixture write, historical root/reference views, current expected-revision refresh, History activation and full backup import; explicitly controlled clock',expected:'Expired current capability remains blocked, exact historical projection and raw/bytes remain recoverable, forged caches still reject, and each synchronous projection shares one readiness observation.',observed:{historicalViewReadable:true,referenceViewReadable:true,currentStage:'STAGE 02',expiredCapabilityBlocked:true,rawResponseCount:originalRaw.length,canonicalFamiliesPreserved:families,snapshotBytesUnchanged:true,refreshRevision:saved.revision+1,staleRefreshRejected:true,observationNegatives,projectionReadinessClockReads:1,syntheticClock:true,realIndexedDB:false,physicalDevice:false,trustedTime:false},passed:true});
+}
+// A finished project (accepted release, recorded delivery, completed workflow)
+// behaves after expiry like the unfinished one above: it opens, its History
+// stays readable, refresh regresses it to Stage 2 with valid integrity, and its
+// backups export and import. Its retained release record is history: it
+// authorizes no delivery intent or transfer. Its own heavier owner runs this
+// mode (verify-finished-project-expiry.mjs), never the 90s child above.
+// Fixture: verify-operator-counterpart.mjs's synthetic 30-stage journey at
+// commit 628ddf2a, captured (project, artifact bytes, generation-time context
+// files) right after its Stage 30 COMPLETE; regenerate the same way. Not real
+// external capability, human acceptance, physical-device or trusted-time proof.
+if(finishedMode){
+ const fixture=JSON.parse(gunzipSync(fs.readFileSync('verification/finished-project-expiry-fixture-20261116.json.gz')).toString('utf8'));
+ const capability=fixture.project.projectData.environmentManifests.find(row=>row.source==='EXTERNAL_CAPABILITY_REGISTRATION').fields.EXTERNAL_CLAIMS;
+ let clock=Date.parse(fixture.capturedAt)+60000;assert.ok(clock<Date.parse(capability.validUntil),'FINISHED_FIXTURE_CLOCK_ORACLE');
+ class FinishedClock extends Date{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}}
+ // Native test results bind the synthetic build label their journey ran under
+ // (testIrManifestedEnvironment over the sources at that commit). Replaying
+ // only that label lets restored runtimes read those receipts as the journey did.
+ const finishedEnvironment={Date:FinishedClock,document:{currentScript:{src:fixture.nativeBuildEnvironment.currentScriptSrc}}};
+ const target=projectStoreRuntime({environment:finishedEnvironment}),{store:owner,engine:workflow,copy:copyProject}=target,h=target.runtime.closedLoopHash,schemaApi=target.runtime.closedLoopWorkflowSchema;
+ await restoreArtifactFixture(owner,fixture.artifacts);let current=copyProject(fixture.project);await hydrateRetainedPromptContexts(target,current,fixture.contextFiles);
+ // Install the exact retained producer row (revision 7, which its Stage 30
+ // delivery record binds), as the existing projection activation controls do.
+ // This is fixture transport, not a canonical edit.
+ {const stored=copyProject(current);delete stored.projectSha256;target.rows.get('projects').set(stored.job.JOB_ID,{jobId:stored.job.JOB_ID,revision:stored.revision,picker:`${stored.job.JOB_TITLE||''}\u0000${stored.job.JOB_ID}`,project:stored,projectSha256:owner.projectSha256(stored),updatedAt:new FinishedClock().toISOString()});}
+ const jobId=current.job.JOB_ID;current=await owner.readProject(jobId);assert.equal(current.revision,fixture.project.revision,'FINISHED_FIXTURE_COLD_READ_ORACLE: the retained row opens without a new revision');
+ const activeRelease=project=>(project.projectData.releaseRecords||[]).filter(row=>row.active!==false&&!row.invalidatedBy).at(-1);
+ assert.equal(current.job.CURRENT_STATE,'WORKFLOW_COMPLETE','FINISHED_FIXTURE_COMPLETE_ORACLE');assert.equal(workflow.gate(current,30).complete,true,'FINISHED_FIXTURE_STAGE30_ORACLE');
+ assert.equal(workflow.recordValue(activeRelease(current),'DETERMINATION'),'ACCEPTED','FINISHED_FIXTURE_RELEASE_ORACLE');assert.ok(current.projectData.deliveryRecords.length===1&&current.projectData.deliveryAttempts.length>0&&workflow.recordValue(current.projectData.deliveryRecords[0],'DELIVERY_STATE')==='AUTHORIZED','FINISHED_FIXTURE_DELIVERY_ORACLE');
+ const families=Object.keys(schemaApi.RECORD_SCHEMAS).filter(family=>Array.isArray(current.projectData[family])&&current.projectData[family].length>0),originalFamilies=Object.fromEntries(families.map(family=>[family,h.stableStringify(current.projectData[family])]));
+ assert.ok(['releaseRecords','deliveryRecords','deliveryAttempts','tests','proofExpressions','propositions','proofObligations'].every(family=>families.includes(family)),'FINISHED_FIXTURE_FAMILY_ORACLE');
+ // Measured: refresh after expiry rewrites only the current proof evaluation
+ // records (propositions, proofObligations) and applies the engine's existing
+ // stale-authorization rule to the AUTHORIZED delivery record (withdrawn for
+ // future use). The release record, delivery attempts and all others keep their bytes.
+ const recalculatedFamilies=['deliveryRecords','proofObligations','propositions'];
+ const checkpoint=await owner.saveCheckpoint(jobId,{expectedProjectRevision:current.revision,expectedStateSha256:current.projectSha256,label:'Finished project before expiry'}),originalView=await owner.readHistoryView(jobId,checkpoint),preexpiryBackup=await owner.exportPackage(jobId);
+ clock=Date.parse(capability.validUntil)+60000;
+ const saved=await owner.readProject(jobId),savedSha=saved.projectSha256;assert.equal(savedSha,current.projectSha256,'FINISHED_EXPIRED_OPEN_ORACLE: opening must not rewrite the saved version');
+ assert.equal(workflow.gate(saved,2).complete,false,'Expired capability must not authorize current work');
+ assert.deepEqual(await owner.readHistoryView(jobId,checkpoint),originalView,'FINISHED_EXPIRED_HISTORY_ORACLE: an authentic historical view remains readable');
+ const assertRegressed=(project,runtime,label)=>{const engine=runtime.engine,hashOwner=runtime.runtime.closedLoopHash;assert.equal(project.job.CURRENT_STAGE,'STAGE 02',label+' current stage');assert.notEqual(project.job.CURRENT_STATE,'WORKFLOW_COMPLETE',label+' current state');for(const stage of [2,27,28,30])assert.equal(engine.gate(project,stage).complete,false,label+' Stage '+stage+' must not be authorized');assert.equal(runtime.store.validateProjectIntegrity(project).valid,true,label+' integrity');
+  assert.deepEqual(families.filter(family=>hashOwner.stableStringify(project.projectData[family])!==originalFamilies[family]).sort(),recalculatedFamilies,label+' only the measured recalculated families change');
+  const delivery=project.projectData.deliveryRecords;assert.equal(delivery.length,1,label+' delivery record retained');assert.deepEqual([engine.recordId(delivery[0],'deliveryRecords'),engine.recordValue(delivery[0],'DELIVERY_STATE'),delivery[0].active,delivery[0].validity],[workflow.recordId(current.projectData.deliveryRecords[0],'deliveryRecords'),'WITHDRAWN_FOR_FUTURE_USE',false,'SUPERSEDED'],label+' delivery record state');
+  assert.equal(engine.recordValue(activeRelease(project),'DETERMINATION'),'ACCEPTED',label+' retained release record');};
+ const refreshed=await owner.refreshProjectProjection(jobId,{expectedProjectRevision:saved.revision,expectedStateSha256:savedSha});assert.equal(refreshed.revision,saved.revision+1);assertRegressed(refreshed,target,'FINISHED_EXPIRED_REFRESH_ORACLE');
+ // The retained ACCEPTED record authorizes nothing: consumers re-derive the current release and terminal.
+ const release=activeRelease(refreshed),intent=refreshed.projectData.humanDecisions.filter(row=>workflow.recordValue(row,'PURPOSE')==='DELIVERY_INTENT').at(-1);
+ assert.equal(workflow.releaseRecordMatchesBinding(release,workflow.releaseBinding(refreshed)),false,'FINISHED_EXPIRED_RELEASE_BINDING_ORACLE');
+ assert.throws(()=>workflow.captureDeliveryIntent(copyProject(refreshed),{value:copyProject(workflow.recordValue(intent,'VALUE')),operatorLabel:'SYNTHETIC'}),/Delivery intent requires/,'FINISHED_EXPIRED_DELIVERY_INTENT_ORACLE');
+ assert.throws(()=>workflow.recordDeliveryAttempt(copyProject(refreshed),{deliveryId:workflow.recordId(refreshed.projectData.deliveryRecords[0],'deliveryRecords'),result:'SUCCEEDED',commandId:'FINISHED-EXPIRED-TRANSFER'}),/Stage 30 delivery record/,'FINISHED_EXPIRED_TRANSFER_ORACLE');
+ const refreshedBackup=await owner.exportPackage(jobId),imports=[];
+ for(const [label,backup] of [['preexpiry',preexpiryBackup],['refreshed',refreshedBackup]]){const destination=projectStoreRuntime({environment:finishedEnvironment}),imported=await destination.store.importPackage(backup.blob||backup);assertRegressed(imported,destination,'FINISHED_EXPIRED_IMPORT_ORACLE '+label);imports.push(label);}
+ // Negative cases for what the expiry path newly admits.
+ const releaseIssue=actual=>new RegExp('^Current release determination '+actual+' does not match deterministic release calculation (?:ACCEPTED|BLOCKED|REJECTED)\\.$'),forgeNegatives=[],strictNegatives=[];
+ const forgeRelease=(project,engine=workflow)=>{const row=activeRelease(project);row.fields.DETERMINATION='REJECTED';row.DETERMINATION='REJECTED';engine.refreshRecordHashes(row,'releaseRecords');return project;};
+ const forgeProofField=(project,engine=workflow)=>{const row=project.projectData.tests.find(test=>Object.hasOwn(test.fields||{},'RELEASE_BEARING'));row.fields.RELEASE_BEARING=!row.fields.RELEASE_BEARING;if(Object.hasOwn(row,'RELEASE_BEARING'))row.RELEASE_BEARING=row.fields.RELEASE_BEARING;engine.refreshRecordHashes(row,'tests');return project;};
+ // A retained (pre-refresh) version placed in the saved row by an older permissive writer.
+ for(const [kind,forge] of [['retained-release-differs-from-stage27-selection',forgeRelease],['proof-field-without-matching-receipt',forgeProofField]]){
+  const negative=projectStoreRuntime({environment:finishedEnvironment});for(const [name,data] of target.rows)negative.rows.set(name,new Map([...data].map(([key,value])=>[key,negative.copy(value)])));
+  const badRow=negative.copy(negative.rows.get('projects').get(jobId));badRow.project=forge(negative.copy(saved),negative.engine);badRow.revision=badRow.project.revision;delete badRow.project.projectSha256;badRow.projectSha256=negative.store.projectSha256(badRow.project);negative.rows.get('projects').set(jobId,badRow);
+  let rejection;await assert.rejects(negative.store.readProject(jobId),error=>{rejection=error;return true;});
+  assert.equal(rejection.code,'PROJECT_INTEGRITY_FAILED','FINISHED_NEGATIVE_'+kind);
+  forgeNegatives.push({kind,code:rejection.code});
+ }
+ // The unchanged release-determination rule still refuses a release record that
+ // contradicts the calculation, and a projection that claims Stage 27 is refused.
+ const strict=(kind,project,expectedIssue)=>{const checked=owner.validateProjectIntegrity(project);assert.equal(checked.valid,false,'FINISHED_STRICT_NEGATIVE '+kind);const issue=checked.issues.find(row=>expectedIssue.test(row));assert.ok(issue,'FINISHED_STRICT_NEGATIVE_ISSUE '+kind+': '+JSON.stringify(checked.issues));strictNegatives.push({kind,issue});};
+ strict('refreshed-release-record-changed-without-its-receipt',forgeRelease(copyProject(refreshed)),releaseIssue('REJECTED'));
+ {const claimed=copyProject(refreshed);claimed.stages[27].gate.complete=true;strict('refreshed-own-stage27-claims-completion',claimed,/^Stage 27 gate does not match deterministic recalculation\.$/);}
+ clock=Date.parse(fixture.capturedAt)+60000;strict('current-release-record-contradicts-calculation',forgeRelease(copyProject(current)),releaseIssue('REJECTED'));clock=Date.parse(capability.validUntil)+60000;
+ record('Expired readiness on a finished project keeps it openable, its History readable and its records retained while its old release authorizes nothing',{syntheticClock:true,actualExpiry:capability.validUntil,recalculatedFamilies,imports});
+ verificationObservations.push({checkId:'history.finished-expired-readiness-preserved',requirementRefs:[spec+':1160',spec+':1345',spec+':1569',spec+':2646'],boundary:'Production storage transaction adapter: the completed synthetic counterpart-journey project (accepted release, recorded delivery) opened, viewed in History, refreshed, exported and imported after its Stage 2 capability expired; explicitly controlled clock',expected:'The finished project opens and regresses to Stage 2 with valid integrity; its release record and delivery attempts keep their bytes; its retained release authorizes no delivery intent or transfer; forged release records or proof fields are still refused.',observed:{openedAfterExpiry:true,historyViewReadable:true,currentStage:'STAGE 02',refreshIntegrityValid:true,releaseRecordExact:true,deliveryAttemptsExact:true,deliveryRecordWithdrawn:true,recalculatedFamilies:recalculatedFamilies.join(','),deliveryIntentRefused:true,transferRefused:true,importsRegressed:imports.length,forgedRetainedVersionsRefused:forgeNegatives.length,strictClaimsRefused:strictNegatives.length,syntheticClock:true,realIndexedDB:false,physicalDevice:false},passed:true});
 }
 console.log(JSON.stringify({cases,verificationObservations,negativeCasePopulation}));
