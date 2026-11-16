@@ -4189,8 +4189,14 @@ function recordedProjectionObservation(project){
 }
 function historicalProjectionConsistent(project,error){
  const observationIssue='Application projection observations require a current refresh.';
- if(error?.code!=='PROJECT_INTEGRITY_FAILED'||!error.issues?.length||error.issues.some(issue=>issue!==observationIssue&&!/^Application-derived job field .* does not match deterministic recalculation\.$|^Stage \d+ (?:status|derivedData|decision|decisionEvidence|gate) does not match deterministic recalculation\.$/.test(issue)))return false;
- if(error.issues.includes(observationIssue)&&Object.hasOwn(project.projectData,'applicationProjection')&&globalThis.closedLoopWorkflowEngine.validateApplicationProjection(project,project,{useRetainedObservations:true}).valid)return true;
+ // A project that reached the proof and release stages also carries derived proof fields and a release record.
+ // After time-limited readiness expires they differ from today's calculation exactly as its stage and job fields do.
+ // The proof fields are projection output that the retained receipt binds. The release record is not, so it is
+ // accepted only when it is the release the retained projection itself selected at Stage 27 (which the receipt binds).
+ const releaseIssue=/^Current release determination \S+ does not match deterministic release calculation \S+\.$/;
+ if(error?.code!=='PROJECT_INTEGRITY_FAILED'||!error.issues?.length||error.issues.some(issue=>issue!==observationIssue&&!releaseIssue.test(issue)&&!/^Application-derived canonical proof fields do not match deterministic recalculation\.$|^Application-derived job field .* does not match deterministic recalculation\.$|^Stage \d+ (?:status|derivedData|decision|decisionEvidence|gate) does not match deterministic recalculation\.$/.test(issue)))return false;
+ const retainedRelease=()=>{const engine=globalThis.closedLoopWorkflowEngine,latest=(project.projectData?.releaseRecords||[]).filter(record=>record?.active!==false&&!record?.invalidatedBy).at(-1),selected=project.stages?.[27]?.derivedData||{};return Boolean(latest)&&String(engine.recordValue(latest,'DETERMINATION')||'')===String(selected.SELECTED_RELEASE_STATE||'')&&engine.recordId(latest,'releaseRecords')===String(selected.RELEASE_GATE_ID||'')&&String(latest.createdAt||'')===String(selected.DATE_AND_TIME||'');};
+ if(error.issues.includes(observationIssue)&&Object.hasOwn(project.projectData,'applicationProjection')&&(!error.issues.some(issue=>releaseIssue.test(issue))||retainedRelease())&&globalThis.closedLoopWorkflowEngine.validateApplicationProjection(project,project,{useRetainedObservations:true}).valid)return true;
  const observedAt=recordedProjectionObservation(project);
  if(observedAt!==null&&validateProjectIntegrity(project,{projectionObservedAt:observedAt}).valid)return true;
  // Earlier versions stored repeated occurrences in the Stage 13 group field.
