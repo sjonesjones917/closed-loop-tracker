@@ -1,9 +1,8 @@
-name: Sweep every verifier on two trees (temporary, never a gate)
+name: Sweep every verifier on the third batch (temporary, never a gate)
 
 # Runs only on this diagnostic branch. It runs each existing verifier file on its
-# own on GitHub's machines, once for the third fix batch and once for main, and
-# keeps going after a failure, so every difference between the two trees is seen
-# in one pass. Nothing is skipped or changed in the real pipeline. This is not a
+# own on GitHub's machines for the third fix batch and keeps going after a
+# failure, so every difference from the earlier sweep is seen in one pass. Nothing is skipped or changed in the real pipeline. This is not a
 # required check and is never merged.
 on:
   push:
@@ -20,13 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [batch3, main]
+        code: [batch3]
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         include:
           - code: batch3
-            sha: 3c4862c1ea9d19e9ec8139cbca975612eb36e787
-          - code: main
-            sha: aac97bb6b121229c514e54517076e256d0cffd79
+            sha: 420ed7d7b43e5a25cfb13418fc5fba604673f24b
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
