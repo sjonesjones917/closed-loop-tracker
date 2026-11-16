@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {recordProposal,evidence,stage04AcceptanceFixture,stage04AcceptanceEnvelope} from './test-fixtures.mjs';
+import {recordProposal,evidence,stage04AcceptanceFixture,stage04AcceptanceEnvelope,acceptStage04DispositionChallenge} from './test-fixtures.mjs';
 
 function envelopeFor({schema,prompts,project,prompt,records,label,stageData={},evidenceRows=null}){
  const manifest=prompts.promptFileManifest(prompt);
@@ -34,6 +34,8 @@ function acceptTwoRequirementStage04AndStage05(runtime,project){
  const stage4Prompt=runtime.prompts.reserveAndBuildPromptRecord(project,4,{operation:'COMPLETE'},{owningTabInstance:'CONTROLLED_COMPARISON_VARIANCE_FIXTURE'}).prompt,stage4Response=twoRequirementStage04Envelope(runtime,project,stage4Prompt),stage4Prepared=runtime.ingestion.prepare(project,{stage:4,text:JSON.stringify(stage4Response),promptRecord:stage4Prompt,transport:{authority:'AUTHORITATIVE_RESPONSE_FILE',packageId:stage4Prompt.packageId,operationReservationId:stage4Prompt.operationReservationId,challengeNonce:stage4Prompt.challengeNonce}});
  assert.equal(stage4Prepared.validation.valid,true,'COMPARISON_VARIANCE_STAGE4_PREPARATION_ORACLE:'+JSON.stringify(stage4Prepared.validation.issues));
  const stage4Impact=runtime.ingestion.acceptanceImpact(stage4Prepared.project,stage4Prepared.proposal.proposalId),stage4Accepted=runtime.ingestion.commit(stage4Prepared.project,stage4Prepared.proposal.proposalId,{operator:'CONTROLLED_COMPARISON_VARIANCE_FIXTURE',replacementConfirmation:stage4Impact});Object.assign(project,stage4Accepted.project);
+ // The shared accounting keeps possibly normative statements as context: the independent disposition challenge answers it.
+ Object.assign(project,acceptStage04DispositionChallenge(runtime,project));
  const requirements=runtime.engine.recordsForCurrentScope(project,'requirements'),propositions=runtime.engine.recordsForCurrentScope(project,'propositions');
  assert.equal(requirements.length,2,'COMPARISON_VARIANCE_TWO_REQUIREMENT_VERSION_ORACLE');assert.equal(propositions.length,2,'COMPARISON_VARIANCE_TWO_PROPOSITION_VERSION_ORACLE');assert.equal(runtime.engine.gate(4,project).complete,true,'COMPARISON_VARIANCE_STAGE4_GATE_ORACLE:'+JSON.stringify(runtime.engine.gate(4,project).reasons));
  const applicabilityRecords=propositions.map((proposition,index)=>recordProposal(runtime.schema,'applicabilityRecords',{tempKey:`comparison-applicability-${index+1}`,relationships:{SUBJECT_ID:{recordId:runtime.engine.recordId(proposition,'propositions')}},overrides:{PROPOSED_APPLICABILITY:'APPLICABLE',REASONING:index?'The separately scheduled accepted user obligation applies at its declared phase.':'The accepted checklist content obligation applies to the current product.'}}));

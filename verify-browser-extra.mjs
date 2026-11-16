@@ -646,6 +646,10 @@ async function main(){
   console.log(JSON.stringify({responseRetriesInline:true,pendingReselectionPreserved:true,correctionInstructionRegenerated:true,correctionManifestVerified:true,correctionContextVerified:true,correctedResponsePersistence:proofPersistence}));
 
   finishScenario("correction-instruction-to-accepted-proposition-persistence",{accepted:proofPersistence.accepted});
+  // Specification 9.6: the shared accounting keeps possibly normative statements as context, so Stage 04 asks for the
+  // independent disposition challenge; the agent's reply goes through the same exported handoff before Stage 05.
+  await openStage(cdp,4);await waitExpr(cdp,`document.querySelector('#operation-picker')?.value==='DISPOSITION_CHALLENGE'`);
+  await acceptProofResponse(await proofResponse(4,'({records:stage04DispositionChallengeRecords(schema)})'));
   console.log('extra:stage05-export-and-application-failures-inline');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:393,height:852,deviceScaleFactor:1,mobile:true});
   await openStage(cdp,5);
