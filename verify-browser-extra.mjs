@@ -8,6 +8,7 @@ import {verifyTestIrNativeBrowserCommand} from './test-test-ir-native-identity.m
 import {createBrowserReadiness,activateOperatorControl} from './operator-browser-driver.mjs';
 import {downloadSyntheticHandoff} from './test-browser-handoff-authorization.mjs';
 import {readStoreArchive} from './test-zip.mjs';
+import {zipFixture} from './test-inbound-archive-parser.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
@@ -922,7 +923,31 @@ async function main(){
     fs.rmSync(directory,{recursive:true,force:true});
     console.log(JSON.stringify({fileIntakeBrowserTextFollowsBytes:observed}));
   }
-  finishScenario("file-intake-navigation-and-rollback",{scenarios:intakePopulations.map(row=>row.scenario),files:intakePopulations.map(row=>row.files)});
+  // Amendment C1: a supplied ZIP in the layout ditto writes (DEFLATE members with
+  // data descriptors, Unix directory modes and a __MACOSX AppleDouble tree) is
+  // listed at attach by the isolated storage worker with DecompressionStream.
+  let zipIntake;
+  {
+    const intakeId='ZIP-INTAKE-BROWSER',directory=fs.mkdtempSync(path.join(os.tmpdir(),'closed-loop-intake-zip-')),texts={'pack/a.txt':Buffer.from('alpha line 1\nalpha line 2\n'),'pack/sub/b.md':Buffer.from('beta\n')},appleDouble=Buffer.concat([Buffer.from([0,5,22,7,0,2,0,0]),Buffer.from('Mac OS X        '),Buffer.alloc(140,1)]);
+    const folder=name=>({path:name,bytes:'',flags:0,attributes:0x41ed4000}),member=(name,bytes)=>({path:name,bytes,method:8,descriptor:true,flags:8,attributes:0x81a44000});
+    const archive=zipFixture([folder('pack/'),folder('pack/sub/'),member('pack/sub/b.md',texts['pack/sub/b.md']),folder('__MACOSX/'),folder('__MACOSX/pack/'),member('__MACOSX/pack/._a.txt',appleDouble),member('pack/a.txt',texts['pack/a.txt'])],{comment:''}).bytes;
+    fs.writeFileSync(path.join(directory,'folder.zip'),archive);
+    await evalValue(cdp,`(async()=>{const p=closedLoopCore.createBlankState(${JSON.stringify(intakeId)});p.job.JOB_TITLE=${JSON.stringify(intakeId)};await closedLoopProjectStore.writeProject(p,{expectedProjectRevision:0,createOnly:true});await closedLoopProjectStore.metaPut('selectedProject',${JSON.stringify(intakeId)});})()`);
+    await openStoredFixture(cdp);await waitExpr(cdp,`closedLoopAppReady===true`,30000);await openStage(cdp,1);
+    const handle=await cdp.send('Runtime.evaluate',{expression:`document.querySelector('#stage-files')`,returnByValue:false});assert(handle.result?.objectId,'Stage 01 file input is unavailable.');
+    await cdp.send('DOM.setFileInputFiles',{files:[path.join(directory,'folder.zip')],objectId:handle.result.objectId});
+    await waitExpr(cdp,`closedLoopProjectStore.readProject(${JSON.stringify(intakeId)}).then(project=>project.projectData.artifacts.length===1&&Object.keys(project.projectData.userEntered?.suppliedArchiveMembers||{}).length===1)`,60000);await waitForIdle(cdp);
+    const observed=await evalValue(cdp,`(async()=>{const project=await closedLoopProjectStore.readProject(${JSON.stringify(intakeId)}),engine=closedLoopWorkflowEngine,id=engine.recordId(project.projectData.artifacts[0],'artifacts'),listing=project.projectData.userEntered.suppliedArchiveMembers[id],units=engine.intakeCoverageManifest(project).units.filter(unit=>unit.artifactId===id);return {status:listing.status,blockedCode:listing.blockedCode||null,archiveSha256:listing.archiveSha256,members:listing.members.map(row=>({path:row.canonicalPath,kind:row.kind,sha256:row.sha256,text:row.text??null})),basis:units.find(unit=>unit.kind==='SUPPLIED_MATERIAL')?.unitizationBasis,memberUnits:units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER').map(unit=>unit.memberPath),lineUnits:units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER_CONTENT').map(unit=>unit.rawValueText)};})()`);
+    const digestOf=bytes=>createHash('sha256').update(bytes).digest('hex');
+    assert(observed.status==='ENUMERATED'&&observed.archiveSha256===digestOf(archive)&&observed.basis==='ZIP_MEMBERS_ENUMERATED','ZIP_INTAKE_BROWSER_ORACLE: the isolated worker did not list the supplied ZIP: '+JSON.stringify(observed));
+    assert(JSON.stringify(observed.members.map(row=>[row.path,row.kind]))===JSON.stringify([['pack/','DIRECTORY'],['pack/sub/','DIRECTORY'],['pack/sub/b.md','FILE'],['__MACOSX/','DIRECTORY'],['__MACOSX/pack/','DIRECTORY'],['__MACOSX/pack/._a.txt','PLATFORM_METADATA'],['pack/a.txt','FILE']]),'ZIP_INTAKE_BROWSER_ORACLE: member listing or kinds differ: '+JSON.stringify(observed.members));
+    for(const [name,bytes] of Object.entries(texts)){const row=observed.members.find(item=>item.path===name);assert(row.sha256===digestOf(bytes)&&row.text===bytes.toString('utf8'),'ZIP_INTAKE_BROWSER_ORACLE: inflated member bytes differ: '+name);}
+    assert(JSON.stringify(observed.memberUnits)===JSON.stringify(['pack/sub/b.md','pack/a.txt'])&&observed.lineUnits.join('')==='beta\nalpha line 1\nalpha line 2\n','ZIP_INTAKE_BROWSER_ORACLE: member units differ: '+JSON.stringify(observed));
+    fs.rmSync(directory,{recursive:true,force:true});
+    zipIntake={status:observed.status,members:observed.members.length,fileMembers:observed.memberUnits.length,lineUnits:observed.lineUnits.length};
+    console.log(JSON.stringify({fileIntakeBrowserZipListing:observed}));
+  }
+  finishScenario("file-intake-navigation-and-rollback",{scenarios:intakePopulations.map(row=>row.scenario),files:intakePopulations.map(row=>row.files),zipIntake});
   console.log('extra:complete-backup-custody-and-import-commit-boundary');
   const packageCustodyProof=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,engine=closedLoopWorkflowEngine;let p=closedLoopCore.createBlankState('BACKUP-BROWSER-CLOSURE');const fixtureId=engine.allocateId(p,'artifacts',{commandId:'BACKUP-BROWSER-FILE',idempotencyKey:'file'}),row=await store.putArtifact({artifactId:fixtureId,jobId:p.job.JOB_ID,filename:'required.txt',blob:new Blob(['exact required bytes'])});engine.registerArtifactBytes(p,{stage:1,artifactId:row.artifactId,filename:row.filename,byteSize:row.byteSize,sha256:row.sha256,mediaType:row.mediaType,lineage:row.lineage});p=await store.writeProject(p,{expectedProjectRevision:0,createOnly:true});globalThis.__completeBackup=await store.exportPackage(p.job.JOB_ID);const checkpoint=await store.metaGet('lastVerifiedExport:'+p.job.JOB_ID);await store.deleteArtifact(row.artifactId,p.job.JOB_ID);let code='';try{await store.exportPackage(p.job.JOB_ID);}catch(error){code=error.code;}const failedCheckpoint=await store.metaGet('lastVerifiedExport:'+p.job.JOB_ID);return {missingBytesBlocked:code==='PACKAGE_ARTIFACT_CUSTODY_MISMATCH',checkpointPreserved:JSON.stringify(checkpoint)===JSON.stringify(failedCheckpoint),revision:p.revision};})()`);
   assert(packageCustodyProof.missingBytesBlocked&&packageCustodyProof.checkpointPreserved,`Incomplete backup was marked verified: ${JSON.stringify(packageCustodyProof)}`);
