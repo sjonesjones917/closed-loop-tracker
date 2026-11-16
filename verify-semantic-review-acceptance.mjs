@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import vm from 'node:vm';
-import {stage01AcceptanceFixture,stage04AcceptanceFixture,stage04AcceptanceEnvelope,boundedSearchProposal,registerFixtureSourceSearchCapability,recordProposal,evidence,acceptPrerequisite} from './test-fixtures.mjs';
+import {stage01AcceptanceFixture,stage04AcceptanceFixture,stage04AcceptanceEnvelope,boundedSearchProposal,registerFixtureSourceSearchCapability,recordProposal,evidence,acceptPrerequisite,acceptStage04DispositionChallenge} from './test-fixtures.mjs';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 
 globalThis.dispatchEvent=()=>true;
@@ -405,7 +405,8 @@ const mergedPrepared=prepare(mergeProject,4,'COMPLETE',prompt=>{
  const second=JSON.parse(envelope.evidence[index].content).obligationId;
  envelope.records.requirements[0].fields.USER_INPUT_RELATIONSHIP+=' '+second;envelope.evidence.splice(index,1);return envelope;
 });
-const mergedAccepted=accept(mergedPrepared);
+// The shared accounting also keeps possibly normative statements as context; its independent disposition challenge is answered first.
+const mergedAccepted=acceptStage04DispositionChallenge(runtime,accept(mergedPrepared));
 assert.equal(engine.gate(4,mergedAccepted).complete,false,'MERGED_OBLIGATION_CHALLENGE_ORACLE: a compiler approved its own merge.');
 assert.equal(engine.operationalNextAction(mergedAccepted,4).operation,'ATOMICITY_CHALLENGE','MERGED_OBLIGATION_CONTINUATION_ORACLE');
 const mergeReviewed=accept(prepare(mergedAccepted,4,'ATOMICITY_CHALLENGE',()=>({records:{semanticChallenges:[recordProposal(schema,'semanticChallenges',{tempKey:'independent-merge-review',overrides:{FINDINGS:'The independent reviewer assessed the merged obligation identities and exact source context.',DISPOSITION:'ACCEPTED',REASONING:'The semantic equivalence decision is recorded in the independent review context.'}})]}})));
@@ -470,6 +471,111 @@ for(const [name,file,statement,oracle]of [
  stage03ConflictChallengeFaults.push(name);
 }
 
+// Specification 9.6: "Stage 04 independently challenges ... every nonnormative disposition arising from language that
+// could be normative". The application holds which obligations are possibly normative by their recorded origin and class
+// (for the accepted Stage 01 exact deliverable, by the field it came from). When the accepted Stage 04 author change keeps
+// one of them as retained nonnormative context, maps it to no requirement, and no obligation of identical text is mapped,
+// the trigger is recorded at acceptance and the stage waits for the independent DISPOSITION_CHALLENGE (an agent reply).
+// A Stage 04 change accepted before this rule carries no recorded trigger and is not reopened.
+function stage04NormativeContextChallengeJourney(rt){
+ const {schema:s,engine:e,prompts:pe,ingestion:ig}=rt,json=value=>JSON.stringify(value),copy=value=>e.clone(value);
+ // Project copies are made by the engine's own realm so a restamped record hashes as a plain object.
+ const reason='Stage 04 requires current independent DISPOSITION_CHALLENGE after its authored decisions.',trigger='NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT';
+ const respond=(project,operation,{records={},evidenceRows=[]}={})=>{
+  const pr=pe.reserveAndBuildPromptRecord(project,4,{operation}).prompt;
+  const envelope={schema:s.RESPONSE_SCHEMA,contractProfileId:s.CONTRACT_PROFILE_ID,jobId:project.job.JOB_ID,stage:4,operation:pr.operation,promptIdentity:{instructionId:pr.instructionId,bodySha256:pr.bodySha256,contractSha256:pr.contractSha256,contextSignature:pr.contextSignature},packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce,scope:pr.scope,responseType:'DATA_PROPOSAL',humanInputRequests:[],stageData:{},records,evidence:[evidence('stage-4-'+operation),...evidenceRows],unresolved:[],warnings:[],attachments:[]};
+  const prepared=ig.prepare(project,{stage:4,text:JSON.stringify(envelope),promptRecord:pr,transport:{authority:'NONAUTHORITATIVE_TEXT_FALLBACK',packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce}});
+  assert.equal(prepared.validation.valid,true,'STAGE04_CONTEXT_SETUP_ORACLE: '+json(prepared.validation.issues));
+  return ig.commit(prepared.project,prepared.proposal.proposalId,{replacementConfirmation:ig.acceptanceImpact(prepared.project,prepared.proposal.proposalId)}).project;
+ };
+ // Each selected obligation becomes its own requirement (no merge); every other obligation, and each also selected by
+ // `alsoContext`, is retained as context. Expected outcomes below are literal, not derived from the trigger owner.
+ const author=(project,mapped,{operation='COMPLETE',alsoContext=()=>false}={})=>{
+  const items=e.obligationManifest(project).items,records={requirements:[],propositions:[]},rows=[];
+  for(const [index,item] of items.filter(mapped).entries()){
+   records.requirements.push(recordProposal(s,'requirements',{tempKey:'req-'+index,overrides:{OBLIGATION:item.text,REQUIREMENT_TYPE:'FUNCTIONAL',MANDATORY_OPTIONAL_STATUS:'MANDATORY',USER_INPUT_RELATIONSHIP:item.obligationId,APPLICABILITY:'APPLICABLE',OBSERVABLE_SATISFACTION_CONDITION:'The stated obligation is met.',INTENDED_VERIFICATION_METHOD:'DETERMINISTIC_AND_INDEPENDENT_CONTENT_REVIEW',EXPECTED_EVIDENCE:'Canonical verification evidence',FAILURE_CONDITION:'The stated obligation is not met.',SEVERITY:'MAJOR'}}));
+   records.propositions.push(recordProposal(s,'propositions',{tempKey:'prop-'+index,relationships:{REQUIREMENT_ID:{tempKey:'req-'+index}},overrides:{PROPOSITION_TEXT:item.text,SUBJECT_AND_SCOPE_DESCRIPTION:'The current checklist and requirement scope.',SATISFACTION_MEANING:'The stated obligation is met.',FAILURE_MEANING:'The stated obligation is not met.'}}));
+  }
+  for(const [index,item] of items.entries())if(!mapped(item)||alsoContext(item))rows.push({temporaryKey:'context-'+index,kind:'OBLIGATION_DISPOSITION',description:'Authored obligation disposition',authorityType:'AGENT_CLAIM',location:'Stage 04 obligation accounting',content:JSON.stringify({obligationId:item.obligationId,disposition:'retained nonnormative context',reason:'Retained as descriptive context.'})});
+  return respond(project,operation,{records,evidenceRows:rows});
+ };
+ const challenge=(project,disposition)=>respond(copy(project),'DISPOSITION_CHALLENGE',{records:{semanticChallenges:[recordProposal(s,'semanticChallenges',{tempKey:'context-challenge-'+disposition.toLowerCase(),overrides:{FINDINGS:disposition==='ACCEPTED'?'Each obligation retained as context is descriptive and creates no requirement.':'A statement retained as context is a requirement the accounting does not carry.',DISPOSITION:disposition,REASONING:'The independent reviewer compared every authored disposition with the exact supplied statements.'}})]}});
+ const authored=project=>e.acceptedChanges(project,4).filter(row=>['COMPLETE','RECONCILE_REQUIREMENTS'].includes(row.operation)).at(-1);
+ const recorded=project=>authored(project).omissionChallengeTriggers;
+ const captured=text=>item=>item.origin==='STAGE01_CAPTURED_HUMAN_AUTHORITY'&&item.text===text,raw=text=>item=>item.origin==='CURRENT_USER_JOB_INPUT'&&item.text===text;
+ const deliverable=item=>item.origin==='STAGE01_ACCEPTED_JOB_DEFINITION'&&item.provenance?.field==='EXACT_DELIVERABLE_REQUESTED';
+ const title=captured('Response acceptance persistence'),objective=captured('Produce a verified checklist.'),stated=captured('The checklist must contain the required verified content.');
+ const any=(...selectors)=>item=>selectors.some(select=>select(item));
+ const fixture=(id,options)=>stage04AcceptanceFixture(rt,id,options);
+ // Every possibly normative obligation mapped: the raw lines, the NONE assumptions and the Stage 03 summaries stay context.
+ const accounted=author(fixture('JOB-STAGE04-CONTEXT-ACCOUNTED'),any(title,objective,stated,deliverable));
+ assert.equal(recorded(accounted),undefined,'STAGE04_CONTEXT_EXCLUDED_ORACLE: raw lines, assumptions or summaries kept as context recorded a trigger');
+ assert.equal(e.gate(4,accounted).complete,true,'STAGE04_CONTEXT_EXCLUDED_ORACLE: a fully accounted Stage 04 did not complete: '+e.gate(4,accounted).reasons.join(' | '));
+ // A captured REQUIREMENT kept as context, unmapped, with no mapped twin: recorded, and the stage waits for the challenge.
+ const dropped=author(fixture('JOB-STAGE04-CONTEXT-DROPPED'),any(title,stated,deliverable));
+ assert.equal(json(recorded(dropped)),json([trigger]),'STAGE04_CONTEXT_TRIGGER_RECORD_ORACLE: the accepted accounting must carry the trigger the application observed');
+ assert.equal(e.gate(4,dropped).complete,false,'STAGE04_CONTEXT_CHALLENGE_REQUIRED_ORACLE: a requirement kept as context completed on the author\'s own accounting');
+ assert.equal(e.gate(4,dropped).reasons.includes(reason),true,'STAGE04_CONTEXT_CHALLENGE_REQUIRED_ORACLE: '+json(e.gate(4,dropped).reasons));
+ assert.equal(e.operationalNextAction(e.clone(dropped),4).operation,'DISPOSITION_CHALLENGE','STAGE04_CONTEXT_CHALLENGE_ROUTE_ORACLE');
+ assert.equal(e.gate(4,copy(dropped)).complete,false,'STAGE04_CONTEXT_CHALLENGE_REQUIRED_ORACLE: a stored and reopened project must keep the requirement');
+ // The same statement mapped through its identical raw line: a twin is mapped, nothing is demanded.
+ const twin=author(fixture('JOB-STAGE04-CONTEXT-TWIN'),any(title,raw('Produce a verified checklist.'),stated,deliverable));
+ assert.equal(recorded(twin),undefined,'STAGE04_CONTEXT_TWIN_ORACLE: an identical-text twin is mapped, yet a trigger was recorded');
+ assert.equal(e.gate(4,twin).complete,true,'STAGE04_CONTEXT_TWIN_ORACLE: '+e.gate(4,twin).reasons.join(' | '));
+ // Mapped and also kept as context: the obligation is carried by a requirement, nothing is demanded.
+ const both=author(fixture('JOB-STAGE04-CONTEXT-MAPPED-TOO'),any(title,objective,stated,deliverable),{alsoContext:objective});
+ assert.equal(recorded(both),undefined,'STAGE04_CONTEXT_MAPPED_ORACLE: a mapped obligation also kept as context recorded a trigger');
+ assert.equal(e.gate(4,both).complete,true,'STAGE04_CONTEXT_MAPPED_ORACLE: '+e.gate(4,both).reasons.join(' | '));
+ // The accepted exact deliverable is decided by its recorded origin (its class is UNCLASSIFIED, like the NONE assumptions).
+ const deliverableDropped=author(fixture('JOB-STAGE04-CONTEXT-DELIVERABLE'),any(title,objective,stated));
+ assert.equal(e.obligationManifest(deliverableDropped).items.find(deliverable).classification,'UNCLASSIFIED','STAGE04_CONTEXT_DELIVERABLE_ORACLE: the stored class of the exact deliverable changed');
+ assert.equal(json(recorded(deliverableDropped)),json([trigger]),'STAGE04_CONTEXT_DELIVERABLE_ORACLE: the exact deliverable kept as context recorded no trigger');
+ // A statement the Stage 01 capture classed CONTEXT is an excluded class; the same statement classed REQUIREMENT is not.
+ const capture=JSON.parse(stage01AcceptanceFixture(rt,'JOB-STAGE04-CONTEXT-CLASS').stages[1].agentData.INPUT_SET_CONTENTS);
+ for(const unit of capture.units)for(const statement of unit.extractedStatements)if(statement.text==='Response acceptance persistence')statement.statementClass='CONTEXT';
+ const contextClass=author(fixture('JOB-STAGE04-CONTEXT-CLASS',{stageData:{INPUT_SET_CONTENTS:JSON.stringify(capture)}}),any(objective,stated,deliverable));
+ assert.equal(e.obligationManifest(contextClass).items.find(title).classification,'CONTEXT','STAGE04_CONTEXT_CLASS_SETUP_ORACLE');
+ assert.equal(recorded(contextClass),undefined,'STAGE04_CONTEXT_CLASS_ORACLE: a CONTEXT-class statement kept as context recorded a trigger');
+ assert.equal(e.gate(4,contextClass).complete,true,'STAGE04_CONTEXT_CLASS_ORACLE: '+e.gate(4,contextClass).reasons.join(' | '));
+ const requirementClass=author(fixture('JOB-STAGE04-CONTEXT-REQUIREMENT-CLASS'),any(objective,stated,deliverable));
+ assert.equal(json(recorded(requirementClass)),json([trigger]),'STAGE04_CONTEXT_CLASS_ORACLE: the same statement classed REQUIREMENT recorded no trigger');
+ // Stage 04 accepted before this rule carries no recorded trigger: it stays complete and its bytes are not rewritten.
+ const earlier=copy(dropped);delete authored(earlier).omissionChallengeTriggers;const earlierBytes=json(earlier.projectData.acceptedChanges);
+ assert.equal(e.gate(4,earlier).complete,true,'STAGE04_CONTEXT_EARLIER_ACCEPTANCE_ORACLE: Stage 04 accepted before the trigger existed was reopened: '+e.gate(4,earlier).reasons.join(' | '));
+ e.recalculate(earlier);
+ assert.equal(json(earlier.projectData.acceptedChanges),earlierBytes,'STAGE04_CONTEXT_EARLIER_ACCEPTANCE_ORACLE: recalculation rewrote an earlier accepted change');
+ assert.equal(earlier.stages[4].gate.complete,true,'STAGE04_CONTEXT_EARLIER_ACCEPTANCE_ORACLE: the stored gate of an earlier acceptance changed');
+ // The independent challenge: accepted completes Stage 04; a negative finding routes to reconciliation.
+ const challenged=challenge(dropped,'ACCEPTED');
+ assert.equal(e.gate(4,challenged).complete,true,'STAGE04_CONTEXT_CHALLENGE_COMPLETION_ORACLE: an accepted independent challenge must complete Stage 04: '+e.gate(4,challenged).reasons.join(' | '));
+ const rejected=challenge(dropped,'REJECTED');
+ assert.equal(e.gate(4,rejected).complete,false,'STAGE04_CONTEXT_CHALLENGE_FINDING_ORACLE: a negative challenge finding completed Stage 04');
+ assert.equal(e.operationalNextAction(e.clone(rejected),4).operation,'RECONCILE_REQUIREMENTS','STAGE04_CONTEXT_CHALLENGE_FINDING_ORACLE: a negative finding must route to reconciliation');
+ // Reconciliation recomputes the trigger from its own accepted accounting.
+ const reconciledDropped=author(copy(rejected),any(title,stated,deliverable),{operation:'RECONCILE_REQUIREMENTS'});
+ assert.equal(authored(reconciledDropped).operation,'RECONCILE_REQUIREMENTS','STAGE04_CONTEXT_RECONCILE_SETUP_ORACLE');
+ assert.equal(json(recorded(reconciledDropped)),json([trigger]),'STAGE04_CONTEXT_RECONCILE_ORACLE: a reconciliation that still keeps the requirement as context recorded no trigger');
+ const reconciledMapped=author(copy(rejected),any(title,objective,stated,deliverable),{operation:'RECONCILE_REQUIREMENTS'});
+ assert.equal(recorded(reconciledMapped),undefined,'STAGE04_CONTEXT_RECONCILE_ORACLE: a reconciliation that maps the requirement kept the earlier trigger');
+ return {triggerRecorded:true,challengeRequired:true,acceptedChallengeCompletes:true,negativeFindingReconciles:true,mappedTwinNoChallenge:true,mappedAndContextNoChallenge:true,excludedClassesNoChallenge:true,exactDeliverableByOrigin:true,earlierAcceptanceUnchanged:true,reconciliationRecomputes:true};
+}
+const stage04NormativeContextChallenge=stage04NormativeContextChallengeJourney(runtime);
+// Detecting controls: the same journey against the actual sources with one decision removed or reverted, in an isolated context.
+const stage04NormativeContextChallengeFaults=[];
+for(const [name,file,before,after,oracle]of [
+ ['context-trigger-not-observed','workflow-engine.js',"if(number===4&&stage04NormativeObligationRetainedAsContext(project,scope))triggers.push('NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT');",'',/STAGE04_CONTEXT_TRIGGER_RECORD_ORACLE/],
+ ['context-trigger-not-challenged','workflow-engine.js',"if(n===4&&author&&safe(author.omissionChallengeTriggers).includes('NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT'))requested.add('DISPOSITION_CHALLENGE');",'',/STAGE04_CONTEXT_CHALLENGE_REQUIRED_ORACLE/],
+ ['context-twin-ignored','workflow-engine.js',"&&!mappedText.has(String(item.text).trim())",'',/STAGE04_CONTEXT_TWIN_ORACLE/],
+ ['context-deliverable-by-class','workflow-engine.js',"STAGE01_ACCEPTED_JOB_DEFINITION:item=>item.provenance?.field==='EXACT_DELIVERABLE_REQUESTED'","STAGE01_ACCEPTED_JOB_DEFINITION:item=>item.classification==='STAGE01_JOB_DEFINITION'",/STAGE04_CONTEXT_DELIVERABLE_ORACLE/],
+ ['context-replaced-version-read','workflow-engine.js',"const accounting=evaluateObligationAccounting(view),","const accounting=evaluateObligationAccounting(project),",/STAGE04_CONTEXT_RECONCILE_ORACLE/],
+ ['context-class-ignored','workflow-engine.js',"STAGE01_CAPTURED_HUMAN_AUTHORITY:item=>['REQUIREMENT','CONSTRAINT','PROHIBITION','REQUESTED_OUTPUT','ACCEPTANCE_CONDITION','DECISION'].includes(item.classification)","STAGE01_CAPTURED_HUMAN_AUTHORITY:()=>true",/STAGE04_CONTEXT_CLASS_ORACLE/]
+]){
+ const context=createVerifierRuntime({TextEncoder,TextDecoder,Event:class Event{constructor(type){this.type=type;}},dispatchEvent:()=>true});
+ for(const source of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js']){let text=fs.readFileSync(source,'utf8');if(source===file){assert.equal(text.split(before).length,2,'STAGE04_CONTEXT_FAULT_ANCHOR: '+name);text=text.replace(before,after);}vm.runInContext(text,context,{filename:source});}
+ assert.throws(()=>stage04NormativeContextChallengeJourney({core:context.closedLoopCore,schema:context.closedLoopWorkflowSchema,engine:context.closedLoopWorkflowEngine,prompts:context.closedLoopPromptEngine,ingestion:context.closedLoopResponseIngestion}),oracle,'STAGE04_CONTEXT_FAULT_UNDETECTED: '+name);
+ stage04NormativeContextChallengeFaults.push(name);
+}
+
 // Reuse the same accepted merge after serialization, and exercise an actual
 // accepted authored response large enough to require manifest-bound context.
 const restoredMerge=JSON.parse(JSON.stringify(mergedAccepted));
@@ -485,7 +591,7 @@ const pressurePrepared=prepare(pressureProject,4,'COMPLETE',prompt=>{
  envelope.records.propositions[0].fields.SATISFACTION_MEANING='The required verified content is present. '+'é'.repeat(45000)+' PROPOSITION-CONDITION-TAIL';
  return envelope;
 });
-const pressureAccepted=accept(pressurePrepared);
+const pressureAccepted=acceptStage04DispositionChallenge(runtime,accept(pressurePrepared));
 assert.equal(engine.operationalNextAction(pressureAccepted,4).operation,'ATOMICITY_CHALLENGE','STAGE04_REVIEW_SUBJECT_ORACLE: bounded authored pressure must trigger the current required challenge.');
 const pressureChallenge=prompts.reserveAndBuildPromptRecord(pressureAccepted,4,{operation:'ATOMICITY_CHALLENGE'}).prompt;
 stage04ReviewSubjectOracle(pressureAccepted,pressureChallenge);
@@ -555,7 +661,7 @@ async function replayBrowserAcceptance(prepared,{helperSource=fs.readFileSync('v
 // validated and accepted; the pending operation remains separately actionable.
 for(const [stage,operation] of [[1,'SEMANTIC_CHALLENGE'],[2,'SEARCH_ADEQUACY_REVIEW'],[3,'SEMANTIC_CHALLENGE'],[4,'DISPOSITION_CHALLENGE'],[4,'ATOMICITY_CHALLENGE']]){
   let p=stage04AcceptanceFixture(runtime,'JOB-REQUESTED-REVIEW-'+stage+'-'+operation);
-  if(stage===4)p=accept(prepare(p,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,p,prompt)));
+  if(stage===4)p=acceptStage04DispositionChallenge(runtime,accept(prepare(p,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,p,prompt))));
   assert.equal(p.stages[stage].gate.complete,true);
   const completedBefore=Object.values(p.stages).map(row=>row.status),before=hash.sha256Value(p),preview=engine.preparePromptContext(p,stage,{operation},{preview:true});
   prompts.buildPromptRecord(stage,preview.project,preview.options);
@@ -577,7 +683,7 @@ for(const result of ['REJECTED','PARTIAL','UNKNOWN','DISAGREED']){
 }
 for(const [stage,operation] of [[1,'SEMANTIC_CHALLENGE'],[3,'SEMANTIC_CHALLENGE'],[4,'DISPOSITION_CHALLENGE'],[4,'ATOMICITY_CHALLENGE']]){
   let p=stage04AcceptanceFixture(runtime,'JOB-CHALLENGE-'+stage+'-'+operation);
-  if(stage===4)p=accept(prepare(p,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,p,prompt)));
+  if(stage===4)p=acceptStage04DispositionChallenge(runtime,accept(prepare(p,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,p,prompt))));
   p=accept(prepare(p,stage,operation,()=>({records:{semanticChallenges:[recordProposal(schema,'semanticChallenges',{tempKey:'rejected-challenge',overrides:{FINDINGS:'A controlling obligation is unresolved.',DISPOSITION:'REJECTED',REASONING:'The proposed work omits the governing condition.'}})]}})));
   if(stage===1){const change=engine.acceptedChanges(p,1).at(-1);engine.recordStageConfirmation(p,1,true,'The objective is correctly represented; this does not resolve the challenge.','FIXTURE',{acceptedChangeId:change.changeId,inputVersion:p.job.CURRENT_INPUT_VERSION});}
   assert.equal(p.stages[stage].gate.complete,false,`Stage ${stage} ${operation} ignored its rejected challenge.`);
@@ -762,7 +868,7 @@ const sourceSearchCompletionObservations=[];
   assert.equal(p.stages[2].gate.complete,true,'REVIEW_REQUEST_PROGRESS_ORACLE: a pending repeated review replaced the accepted approval.');
   assert.equal(engine.operationalNextAction(p,2).operation,'SEARCH_ADEQUACY_REVIEW');
 }
-author=accept(prepare(author,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,author,prompt)));
+author=acceptStage04DispositionChallenge(runtime,accept(prepare(author,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,author,prompt))));
 const propositionId=engine.recordId(engine.recordsForCurrentScope(author,'propositions')[0],'propositions');
 const authorPrepared=prepare(author,5,'COMPLETE',()=>({stageData:{DUPLICATES_REMAINING:'NONE',IMPOSSIBLE_COMBINATIONS:'NONE',UNDEFINED_TERMS:'NONE',CIRCULAR_DEPENDENCIES:'NONE',UNSUPPORTED_REQUIREMENTS:'NONE',APPLICABILITY_UNDETERMINED:'NONE',REQUIREMENTS_WITHOUT_VERIFICATION_PATH:'NONE'},records:{applicabilityRecords:[recordProposal(schema,'applicabilityRecords',{tempKey:'applicability',relationships:{SUBJECT_ID:{recordId:propositionId}},overrides:{PROPOSED_APPLICABILITY:'APPLICABLE',REASONING:'The checklist requirement applies.'}})]}}));
 author=accept(authorPrepared);
@@ -1014,4 +1120,4 @@ const replacement=prompts.reserveAndBuildPromptRecord(legacy,5,{operation:'SEMAN
 assert.equal(replacement.contextManifest.semanticReviewBinding.bindingStatus,'BOUND','The existing correction action cannot produce a replacement review.');
 await verifySourceConflictClosure();
 const sourceApplicabilityCalculation=await verifySourceApplicabilityCalculation();
-console.log(JSON.stringify({semanticReviewAcceptance:'PASS',semanticReviewSelfApproval,sourceApplicabilityCalculation,stage04ReviewSubjectObservations,verificationObservations:sourceSearchCompletionObservations,inapplicableDispositionRequiresIndependentReview:true,mergedObligationsRequireIndependentReview:true,sourceConflictRequiresIndependentResearchChallenge:stage03ConflictChallenge,sourceConflictChallengeFaultsDetected:stage03ConflictChallengeFaults,malformedReviewCases,browserAcceptanceCases,orphanAuditIsNotLiveAttempt:true,requestedReviewPreservesAcceptedProgress:true,pendingReviewIsSeparatelyActionable:true,semanticReviewStages:[1,2,3,4,5,6],pendingProposalsPreserved:true,recordedOperationSelectionPreserved:true,commandGatesUseCurrentOwner:true,automaticNextInstruction:true,explicitLegacyRecovery:true,restorationDoesNotExecuteCorrection:true,reconciliationThenIndependentReview:true,invalidResultsRejected:true,mixedFindingsCannotPass:true,negativeFindingsRouteToCorrection:true,legacyEvidencePreserved:true,validReviewUnlocksStage6:true}));
+console.log(JSON.stringify({semanticReviewAcceptance:'PASS',semanticReviewSelfApproval,sourceApplicabilityCalculation,stage04ReviewSubjectObservations,verificationObservations:sourceSearchCompletionObservations,inapplicableDispositionRequiresIndependentReview:true,mergedObligationsRequireIndependentReview:true,sourceConflictRequiresIndependentResearchChallenge:stage03ConflictChallenge,normativeObligationRetainedAsContextRequiresIndependentChallenge:stage04NormativeContextChallenge,normativeObligationRetainedAsContextFaultControls:stage04NormativeContextChallengeFaults,sourceConflictChallengeFaultsDetected:stage03ConflictChallengeFaults,malformedReviewCases,browserAcceptanceCases,orphanAuditIsNotLiveAttempt:true,requestedReviewPreservesAcceptedProgress:true,pendingReviewIsSeparatelyActionable:true,semanticReviewStages:[1,2,3,4,5,6],pendingProposalsPreserved:true,recordedOperationSelectionPreserved:true,commandGatesUseCurrentOwner:true,automaticNextInstruction:true,explicitLegacyRecovery:true,restorationDoesNotExecuteCorrection:true,reconciliationThenIndependentReview:true,invalidResultsRejected:true,mixedFindingsCannotPass:true,negativeFindingsRouteToCorrection:true,legacyEvidencePreserved:true,validReviewUnlocksStage6:true}));

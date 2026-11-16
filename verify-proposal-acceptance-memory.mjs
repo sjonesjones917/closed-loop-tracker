@@ -3,7 +3,7 @@ import {createVerifierRuntime} from './verifier-runtime.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {stage04AcceptanceFixture,stage04AcceptanceEnvelope,recordProposal,evidence} from './test-fixtures.mjs';
+import {stage04AcceptanceFixture,stage04AcceptanceEnvelope,acceptStage04DispositionChallenge,recordProposal,evidence} from './test-fixtures.mjs';
 
 const intakeFault=process.argv.find(arg=>arg.startsWith('--fault='))?.slice(8)||null;
 if(intakeFault)assert.ok(['raw-json-copy','validation-json-copy'].includes(intakeFault),'Unknown intake allocation fault');
@@ -44,6 +44,8 @@ if(!process.argv.includes('--bounded-heap')){
   }
   let proposal=stageResponse(4,prompt=>stage04AcceptanceEnvelope(runtime,project,prompt));
   project=ingestion.commit(project,proposal.proposalId).project;
+  // The shared accounting keeps possibly normative statements as context: the independent disposition challenge answers it.
+  project=acceptStage04DispositionChallenge(runtime,project);
   const propositionId=engine.recordId(engine.recordsForCurrentScope(project,'propositions')[0],'propositions');
   proposal=stageResponse(5,()=>({stageData:{DUPLICATES_REMAINING:'NONE',IMPOSSIBLE_COMBINATIONS:'NONE',UNDEFINED_TERMS:'NONE',CIRCULAR_DEPENDENCIES:'NONE',UNSUPPORTED_REQUIREMENTS:'NONE',APPLICABILITY_UNDETERMINED:'NONE',REQUIREMENTS_WITHOUT_VERIFICATION_PATH:'NONE'},records:{applicabilityRecords:[recordProposal(schema,'applicabilityRecords',{tempKey:'applicability',relationships:{SUBJECT_ID:{recordId:propositionId}},overrides:{PROPOSED_APPLICABILITY:'APPLICABLE',REASONING:'The checklist requirement applies.'}})]}}));
   project=ingestion.commit(project,proposal.proposalId).project;

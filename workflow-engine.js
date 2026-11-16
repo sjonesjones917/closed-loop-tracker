@@ -2005,7 +2005,23 @@ function accountingDiagnostics(onDiagnostic){const values=[];if(onDiagnostic)Obj
 // NO_PROJECT_RELEVANT_INFORMATION - every content unit, or the single whole-file unit of a file with no mechanical
 // subdivision. Identical copies of the same bytes count once: the bytes are excluded only when every copy is.
 // Stage 03 (conflicting provisions): a recorded source conflict in the current source set.
-function omissionChallengeTriggers(project,stage,operation){
+// Stage 04 (specification 9.6, nonnormative disposition of possibly normative language): an obligation the
+// application holds as normative by its recorded origin and class - a Stage 01 captured requirement, constraint,
+// prohibition, requested output, acceptance condition or decision; a Stage 03 mandatory statement, prohibition or
+// restriction; a Stage 03 candidate obligation; or the accepted Stage 01 exact deliverable - is disposed as retained
+// nonnormative context, is mapped to no requirement, and no other obligation with the same trimmed text is mapped.
+// The accounting is read under the requirements version the accepted change reserved (scope), as it is published
+// right after acceptance, so a reconciliation is judged by its own records rather than those it replaces.
+const STAGE04_NORMATIVE_CONTEXT_ORIGINS=Object.freeze({STAGE01_CAPTURED_HUMAN_AUTHORITY:item=>['REQUIREMENT','CONSTRAINT','PROHIBITION','REQUESTED_OUTPUT','ACCEPTANCE_CONDITION','DECISION'].includes(item.classification),STAGE03_SOURCE_RESEARCH:item=>['MANDATORY_STATEMENTS','PROHIBITIONS','RESTRICTIONS'].includes(item.classification),STAGE03_CANDIDATE_REQUIREMENT:item=>item.classification==='CANDIDATE_OBLIGATION',STAGE01_ACCEPTED_JOB_DEFINITION:item=>item.provenance?.field==='EXACT_DELIVERABLE_REQUESTED'});
+function stage04NormativeObligationRetainedAsContext(project,scope){
+  try{
+    const [jobField]=VERSION_BY_STAGE[4],reserved=scope?.[VERSION_SCOPE_KEY_BY_STAGE[4]];let view=project;
+    if(reserved&&project.job?.[jobField]!==reserved){view=clone(project);publishStageVersion(view,4,jobField,reserved);}
+    const accounting=evaluateObligationAccounting(view),items=safe(accounting.manifest?.items),isMapped=item=>(accounting.mapped.get(item.obligationId)||[]).length>0,mappedText=new Set(items.filter(isMapped).map(item=>String(item.text).trim()));
+    return items.some(item=>!isMapped(item)&&(accounting.dispositions.get(item.obligationId)||[]).some(choice=>choice.disposition==='retained nonnormative context')&&Boolean(STAGE04_NORMATIVE_CONTEXT_ORIGINS[item.origin]?.(item))&&!mappedText.has(String(item.text).trim()));
+  }catch{return false;}
+}
+function omissionChallengeTriggers(project,stage,operation,scope=null){
   const number=Number(stage),triggers=[];if(!schema.SEMANTIC_STAGE_OPERATIONS[number]?.authorOperations.includes(String(operation||'COMPLETE')))return triggers;
   if(number===1){
     const dispositions=new Map(safe(parseCapturedInputSet(project).units).map(unit=>[String(unit?.sourceUnitId||''),unit?.disposition])),units=intakeCoverageManifest(project).units,excludedBytes=new Map();
@@ -2013,6 +2029,7 @@ function omissionChallengeTriggers(project,stage,operation){
     if([...excludedBytes.values()].some(Boolean))triggers.push('SUPPLIED_FILE_WITHOUT_PROJECT_RELEVANT_INFORMATION');
   }
   if(number===3&&recordsForCurrentScope(project,'sourceConflicts').length)triggers.push('CONFLICTING_PROVISIONS');
+  if(number===4&&stage04NormativeObligationRetainedAsContext(project,scope))triggers.push('NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT');
   return triggers;
 }
 function evaluateIntakeAccounting(project,{capture,onReason=null,onShapeIssue=null}={}){
@@ -4588,6 +4605,8 @@ function semanticStageReviewState(p,n){
   if(author?.operation===policy.reconcileOperation||(n===2&&author))for(const op of policy.reviewOperations)requested.add(op);
   // Specifications 6.5A and 8.4: the Stage 01 or Stage 03 omission challenge is required when the accepted author change carries a trigger the application observed at acceptance.
   if((n===1||n===3)&&author&&safe(author.omissionChallengeTriggers).length)requested.add('SEMANTIC_CHALLENGE');
+  // Specification 9.6: a possibly normative obligation the accepted Stage 04 author change retained as context, observed and recorded at acceptance.
+  if(n===4&&author&&safe(author.omissionChallengeTriggers).includes('NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT'))requested.add('DISPOSITION_CHALLENGE');
   if(n===4&&author&&scoped(p,'requirements').some(record=>e0.obligationIdsFromRelationship(fv(record,'USER_INPUT_RELATIONSHIP')).length>1))requested.add('ATOMICITY_CHALLENGE');
   if(n===4&&author&&(scoped(p,'requirements').some(record=>up(fv(record,'APPLICABILITY'))==='INAPPLICABLE')||scoped(p,'evidenceRecords').some(record=>{
     if(Number(record.stage)!==4||up(fv(record,'KIND'))!=='OBLIGATION_DISPOSITION')return false;
