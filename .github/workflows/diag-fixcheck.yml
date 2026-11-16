@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [verify-corrected-iteration.mjs, verify-project-activation.mjs, verify-verifier-runtime.mjs, verify-complete.mjs]
-        sha: [0d66564a26bf656f871f2df945356ab4325aeb08]
+        file: [verify-acceptance-boundary-faults.mjs, verify-semantic-review-acceptance.mjs]
+        sha: [41fe2daa74782cd3b4f3c80ea7968cd574ade281]
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
