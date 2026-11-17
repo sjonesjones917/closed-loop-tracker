@@ -23,6 +23,8 @@ for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js
  if(file==='workflow-schema.js'&&process.argv.includes('--fault=stage04-atomicity-subjects')){const before="ATOMICITY_CHALLENGE:Object.freeze({readCollections:['research','candidateRequirements','sources','evidenceRecords','sourceConflicts','requirements','propositions']";assert.ok(source.includes(before),'Stage04 atomicity withholding fault must reach the repaired read owner.');source=source.replace(before,before.replace(",'propositions'",''));}
  if(file==='workflow-engine.js'&&process.argv.includes('--fault=source-search-bindings')){const guard="reasons.push(...sourceSearchCapabilityState(project, contract).reasons);";assert.ok(source.includes(guard));source=source.replace(guard,'');}
  if(file==='response-ingestion.js'&&process.argv.includes('--fault=review-independence-basis')){const after="review.fields.INDEPENDENCE_DIMENSIONS=clone(independence.dimensions||[{dimension:'APPLICATION_SESSION_DISTINCTNESS',required:true,basis:review.fields.INDEPENDENCE_DETERMINATION,evidence:[reviewer,author].filter(Boolean)},...['APPLICATION_INPUT_ISOLATION','USER_TRANSFER_CONFORMITY','EXTERNAL_CONTEXT_IDENTIFIER_DISTINCTNESS','PROVIDER_CONTEXT_INDEPENDENCE','EXECUTOR_OR_REVIEWER_ROLE_SEPARATION','ENVIRONMENT_INDEPENDENCE'].map(dimension=>({dimension,required:false,basis:'UNKNOWN',evidence:[],limitation:'Not evaluated for this review stage.'}))]);";assert.equal(source.split(after).length,2,'The independence-basis fault must reach the current owner.');source=source.replace(after,'review.fields.INDEPENDENCE_DIMENSIONS=clone(independence.dimensions||[]);');}
+ if(file==='workflow-engine.js'&&process.argv.includes('--fault=resolution-resolved-at-commit')){const after="requirementResolutions:Object.freeze({STATUS:'PROPOSED'})";assert.equal(source.split(after).length,2,'The resolution-status fault must reach the current owner.');source=source.replace(after,"requirementResolutions:Object.freeze({STATUS:'RESOLVED'})");}
+ if(file==='workflow-engine.js'&&process.argv.includes('--fault=resolution-status-not-reviewed')){const after='refreshApplicability(p);refreshResolutionStatus(p);';assert.equal(source.split(after).length,2,'The resolution-review fault must reach the current owner.');source=source.replace(after,'refreshApplicability(p);');}
  if(file==='workflow-engine.js'&&process.argv.includes('--fault=review-request-invalidates')){const anchor='  if(author?.operation===policy.reconcileOperation';assert.ok(source.includes(anchor));source=source.replace(anchor,"  for(const prompt of safe(p.projectData.generatedPrompts).filter(row=>Number(row.stage)===n&&!row.invalidatedBy&&policy.reviewOperations.includes(row.operation)))requested.add(prompt.operation);\n"+anchor);}
  createVerifierRuntime.loadScript(globalThis,source,{filename:file});
 }
@@ -872,8 +874,20 @@ const sourceSearchCompletionObservations=[];
 author=acceptStage04DispositionChallenge(runtime,accept(prepare(author,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,author,prompt))));
 const propositionId=engine.recordId(engine.recordsForCurrentScope(author,'propositions')[0],'propositions');
 const authorPrepared=prepare(author,5,'COMPLETE',()=>({stageData:{DUPLICATES_REMAINING:'NONE',IMPOSSIBLE_COMBINATIONS:'NONE',UNDEFINED_TERMS:'NONE',CIRCULAR_DEPENDENCIES:'NONE',UNSUPPORTED_REQUIREMENTS:'NONE',APPLICABILITY_UNDETERMINED:'NONE',REQUIREMENTS_WITHOUT_VERIFICATION_PATH:'NONE'},records:{applicabilityRecords:[recordProposal(schema,'applicabilityRecords',{tempKey:'applicability',relationships:{SUBJECT_ID:{recordId:propositionId}},overrides:{PROPOSED_APPLICABILITY:'APPLICABLE',REASONING:'The checklist requirement applies.'}})]}}));
+const resolutionAuthorBase=structuredClone(author);
 author=accept(authorPrepared);
 const semanticReviewSelfApprovalCases=[];
+// A requirement-set resolution stays PROPOSED until the Stage 05 independent review bound to it is accepted, which marks it
+// RESOLVED, or records a blocking finding, which marks it UNRESOLVED. The author cannot stamp its own resolution RESOLVED.
+function resolutionStatusControl(){
+ const stageData={DUPLICATES_REMAINING:'NONE',IMPOSSIBLE_COMBINATIONS:'NONE',UNDEFINED_TERMS:'NONE',CIRCULAR_DEPENDENCIES:'NONE',UNSUPPORTED_REQUIREMENTS:'NONE',APPLICABILITY_UNDETERMINED:'NONE',REQUIREMENTS_WITHOUT_VERIFICATION_PATH:'NONE'};
+ const withResolution=accept(prepare(structuredClone(resolutionAuthorBase),5,'COMPLETE',()=>({stageData,records:{applicabilityRecords:[recordProposal(schema,'applicabilityRecords',{tempKey:'applicability',relationships:{SUBJECT_ID:{recordId:propositionId}},overrides:{PROPOSED_APPLICABILITY:'APPLICABLE',REASONING:'The checklist requirement applies.'}})],requirementResolutions:[recordProposal(schema,'requirementResolutions',{tempKey:'resolution',overrides:{DEFECT_TYPE:'NONE',RESOLUTION:'No requirement change is needed.'}})]}})));
+ const statuses=project=>engine.recordsForCurrentScope(project,'requirementResolutions').map(row=>String(engine.recordValue(row,'STATUS')));
+ const reviewed=results=>accept(prepare(structuredClone(withResolution),5,'SEMANTIC_REVIEW',()=>({records:{semanticReviews:results.map((result,index)=>recordProposal(schema,'semanticReviews',{tempKey:`resolution-review-${index}`,overrides:{REVIEW_QUESTION:`Independent question ${index}`,FINDING:`Independent finding ${index}`,REASONING:`Evidence for finding ${index}.`,RESULT:result}}))}})));
+ assert.deepEqual(statuses(withResolution),['PROPOSED'],'REQUIREMENT_RESOLUTION_PROPOSED_ORACLE: an authored resolution is not PROPOSED before its independent review.');
+ assert.deepEqual(statuses(reviewed(['ACCEPTED','ACCEPTED'])),['RESOLVED'],'REQUIREMENT_RESOLUTION_REVIEWED_ORACLE: an accepted independent review did not mark the resolution RESOLVED.');
+ assert.deepEqual(statuses(reviewed(['ACCEPTED','REJECTED'])),['UNRESOLVED'],'REQUIREMENT_RESOLUTION_REVIEWED_ORACLE: a blocking review finding did not mark the resolution UNRESOLVED.');
+}
 {
   const self=structuredClone(author),basis=engine.semanticReviewBasis(self,5),before=hash.sha256Value(self),promptCount=self.projectData.generatedPrompts.length,reservationCount=self.projectData.operationReservations.length;
   assert(basis.authorContextId,'SEMANTIC_REVIEW_SELF_APPROVAL_SETUP_ORACLE: accepted author context is missing.');
@@ -896,7 +910,9 @@ function completeSelfApprovalControl(project){
  semanticReviewSelfApprovalCases.push({caseId:'distinct-reviewer-approval-completes-stage',status:'PASS',acceptedReviewCount:acceptedReviews.length,applicationEstablished:true,stageComplete:project.stages[5].gate.complete});
  return {checkId:'semantic-review.self-approval-rejected',passed:true,cases:semanticReviewSelfApprovalCases,boundary:'Production Stage05 author reservation and acceptance, same-context review reservation refusal before proposal creation with unchanged canonical state, then distinct application-registered reviewer proposal, acceptance and completion. Synthetic actor contexts; no external provider independence or browser claim.'};
 }
-if(process.argv.includes('--self-approval-only')){const focused=accept(review(['ACCEPTED','ACCEPTED']));assert.equal(focused.stages[5].gate.complete,true,'A complete valid independent review no longer passes.');console.log(JSON.stringify({semanticReviewAcceptance:'PASS',semanticReviewSelfApproval:completeSelfApprovalControl(focused)}));process.exit(0);}
+if(process.argv.includes('--self-approval-only')){resolutionStatusControl();const focused=accept(review(['ACCEPTED','ACCEPTED']));assert.equal(focused.stages[5].gate.complete,true,'A complete valid independent review no longer passes.');console.log(JSON.stringify({semanticReviewAcceptance:'PASS',semanticReviewSelfApproval:completeSelfApprovalControl(focused)}));process.exit(0);}
+
+resolutionStatusControl();
 
 // Execute the real UI acceptance handler with the production engine/ingestor.
 // IndexedDB behavior remains covered by the existing local/deployed browser suite.
