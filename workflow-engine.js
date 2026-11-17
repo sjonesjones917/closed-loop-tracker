@@ -4477,7 +4477,14 @@ function currentIterationRefutationSources(p,propositionIds,stage){
  }
  return selected;
 }
-function refreshProps(p){for(const pr of props(p)){const s=pstate(p,pr);for(const [field,key]of Object.entries({TRUTH_VALUE:'truthValue',STATUS:'status',CONTRADICTION_STATUS:'contradictionStatus',CURRENT_SCOPE_STATUS:'currentScopeStatus',EPISTEMIC_BASIS:'epistemicBasis',FRESHNESS_STATUS:'freshnessStatus',REASONS:'reasons',SUPPORTING_EVIDENCE_IDS:'supportingEvidenceIds',DERIVATION_OR_REVIEW_IDS:'derivationOrReviewIds'}))set(pr,'propositions',field,s[key]);}}
+// A recorded delivery is a historical fact. While a Stage 30 delivery with recorded
+// delivery evidence stands, a proposition whose evaluation is otherwise unchanged keeps
+// the earlier registered projection contract it was evaluated and released under: a
+// contract raise alone does not restate what that delivery relied on.
+function recordedDeliveryStands(p){return scoped(p,'deliveryRecords').some(r=>active(r)&&r.derivationKey==='stage30.terminal'&&up(fv(r,'DELIVERY_STATE'))==='AUTHORIZED'&&safe(p.projectData.deliveryAttempts).some(a=>active(a)&&String(fv(a,'DELIVERY_ID'))===rid(r,'deliveryRecords')&&deliveryAttemptState(p,a).status==='DELIVERED'));}
+function earlierProjectionContractId(id){return id!==schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id&&String(id).startsWith('closed-loop-derivation/project-current-projection/')&&Object.hasOwn(schema.derivationRegistry.entries,String(id));}
+function deliveredProjectionIdentity(pr,s){const same=(a,b)=>{try{return h.stableStringify(a??null)===h.stableStringify(b??null);}catch{return false;}},stored=safe(fv(pr,'DERIVATION_OR_REVIEW_IDS')),earlier=stored.filter(earlierProjectionContractId),current=schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id;if(earlier.length===1&&same(safe(s.derivationOrReviewIds).map(id=>id===current?earlier[0]:id),stored)&&Object.entries({TRUTH_VALUE:'truthValue',STATUS:'status',CONTRADICTION_STATUS:'contradictionStatus',CURRENT_SCOPE_STATUS:'currentScopeStatus',EPISTEMIC_BASIS:'epistemicBasis',FRESHNESS_STATUS:'freshnessStatus',REASONS:'reasons',SUPPORTING_EVIDENCE_IDS:'supportingEvidenceIds'}).every(([field,key])=>same(fv(pr,field),s[key])))s.derivationOrReviewIds=stored;return s;}
+function refreshProps(p){const delivered=recordedDeliveryStands(p);for(const pr of props(p)){const s=delivered?deliveredProjectionIdentity(pr,pstate(p,pr)):pstate(p,pr);for(const [field,key]of Object.entries({TRUTH_VALUE:'truthValue',STATUS:'status',CONTRADICTION_STATUS:'contradictionStatus',CURRENT_SCOPE_STATUS:'currentScopeStatus',EPISTEMIC_BASIS:'epistemicBasis',FRESHNESS_STATUS:'freshnessStatus',REASONS:'reasons',SUPPORTING_EVIDENCE_IDS:'supportingEvidenceIds',DERIVATION_OR_REVIEW_IDS:'derivationOrReviewIds'}))set(pr,'propositions',field,s[key]);}}
 function obligations(p){return withProofReviewSnapshot(p,()=>deriveCurrentObligations(p));}
 function deriveLeafTimingSchedule(p,pid,{requireReview=true}={}){
  const visiting=new Set(),errors=[];let count=0;
