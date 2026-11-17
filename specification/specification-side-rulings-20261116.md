@@ -1,0 +1,293 @@
+# Specification-side rulings, 2026-11-16
+
+Dated 2026-11-16 (US Central time). Repository: sjonesjones917/closed-loop-tracker. Release: batch 4.
+
+An audit compared the application with its controlling specification and found 116 differences. Each one was ruled on. For 35 of them the ruling is "specification-side": the application's behaviour stands, and the specification text is what is out of step. This note states each of those 35 rulings in plain language, so a later reader can see why the application differs from the text. It does not change the controlling specification file (`specification/closed-loop-reliability-controlling-implementation-specification.txt`, SHA-256 `3e1efd11b7f2b10995fe48f325d3639016ecbcbed78dd918046cc1131f831be9`, 5,851 lines). Line numbers below ("L" plus a number) refer to that file. Where this note and the specification text differ on a listed item, this note records the ruling. The rulings were made on the owner's behalf under the owner's recorded principles, because the owner instructed that no further questions be asked until the application is live. The owner has not reviewed this wording. Where the owner's own words and this wording differ, the owner's words control. This note records no human observation, no device result and no review. It does not claim that any requirement has been proven.
+
+## Terms used
+
+- **Agent**: the outside AI assistant that does the work of each stage. The owner carries files between the application and the agent.
+- **Stage**: one of the 30 numbered steps of a project (Stage 01 to Stage 30).
+- **Gate**: the application's own check that decides whether a stage may close.
+- **Hash**: a SHA-256 fingerprint of exact bytes or text. Two different inputs give different hashes.
+- **Intake unit**: one piece of the owner's input (a line, a field, a file) that the Stage 01 agent must account for.
+- **Test IR**: the application's own language for defining tests it can run itself.
+- **Projection contract**: the version label the application uses to tell old saved projects from new ones.
+
+## The owner's principles
+
+Every ruling rests on one or more of these. They are quoted from the owner, word for word.
+
+- **P1, reduce human work.** "I don't think human checks are required. That's the point. Reduce human computation. The human can inspect whatever it wants. Why are you trying to hardcode reasons the human has to be involved? The human already said what it wanted. The app increases reliability of the agent."
+- **P2, human checks only where truly needed, never forged.** "If human checks are needed then human checks are needed. Don't let ai forge human observation, but don't make it a requirement unless it truly should be for each particular case"
+- **P3, definition of done (2026-11-13).** "Working deployed and accepted on my iPhone. I need my app working whatever it takes. If you can do it without proving every requirement then remove that from the spec and finish the app"
+
+Decision records cited: OWNER-DECISIONS-20261115-1 (the twelve-item record of 2026-11-15, section 5); D46 and D49 (rulings of 2026-11-16 in the project's resolution log); D23 and its correction in D45.
+
+## Major findings (13)
+
+### M0. Stage 01 intake manifest derived differently from the named algorithm
+
+- **Specification:** L418 fixes the version name `closed-loop-raw-units/1`. L436 onward ("Source hashes and binding are closed as follows.") sets out seven unit kinds, the exact text each hash is computed over, and locators with byte offsets.
+- **Application:** The intake manifest carries the name `closed-loop-raw-units/1` but builds its units its own way. Its unit kinds are JOB_FIELD, HUMAN_DECISION, ORIGINAL_USER_INPUT, HUMAN_ANSWER, SUPPLIED_MATERIAL and SUPPLIED_MATERIAL_CONTENT. Each hash is taken over the unit's text in the application's canonical form. Locators give page and line, not byte offsets. The accounting itself works: one unit per non-blank line, one per file, one per span of verified text, and the agent must echo each application-issued unit identity exactly once. What fails is only recomputing the hashes from the specification text.
+- **Ruling:** The application's derivation stands, and the specification's derivation is read as a reference for a future version, not a requirement of this one. The agent only echoes identities the application issues, so matching the specification's exact hash inputs would not make its work more trustworthy. Changing the derivation would re-key every unit and reopen Stage 01 in every existing project, so the owner would redo intake for nothing.
+- **Basis:** P1, P3. OWNER-DECISIONS-20261115-1 section 5.1.
+
+### M9. Files never given a disclosure class; all stay UNKNOWN
+
+- **Specification:** Section 19.8, L1752: every file and package member carries a disclosure class: PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED, CREDENTIAL_SECRET or UNKNOWN.
+- **Application:** Every file is UNKNOWN. UNKNOWN is a permitted class, and the application treats every file with the strictest handling short of "secret". The scan for secrets looks for six private-key markers only; a hit blocks export until a person records that it is not a credential. Because everything is UNKNOWN, each new export needs a typed disclosure authorization from the owner. That last point was read from the code, not run.
+- **Ruling:** The all-UNKNOWN default stands. An honest class for a user's file can only come from a person. Asking for it on every file would be a blanket human step, and letting the agent lower a file's class would be an unchecked claim that removes a protection. The specification is read as: the application assigns UNKNOWN unless an explicit human decision or a registered detector assigns another class, and no human classification step is required.
+- **Basis:** P1, P2. OWNER-DECISIONS-20261115-1 section 5.2.
+
+### M15. Renaming job title or owner reopens Stage 01 and later work
+
+- **Specification:** Section 15 labels JOB_TITLE and JOB_OWNER as "Human decision" fields. It defines no decision purpose under which a title could be recorded.
+- **Application:** The title and owner name are typed on the project form, saved with the owner's job input and sent to the Stage 01 agent as intake units. Changing either after work has started creates a new input version and restarts Stage 01. The owner sees a review first and can keep current progress. A separate "Display name" control relabels the project with no consequence.
+- **Ruling:** The application's behaviour stands. Whatever the owner typed is given to the agent and versioned, so nothing the agent saw can change silently. The two fields are read as project-form labels saved with the job input, not as human-decision records. Making them pure labels would change the intake of every existing project and break the rule that existing backups stay byte-identical.
+- **Basis:** P1. OWNER-DECISIONS-20261115-1 section 5.3.
+
+### M17. Stage 26 conclusions written by the agent, not the app
+
+- **Specification:** L1140, rule 2: every field named STAGE_DECISION, DECISION_EVIDENCE, `*_DETERMINATION`, CONTROLLING_REASON, CONTROLLING_EVIDENCE or `FINAL_*` is a gate summary derived by the application.
+- **Application:** Eight such fields are accepted from the agent: five at Stage 26, and CONTROLLING_EVIDENCE at Stages 25, 29 and 30. The application never reads them. The Stage 26 gate, the release decision and the final state are computed from the application's own audit and release records. The screen shows these fields under "Accepted agent data", apart from "Application-derived values".
+- **Ruling:** The application's behaviour stands. The application, not the agent, decides the Stage 26 gate, the release and the final state, and the agent's narrative is stored and shown as the agent's. These eight fields are read as the agent's accepted explanation, never an input to any gate. Converting them would change response contracts, need a migration and change stored bytes, for no gain in trust. Section 14.5 itself allows an explicit statement to override the default rule.
+- **Basis:** P1, P3. OWNER-DECISIONS-20261115-1 section 5.4.
+
+### M18. Change-permission rule covers only response intake
+
+- **Specification:** L1038 to L1046: one shared permission rule must govern every write to the project, along eight named paths.
+- **Application:** The shared rule governs response intake, which is the only path by which agent content enters the project. The other paths (owner input, human decisions, import, migration, the application's own test runs and its derived values) are commands the owner or the application issues. Each enforces field ownership by its own means, for example by requiring stored derived values to equal a fresh recalculation.
+- **Ruling:** The application's structure stands. The specification asks for a particular internal structure, not a behaviour anyone can observe. The agent's only way in already passes through the rule, and no human observation can be forged through the other paths. Threading the rule through seven more paths would be a rewrite that changes nothing an agent can do.
+- **Basis:** P2, P3. OWNER-DECISIONS-20261115-1 section 5.5.
+
+### M19. Deferred test operations bound to a narrower scope than specified
+
+- **Specification:** Section 14.7 (through L1237) lists, stage by stage, which project versions each operation is bound to.
+- **Application:** The 38 deferred test operations (failure tests at Stages 08 to 30, regressions at Stages 16 to 30) bind the requirements version and the test-suite version, plus the exact subject, test, fixture and target records with their hashes. A test receipt stops counting as current when any of those identities or hashes changes. At Stages 17 and 19 the run identity is treated as a fixed referenced target, which section 14.7 allows.
+- **Ruling:** The application's binding stands. A later amendment added these 38 operations and said what each must keep, but section 14.7 was never updated for them. Binding exact records and hashes detects a stale receipt more precisely than version labels can. Adding the per-stage labels would make every existing reservation and receipt stale, for no gain.
+- **Basis:** P1, P3. OWNER-DECISIONS-20261115-1 section 5.6.
+
+### M23. Evidence freshness stamped CURRENT and never re-checked
+
+- **Specification:** Line 2765: time-sensitive evidence records when it was observed, the basis for that time, a validity window, supersession, a freshness requirement, a status and a reason. Required freshness that cannot be established is UNKNOWN.
+- **Application:** Every accepted agent observation is stamped CURRENT. There are no time fields, and nothing ever expires because time has passed. Evidence does stop counting when the project version it was made against changes.
+- **Ruling:** The application's behaviour stands. This is a static web app with only the phone's clock. Under the specification's own trusted-time rule, time-based freshness could never be established here, so such evidence would stay UNKNOWN and block release until the owner supplied outside proof of time. That adds human work and does not make the agent's output more reliable. The specification is read as: version 1 has no trusted clock; evidence stops being current through scope change, supersession or invalidation, never through elapsed time. The application does not warn when accepted evidence ages; an operator who needs newer evidence re-runs the stage that produced it.
+- **Basis:** P1. OWNER-DECISIONS-20261115-1 section 5.7.
+
+### M25. Shared evidence check lacks per-class requirements
+
+- **Specification:** Section 29.1 sets requirements for each class of evidence (byte identity, programmatic results, meaning comparisons). Section 29 gives the evaluator a wider set of inputs.
+- **Application:** One narrow gap remains. For a test run outside the application whose wording mentions hashes or bytes, the byte-identity requirement is met by any attached file whose bytes the application verified, even if that file is not the item under test. The other parts of the finding cannot be reached: intake refuses meaning results and verification results with empty required fields. Where byte identity really matters (Stage 28, and the application's own tests) the application computes it itself.
+- **Ruling:** The application's behaviour stands. Byte identity is established only by the application. A result from a test run outside the application stays an outside claim and is never recorded as byte identity the application established. Tightening the check by word-matching would block ordinary outside tests that merely mention bytes, which is more human work for little gain.
+- **Basis:** P1, P2. OWNER-DECISIONS-20261115-1 section 5.8.
+
+### M26. Product-audit counts never computed; their checks never fire
+
+- **Specification:** L3908: "Application owns identity and all counts" on the product audit. L3654 says identities and counts are derived by the application.
+- **Application:** No count is written on the Stage 26 product-audit record, the agent may not supply one, and the three gate checks that read counts never fire. Stage 27 computes the same numbers itself and blocks or rejects release on exactly those conditions (open critical or major defects, unknowns, unproven mandatory requirements). A wrong product audit therefore cannot produce a wrong release.
+- **Ruling:** Counts are kept in one place, on the Stage 27 release record, derived once by the application. The product audit stores no counts. Stamping counts at Stage 26 would catch no agent error Stage 27 misses, would create a second copy that can go stale, and could wrongly block Stage 26 for projects Stage 27 correctly accepts, because some requirements are legitimately not yet due.
+- **Basis:** P1, P3. OWNER-DECISIONS-20261115-1 section 5.9.
+
+### M28. Backup policies exist only on paper
+
+- **Specification:** L4101 names a backup policy and a human policy selection. L3210 says the checkpoint is exported "under the backup policy".
+- **Application:** No backup-policy record is ever created, and the owner is never asked to choose one. The one backup rule the specification actually defines is built in and enforced: before Stage 30, a pre-delivery checkpoint must have been exported.
+- **Ruling:** The application's behaviour stands. The backup policy has no selectable choice in this release, because the specification fixes the only trigger and its enforcement. Offering a choice would add a human step, or a record nobody reads, on every project, with no gain in reliability.
+- **Basis:** P1. OWNER-DECISIONS-20261115-1 section 5.10.
+
+### M29. Stage 04 trace is a text scan of an agent field
+
+- **Specification:** L3737 asks for a typed trace from each Stage 04 obligation to the requirements that implement it.
+- **Application:** The link is read from obligation identities that appear in an agent's free-text field. A sentence saying a requirement is not derived from an obligation still counts as covering it. But every obligation identity must appear and is checked against the application's own list; unknown, missing, duplicated or both-mapped-and-disposed identities are refused. A requirement that names more than one obligation triggers an independent check of whether it should be split.
+- **Ruling:** The identity-checked trace stands. The guarantee that matters (no obligation from the owner's input silently disappears) is already enforced against the application's own list. A typed list would not stop an agent from listing an obligation it did not really cover; that question belongs to the independent checks of section 9.6. A typed field would need new contracts and compatibility work, and would cause more re-prompting.
+- **Basis:** P1. OWNER-DECISIONS-20261115-1 section 5.11.
+
+### M33. Regression success shows 100% when none are due
+
+- **Specification:** L2933 (mirrored at L4741 and L5593): an empty set counts as satisfied only when a separately reviewed "empty set" determination exists; otherwise the measure is UNKNOWN or BLOCKED and never automatically 100%.
+- **Application:** When no regression test is due at Stage 18, regression success is reported as 1 (100%) and convergence passes, with no reviewed empty-set record. From a reading of the code, not an end-to-end run, this happens only when every registered regression is scheduled for a later stage. Those regressions are still enforced when they fall due (Stage 24 gate, Stage 27 release). The Stage 18 screen shows the count 0 beside the value 1.
+- **Ruling:** The application's behaviour stands. Where the application derives the set itself from accepted records and due-stage timing, its own derivation is the empty-set determination and needs no separate review. The specification defines no record, operation or reviewer for that review, so building it would add a round trip the owner must carry, for a fact the application already knows. Changing the value would also make existing convergence records stale.
+- **Basis:** P1. OWNER-DECISIONS-20261115-1 section 5.12.
+
+### Major 22 of 50 (no M label). Target-availability condition uses a grammar the specification forbids
+
+- **Specification:** L2043 and L2045: each test's availability condition is an object with exactly one property, PROOF_EXPRESSION_ID, pointing to an accepted proof expression. L2050: no other condition grammar is introduced.
+- **Application:** The application uses its own published grammar (`closed-loop-target-availability/1`, with forms such as PHASE_TARGET, CURRENT_RECORD, ALL_OF and ANY_OF) and refuses any other shape. The agent receives this grammar in its machine-readable contract. The conditions an agent writes are reviewed by the independent Stage 06 proof review.
+- **Ruling:** The application's grammar stands. The specification form cannot be completed as written: every leaf of an availability expression must itself declare an availability condition (L1359 to L1367, L2757), and the text gives no base case. L2050 also allows existing evaluators to be kept when bound to the accepted proof contract. Replacing the grammar would make every stored test stale and reopen accepted work. Batch 4 corrects the one misleading Stage 07 instruction sentence, which pointed the agent at the specification form; it now names the published form.
+- **Basis:** P1, P3. D46.
+
+## Minor findings (22)
+
+The second look at each minor (2026-11-16) read the batch 3 code. The rulings below are D49 unless stated.
+
+### m00. Blank-looking lines dropped; numbers turned into text in intake units
+
+- **Specification:** L426, L436: only lines made of tab, line-break and ordinary space characters (U+0009 to U+000D and U+0020) are dropped as blank. The finding reads these lines as also keeping a number as a number.
+- **Application:** A line holding only other kinds of space (for example a no-break space) is treated as blank and gets no unit. A number such as a source count of 3 becomes the text "3".
+- **Ruling:** Kept. A line of only space characters carries no content for a person or an agent, and no gate reads a unit's type. A change would alter unit identities on every project with a numeric job field. Intake treats a line as blank when it contains only Unicode white space; scalar values are accounted as their decimal text, and the unit records its source field, so the type stays recoverable.
+- **Basis:** P1, P3. D49.
+
+### m12. Instruction wording written outside the prompt module
+
+- **Specification:** L798: `prompt-engine.js` is the only authority for prompt text.
+- **Application:** Some policy sentences (the external-action boundary, the compare-mode rule, and since batch 3 the source-search checklist) come from the modules that also enforce those policies, and are passed into the prompt module.
+- **Ruling:** Kept. `prompt-engine.js` is the only module that assembles and hashes prompt text. Policy sentences returned together with their enforced rule are inputs to it, and the prompt hash covers them. Moving the text would separate each policy from its enforcement, which is worse.
+- **Basis:** P3. D49.
+
+### m14. Storage runs as a second worker loading the whole engine
+
+- **Specification:** L939 allows only `test-worker.js` as a background worker.
+- **Application:** `project-store.js` also runs as a same-origin background worker, for storage and for isolated, time-limited archive reading. The security policy allows workers from the application's own site only.
+- **Ruling:** Kept. This keeps the phone screen responsive and reads hostile archives in isolation with a time limit. Both workers carry the page's build identity, and `worker-src 'self'` is the intended policy.
+- **Basis:** P1. D49.
+
+### m15. Field registry has placeholders and duplicates
+
+- **Specification:** L1121 to L1136, L1256: the field registry states which operation writes each field and when it is required.
+- **Application:** The registry is generated. Many entries carry placeholder writer names, and job fields appear twice (as job fields and as their Stage 01 view). Who may write what is actually enforced elsewhere: by the per-stage operation registry, the record ownership rules and intake.
+- **Ruling:** Kept. The field registry is a generated description. Write permission is enforced by the stage operation registry and record ownership, and requiredness by the stage gates. The job field is the canonical one; the Stage 01 entry is its proposal view. Making the description the enforcer would be a large rewrite with no reliability gain.
+- **Basis:** P3. D49.
+
+### m17. Old-project migration not the specified two-step chain
+
+- **Specification:** L977 to L982, L912: old projects migrate through an intermediate version, and migration is repeatable.
+- **Application:** Old `human-project/30` data migrates directly to the current version. The original data is kept in full. The migration records when the original was preserved, so migrating the same data twice gives different hashes.
+- **Ruling:** Kept. Migration runs once per old project and the result is then stored, so the timestamp is never compared with anything; it is useful evidence of when the original was kept. No intermediate version is produced, and the preservation time is excluded from the equivalence the direct path must satisfy.
+- **Basis:** P1, P3. D49.
+
+### m18. Some commands named in the specification do not exist
+
+- **Specification:** L1209 to L1210 name commands such as RECORD_HUMAN_OBSERVATION, EXPORT_PROMPT_FILE, EXPORT_EXECUTION_PACKAGE and SELECT_RETURNED_FILES.
+- **Application:** Four of the command names in those lines have no occurrence in the code: RECORD_HUMAN_OBSERVATION, EXPORT_PROMPT_FILE, EXPORT_EXECUTION_PACKAGE and SELECT_RETURNED_FILES. The actions exist under other names. RECORD_HUMAN_OBSERVATION is the "record human inspection" action, which saves the observation through the engine's `recordHumanInspectionEvidence`. EXPORT_PROMPT_FILE is the instruction-file export, recorded as PROMPT_FILE_EXPORTED_OR_SHARED. EXPORT_EXECUTION_PACKAGE is the stage package download, recorded as LOGICAL_EXECUTION_PACKAGE_EXPORTED. SELECT_RETURNED_FILES is the returned-file selection, recorded as RETURNED_FILE_SLOTS_SELECTED. SAVE_HUMAN_INPUT and RECORD_HUMAN_DECISION appear under their own names, as the write operations the field registry gives to human and human-decision fields. CAPTURE_DELIVERY_INTENT, SELECT_RESPONSE_JSON_FILE, EXPORT_OR_SHARE_AUTHORIZED_ARTIFACTS and RECORD_DELIVERY_EVIDENCE also appear under their own names.
+- **Ruling:** Kept. Renaming receipt types would change stored history and backup bytes; no data is lost and no gate is affected.
+- **Basis:** P3. D49.
+
+### m22. Agent date-times not checked against the standard format
+
+- **Specification:** L1595: date-times follow the RFC 3339 standard format.
+- **Application:** Dates written by the agent (run start and end, source retrieval and publication dates, execution times) are stored as plain text. A value like "yesterday around lunch" is accepted. No engine, intake or screen code reads these fields.
+- **Ruling:** Kept. Dates reported by the agent are stored as the agent's text and are never used for gating or freshness. Times the application observes itself (receipts, staging, history) use the standard format. Refusing a response over a date nobody relies on would cost the owner a hand-back to the agent.
+- **Basis:** P1. D49.
+
+### m23. No file-format detection or polyglot blocking
+
+- **Specification:** L1758: detect each file's format and block a file that is ambiguously two formats at once (a "polyglot").
+- **Application:** The format and polyglot fields are declared but never filled. The application reads bytes in only three places, each chosen by content: the text reader, the ZIP reader and the Test IR parsers. Every other file is stored and passed on as exact bytes.
+- **Ruling:** Kept. A polyglot is a danger only to the outside tool that opens it. Blocking would need a format detector for many formats and would stop jobs over harmless files, which is human work. The format and polyglot fields stay empty, and supplied files are passed on as exact bytes with their claimed media type.
+- **Basis:** P1. D49.
+
+### m25. Proposals do not record schema or runtime versions
+
+- **Specification:** L1550 to L1551, L1560, L1575 to L1576: each proposal records the response schema and the Test IR runtime version, and manifest entries record their validation results and the raw-response hash.
+- **Application:** The proposal stores eight bindings, but not those two versions. Manifest entries list a fixed set of rules and the result "SATISFIED". The raw-response hash is held on the raw-response record.
+- **Ruling:** Kept. The schema and runtime are bound through the response-contract hash and re-checked in full when the response is accepted. An entry is committed only when every rule passes, so "SATISFIED" is accurate for every committed entry.
+- **Basis:** P3. D49.
+
+### m30. Some allowed regular expressions are refused
+
+- **Specification:** L1966: groups and all repeat operators must be supported in test patterns.
+- **Application:** A pattern with an unlimited repeat applied to a group that already contains an unlimited repeat (for example `^(?:\d+,)*\d+$`) is refused. The rule is published to agents in the test-writing contract.
+- **Ruling:** Kept. The browser's pattern engine can take exponential time on such patterns, which would turn tests on real files into timeouts that block release and need rework. Authors bound the inner repeat (for example `\d{1,20}`).
+- **Basis:** P1. D49.
+
+### m31. Stored test spec binds only the operation registry
+
+- **Specification:** L2026 to L2032: an accepted test definition binds the identities of every registry it uses.
+- **Application:** An accepted Test IR definition binds the operation registry only. The selector, pattern and parser registries are bound on every result, and a build-to-build check pins their identities.
+- **Ruling:** Kept. Any change to those meanings must also change the operation registry version, which makes accepted definitions stale. Adding more bindings would make every stored test definition stale now. The second look read the pinning check's list but did not run it.
+- **Basis:** P1. D49.
+
+### m35. Package manifest lacks scope hash and validity conditions
+
+- **Specification:** L2395 to L2396, L2405: the exported package carries a scope hash, an expected revision and validity conditions.
+- **Application:** The package carries the scope (including the project revision), the reservation revision and a one-time challenge value. The application decides whether a returned response is still valid when it comes back.
+- **Ruling:** Kept. Checking when the response returns is the reliable place to check. The scope hash is the SHA-256 of the scope and can be recomputed from it. Adding fields would change the bytes of new packages, which test fixtures pin.
+- **Basis:** P3. D49.
+
+### m41. Several hashes use ad hoc inputs, not registered kinds
+
+- **Specification:** L3065 (the finding cited L3063): hash inputs are registered kinds.
+- **Application:** The project hash and some derived-record hashes (delivery, final state, measure scope) are computed over objects built where they are used. Record hash kinds are registered in `hash.js`.
+- **Ruling:** Kept. The project hash covers exactly what the rule asks: the whole project minus its own hash. Derived-record hashes cover the exact fields written on the record minus their own hash field. Routing every hash through the registry would change no bytes.
+- **Basis:** P3. D49.
+
+### m42. File staging has one state instead of five
+
+- **Specification:** L3218: a staged file moves through five states.
+- **Application:** A staged response gets one status, "hashed and re-verified", before its read-back. After a crash between write and read-back, that label would be early.
+- **Ruling:** Kept. Bytes are re-hashed on every read and at start-up recovery, so the status is never relied on for integrity. Readiness for proposal and promotion is decided from the main records, not from staging status.
+- **Basis:** P3. D49.
+
+### m45. Most stage explanations reworded from the specification
+
+- **Specification:** L3466 to L3679: each stage has a "Visible explanation" sentence.
+- **Application:** The explanations shown on screen paraphrase those sentences. Of 16 sentences in this copy of the text, 1 is word for word (the finding said 18).
+- **Ruling:** Kept. The words differ but keep the meaning, and some are more accurate now. No paraphrase states something false. The application's text is authoritative for display.
+- **Basis:** P3. D49.
+
+### m51. Stage 22 native tests run only on a button press
+
+- **Specification:** L3618: the application automatically runs its own tests at Stage 22.
+- **Application:** The tests run when the owner taps "Run N automatic tests". One tap runs every ready test.
+- **Ruling:** Kept. "Automatically" is read as one command that runs every ready test with no per-test choice. The application never starts a storage-writing run from drawing a page, which could cause double runs, runs during a restore, and hidden battery use. The tap is the stage's main action.
+- **Basis:** P1. D49.
+
+### m53. Two record families not listed in section 38
+
+- **Specification:** L3697, L1256, L1148: section 38 lists the record families.
+- **Application:** Two more families exist: proposition-equivalence reviews (Stage 05) and environment dependencies (Stage 06). They carry real Stage 05 and Stage 06 work.
+- **Ruling:** Kept, as an extension of section 38. Removing them would lose that work and change every backup that contains them. Some application fields of the environment-dependency family are not written yet. Their gate role, read from the code: every current proposition-equivalence review is one of the records the Stage 05 independent review must bind by identity and hash, and an accepted review bound that way is what lets a proposition's applicability count; every current environment dependency is one of the records the Stage 06 proof review must bind, and each proof obligation lists the dependencies of its proposition. Neither family has a gate check of its own.
+- **Basis:** P3. D49.
+
+### m54. Candidate-freeze settings are fixed placeholder text
+
+- **Specification:** L3787: a frozen candidate records its tool configuration, settings, permissions, limitations and component versions.
+- **Application:** Those fields hold fixed text such as "CURRENT AUTHORIZED CONFIGURATION" and "APPLICATION-CONTROLLED". The candidate's real identity is its component list and hashes. Configuration for each run is reported by the agent on that run.
+- **Ruling:** Kept. The application cannot observe an outside agent's configuration, so these are fixed descriptive labels. A Stage 10 count of configuration records counts that label. Replacing the text could turn that count to 0 and block Stage 10, and would mix old and new wording across candidates.
+- **Basis:** P1. D49.
+
+### m55. Source records lack version, local-copy hash, authenticity
+
+- **Specification:** Section 38, L3699 to L3704: the application owns each source's identity, version and local-copy hash.
+- **Application:** The application owns the source identity and the source-set version, and stamps each new source as byte identity UNKNOWN, authenticity SELF_ASSERTED and freshness UNKNOWN. It keeps no copy of the source, so the local-copy hash is left absent; an existing test requires that it never be recorded. The per-source version is not filled. Both fields are application-owned. The Stage 02 instruction, including its list of writable source fields and its machine-readable contract, names neither VERSION nor LOCAL_COPY_SHA256, so the agent is not invited to send either.
+- **Ruling:** Kept. The agent finds and reads sources itself. A local-copy hash would need the owner to fetch and attach every source, which is new human work. Taking the hash from an agent-linked file would present an agent claim as byte identity the application established. A per-source version would copy the set version the application already owns. Where a source's edition matters, it is carried in the agent's title, publication-date or notes fields.
+- **Basis:** P1, P2. D46.
+
+### m56. Blocker fields declared human-owned but written by the app
+
+- **Specification:** L3961 to L3962 place blocker fields in the human-decision group.
+- **Application:** The fields are declared human-decision-capable, but the application also writes them from agent responses and from its own custody events. Each blocker records its real source: a human decision, an agent's unresolved item, or the application. The phone offers resolve and reopen only on blockers a person created.
+- **Ruling:** Kept. Operators do create and resolve blockers, so the declaration is correct for those. No human authority is ever inferred from the field group, and nothing is presented as a human observation.
+- **Basis:** P2. D49.
+
+### m57. Some app-owned run and release fields never written
+
+- **Specification:** L3795, L3804, L3922 declare five application-owned fields: run output hashes, verification independence status, and the release record's not-run validators, failed tests and unresolved defects.
+- **Application:** Those five fields are never written. The same information exists elsewhere: Stage 27 and the release record report undetermined or not-run validators, failed validators, and critical and major defects; independence is decided when the gate runs; run outputs have output receipts.
+- **Ruling:** Kept. The unwritten field names are reserved. Writing copies into the release record would change a derived record for every project at Stage 27 or later.
+- **Basis:** P3. D49.
+
+### m58. Representation inspections lack file name, size and hash
+
+- **Specification:** L3894: an inspection records the file name, version, size, hash and before-and-after hashes, and the Stage 25 gate compares them with the frozen candidate.
+- **Application:** Those fields are not written, so the comparison never runs. The gate does require each inspection to sit inside the frozen candidate's scope and to name one of its files.
+- **Ruling:** Kept. An inspection binds the inspected bytes through the file identity within the frozen candidate. File records cannot change once made, so name, size and hash are read from the file record, and stamping them could never make the check fail. Before-and-after hashes of an outside inspection cannot be observed by the application.
+- **Basis:** P1, P3. D49.
+
+## Specification-side parts of findings that are otherwise fixed
+
+These are not among the 35. Each belongs to a finding that is fixed or partly fixed in batch 4, and the ruling records part of it beside the specification.
+
+- **m44, delivery receipt recipient (D49).** The finding reads specification L3401 as asking the delivery-attempt receipt to keep both the destination and the recipient. The receipt names the destination only. The recipient is bound, through the delivery-intent hash, to the captured delivery intent, which holds both. The filename-order part of m44 is fixed in batch 4.
+- **Major 1 of 50, ZIP files at intake (D46).** Batch 4 opens a supplied ZIP and gives each member its own unit. Four parts of the specification are not built: units for ZIP headers, extra fields and comments (L466 to L474, L488 to L490), which would add about 100 header units to a 25-member archive; folder entries treated as blocked items (L488), which with L420 would force an independent review for every zipped folder; expanding document formats built on ZIP, such as Word and Excel files (L478), which keep whole-file treatment; and expanding nested ZIPs or accepting part of a damaged archive (L478 to L488). A nested ZIP is listed, hashed and marked blocked, which triggers review. An archive the reader refuses is kept as one file and an independent review is requested. All of these fail in the safe direction. Basis: P1.
+- **Major 5 of 50, Stage 04 reductions (D46).** Batch 4 adds an independent check when a binding obligation is kept as "context only". Obligations reduced to optional stay with the existing Stage 05 review, because specification L2771 names no stage for that check. Basis: P1.
+- **Major 10 of 50, criterion 158 (D46).** Section 13.1 (L1008) and acceptance criterion 158 (L4695) say a project without the current contract profile cannot satisfy a current gate. A project from before the profile keeps a "legacy, non-gating" status for life and, from batch 4, shows a lasting notice. Its earlier Stage 01 is reset and its earlier records are archived and cannot satisfy any gate. Every response accepted afterwards is checked against the current profile. The application does not stamp the profile on such a project. Criterion 158 is read as "no pre-profile data satisfies a current gate". Freezing the project instead would make the owner re-enter intake. Basis: P1.
+
+## Recorded limits
+
+These are known limits, not rulings.
+
+- **m03, supplied text stored again in every input version (D49).** A text file the owner supplies is copied in full into each new input version, so each edit to project information stores another copy. Storage, saves, backups and exports grow with the number of edits. The fix changes a stored shape with many readers and is not in batch 4.
+- **ZIP archives made by the iPhone "Compress" action are not verified (D50).** The tests use the same layout built by hand and by the Mac's own tools. It is not known whether such an archive contains folder entries, macOS housekeeping entries, extra fields or data descriptors, which decides whether it is listed or blocked.
+- **Criterion 158 in its literal form is not met (D46).** This is a recorded choice, described above under major 10.

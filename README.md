@@ -82,6 +82,8 @@ Local and deployed Chromium verification are required browser proofs, but they d
 
 The owner decided on 2026-11-13 that done means the application works, is deployed, and is accepted by the owner on the owner's physical iPhone in Safari, and that individually proving every normative requirement is not a condition of acceptance. The decision, with the owner's words, is recorded beside the controlling specification in `specification/owner-acceptance-amendment-20261113.txt`. The specification text itself is not edited and still contains the superseded sentences; the record states which ones and why.
 
+The differences between the application and the specification text that were ruled specification-side on 2026-11-16 are stated, one ruling each, in `specification/specification-side-rulings-20261116.md`. That note does not change the controlling specification file, and the owner has not reviewed its wording.
+
 `final-acceptance.mjs` therefore no longer blocks on the requirement-trace figure. The figure is still computed from the current executed evidence and is published as informational, with `acceptanceCondition: false` and at its actual value. Acceptance under this amendment is not a claim that every requirement has been individually proven. Every other acceptance condition, test, limit and refusal is unchanged. `verify-final-acceptance.mjs` fails if the committed record differs from the digest the gate names.
 
 ## Repository physical acceptance preparation
