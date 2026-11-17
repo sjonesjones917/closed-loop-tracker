@@ -2013,12 +2013,14 @@ function accountingDiagnostics(onDiagnostic){const values=[];if(onDiagnostic)Obj
 // The accounting is read under the requirements version the accepted change reserved (scope), as it is published
 // right after acceptance, so a reconciliation is judged by its own records rather than those it replaces.
 const STAGE04_NORMATIVE_CONTEXT_ORIGINS=Object.freeze({STAGE01_CAPTURED_HUMAN_AUTHORITY:item=>['REQUIREMENT','CONSTRAINT','PROHIBITION','REQUESTED_OUTPUT','ACCEPTANCE_CONDITION','DECISION'].includes(item.classification),STAGE03_SOURCE_RESEARCH:item=>['MANDATORY_STATEMENTS','PROHIBITIONS','RESTRICTIONS'].includes(item.classification),STAGE03_CANDIDATE_REQUIREMENT:item=>item.classification==='CANDIDATE_OBLIGATION',STAGE01_ACCEPTED_JOB_DEFINITION:item=>item.provenance?.field==='EXACT_DELIVERABLE_REQUESTED'});
-function stage04NormativeObligationRetainedAsContext(project,scope){
+// The same rule applies to an obligation disposed "blocked": nothing downstream reads a blocked disposition, so a normative
+// obligation disposed blocked with no requirement and no mapped twin would otherwise leave the accounting unchallenged.
+function stage04NormativeObligationRetainedAsContext(project,scope,disposition='retained nonnormative context'){
   try{
     const [jobField]=VERSION_BY_STAGE[4],reserved=scope?.[VERSION_SCOPE_KEY_BY_STAGE[4]];let view=project;
     if(reserved&&project.job?.[jobField]!==reserved){view=clone(project);publishStageVersion(view,4,jobField,reserved);}
     const accounting=evaluateObligationAccounting(view),items=safe(accounting.manifest?.items),isMapped=item=>(accounting.mapped.get(item.obligationId)||[]).length>0,mappedText=new Set(items.filter(isMapped).map(item=>String(item.text).trim()));
-    return items.some(item=>!isMapped(item)&&(accounting.dispositions.get(item.obligationId)||[]).some(choice=>choice.disposition==='retained nonnormative context')&&Boolean(STAGE04_NORMATIVE_CONTEXT_ORIGINS[item.origin]?.(item))&&!mappedText.has(String(item.text).trim()));
+    return items.some(item=>!isMapped(item)&&(accounting.dispositions.get(item.obligationId)||[]).some(choice=>choice.disposition===disposition)&&Boolean(STAGE04_NORMATIVE_CONTEXT_ORIGINS[item.origin]?.(item))&&!mappedText.has(String(item.text).trim()));
   }catch{return false;}
 }
 function omissionChallengeTriggers(project,stage,operation,scope=null){
@@ -2030,6 +2032,7 @@ function omissionChallengeTriggers(project,stage,operation,scope=null){
   }
   if(number===3&&recordsForCurrentScope(project,'sourceConflicts').length)triggers.push('CONFLICTING_PROVISIONS');
   if(number===4&&stage04NormativeObligationRetainedAsContext(project,scope))triggers.push('NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT');
+  if(number===4&&stage04NormativeObligationRetainedAsContext(project,scope,'blocked'))triggers.push('NORMATIVE_OBLIGATION_BLOCKED');
   return triggers;
 }
 function evaluateIntakeAccounting(project,{capture,onReason=null,onShapeIssue=null}={}){
@@ -4618,6 +4621,8 @@ function semanticStageReviewState(p,n){
   if((n===1||n===3)&&author&&safe(author.omissionChallengeTriggers).length)requested.add('SEMANTIC_CHALLENGE');
   // Specification 9.6: a possibly normative obligation the accepted Stage 04 author change retained as context, observed and recorded at acceptance.
   if(n===4&&author&&safe(author.omissionChallengeTriggers).includes('NORMATIVE_OBLIGATION_RETAINED_AS_CONTEXT'))requested.add('DISPOSITION_CHALLENGE');
+  // The same for a possibly normative obligation the accepted Stage 04 author change disposed "blocked".
+  if(n===4&&author&&safe(author.omissionChallengeTriggers).includes('NORMATIVE_OBLIGATION_BLOCKED'))requested.add('DISPOSITION_CHALLENGE');
   if(n===4&&author&&scoped(p,'requirements').some(record=>e0.obligationIdsFromRelationship(fv(record,'USER_INPUT_RELATIONSHIP')).length>1))requested.add('ATOMICITY_CHALLENGE');
   if(n===4&&author&&(scoped(p,'requirements').some(record=>up(fv(record,'APPLICABILITY'))==='INAPPLICABLE')||scoped(p,'evidenceRecords').some(record=>{
     if(Number(record.stage)!==4||up(fv(record,'KIND'))!=='OBLIGATION_DISPOSITION')return false;
