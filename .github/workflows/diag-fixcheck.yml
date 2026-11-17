@@ -1,4 +1,4 @@
-name: Check the batch 3 fixes on selected verifiers (temporary, never a gate)
+name: Check selected verifiers on a candidate commit (temporary, never a gate)
 
 # Runs only on this diagnostic branch. It runs a few existing verifier files, each on
 # its own, on the fixed third-batch commit, so the fixes are checked without waiting
@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [verify-acceptance-boundary-faults.mjs, verify-semantic-review-acceptance.mjs]
-        sha: [41fe2daa74782cd3b4f3c80ea7968cd574ade281]
+        file: [verify-acceptance-boundary-faults.mjs, verify-semantic-review-acceptance.mjs, verify-file-intake-allocation.mjs, verify-stage27-release-binding.mjs, verify-all-stage-prompts.mjs, verify-stage-prompts-complete.mjs, verify-prompt-semantics.mjs, verify-prompt-file-identity.mjs, verify-user-prompt-invariants.mjs, verify-contract-closure.mjs, verify-specification-governance.mjs, verify-stage01-intake-closure.mjs, verify-io-boundary-faults.mjs, verify-canonical-boundary-faults.mjs, verify-ingestion.mjs, verify-definition-of-done.mjs]
+        sha: [8b4fa9f8193b08ad1d9b390d2bd3f52c3c43cda0]
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
@@ -30,7 +30,7 @@ jobs:
       BROWSER: /usr/bin/google-chrome
       CLOSED_LOOP_BROWSER_SOURCE_COMMIT: ${{ matrix.sha }}
       FILE: ${{ matrix.file }}
-      CODE: batch3fix
+      CODE: batch4c1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
