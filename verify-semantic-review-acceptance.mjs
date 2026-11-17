@@ -494,13 +494,13 @@ function stage04NormativeContextChallengeJourney(rt){
  };
  // Each selected obligation becomes its own requirement (no merge); every other obligation, and each also selected by
  // `alsoContext`, is retained as context. Expected outcomes below are literal, not derived from the trigger owner.
- const author=(project,mapped,{operation='COMPLETE',alsoContext=()=>false}={})=>{
+ const author=(project,mapped,{operation='COMPLETE',alsoContext=()=>false,blocked=()=>false}={})=>{
   const items=e.obligationManifest(project).items,records={requirements:[],propositions:[]},rows=[];
   for(const [index,item] of items.filter(mapped).entries()){
    records.requirements.push(recordProposal(s,'requirements',{tempKey:'req-'+index,overrides:{OBLIGATION:item.text,REQUIREMENT_TYPE:'FUNCTIONAL',MANDATORY_OPTIONAL_STATUS:'MANDATORY',USER_INPUT_RELATIONSHIP:item.obligationId,APPLICABILITY:'APPLICABLE',OBSERVABLE_SATISFACTION_CONDITION:'The stated obligation is met.',INTENDED_VERIFICATION_METHOD:'DETERMINISTIC_AND_INDEPENDENT_CONTENT_REVIEW',EXPECTED_EVIDENCE:'Canonical verification evidence',FAILURE_CONDITION:'The stated obligation is not met.',SEVERITY:'MAJOR'}}));
    records.propositions.push(recordProposal(s,'propositions',{tempKey:'prop-'+index,relationships:{REQUIREMENT_ID:{tempKey:'req-'+index}},overrides:{PROPOSITION_TEXT:item.text,SUBJECT_AND_SCOPE_DESCRIPTION:'The current checklist and requirement scope.',SATISFACTION_MEANING:'The stated obligation is met.',FAILURE_MEANING:'The stated obligation is not met.'}}));
   }
-  for(const [index,item] of items.entries())if(!mapped(item)||alsoContext(item))rows.push({temporaryKey:'context-'+index,kind:'OBLIGATION_DISPOSITION',description:'Authored obligation disposition',authorityType:'AGENT_CLAIM',location:'Stage 04 obligation accounting',content:JSON.stringify({obligationId:item.obligationId,disposition:'retained nonnormative context',reason:'Retained as descriptive context.'})});
+  for(const [index,item] of items.entries())if(!mapped(item)||alsoContext(item))rows.push({temporaryKey:'context-'+index,kind:'OBLIGATION_DISPOSITION',description:'Authored obligation disposition',authorityType:'AGENT_CLAIM',location:'Stage 04 obligation accounting',content:JSON.stringify(blocked(item)&&!mapped(item)?{obligationId:item.obligationId,disposition:'blocked',reason:'The obligation cannot be established yet.'}:{obligationId:item.obligationId,disposition:'retained nonnormative context',reason:'Retained as descriptive context.'})});
   return respond(project,operation,{records,evidenceRows:rows});
  };
  const challenge=(project,disposition)=>respond(copy(project),'DISPOSITION_CHALLENGE',{records:{semanticChallenges:[recordProposal(s,'semanticChallenges',{tempKey:'context-challenge-'+disposition.toLowerCase(),overrides:{FINDINGS:disposition==='ACCEPTED'?'Each obligation retained as context is descriptive and creates no requirement.':'A statement retained as context is a requirement the accounting does not carry.',DISPOSITION:disposition,REASONING:'The independent reviewer compared every authored disposition with the exact supplied statements.'}})]}});
@@ -561,7 +561,21 @@ function stage04NormativeContextChallengeJourney(rt){
  assert.equal(json(recorded(reconciledDropped)),json([trigger]),'STAGE04_CONTEXT_RECONCILE_ORACLE: a reconciliation that still keeps the requirement as context recorded no trigger');
  const reconciledMapped=author(copy(rejected),any(title,objective,stated,deliverable),{operation:'RECONCILE_REQUIREMENTS'});
  assert.equal(recorded(reconciledMapped),undefined,'STAGE04_CONTEXT_RECONCILE_ORACLE: a reconciliation that maps the requirement kept the earlier trigger');
- return {triggerRecorded:true,challengeRequired:true,acceptedChallengeCompletes:true,negativeFindingReconciles:true,mappedTwinNoChallenge:true,mappedAndContextNoChallenge:true,excludedClassesNoChallenge:true,exactDeliverableByOrigin:true,earlierAcceptanceUnchanged:true,reconciliationRecomputes:true};
+ // A possibly normative obligation disposed "blocked", unmapped and with no mapped twin, is challenged the same way:
+ // nothing downstream reads a blocked disposition, so without the challenge the obligation would leave unseen.
+ const blockedTrigger='NORMATIVE_OBLIGATION_BLOCKED';
+ const blockedDropped=author(fixture('JOB-STAGE04-BLOCKED-DROPPED'),any(title,stated,deliverable),{blocked:objective});
+ assert.equal(e.obligationManifest(blockedDropped).items.filter(objective).length,1,'STAGE04_BLOCKED_SETUP_ORACLE');
+ assert.equal(json(recorded(blockedDropped)),json([blockedTrigger]),'STAGE04_BLOCKED_TRIGGER_RECORD_ORACLE: a requirement disposed blocked must carry the trigger the application observed');
+ assert.equal(e.gate(4,blockedDropped).complete,false,'STAGE04_BLOCKED_CHALLENGE_REQUIRED_ORACLE: a requirement disposed blocked completed on the author\'s own accounting');
+ assert.equal(e.gate(4,blockedDropped).reasons.includes(reason),true,'STAGE04_BLOCKED_CHALLENGE_REQUIRED_ORACLE: '+json(e.gate(4,blockedDropped).reasons));
+ assert.equal(e.operationalNextAction(e.clone(blockedDropped),4).operation,'DISPOSITION_CHALLENGE','STAGE04_BLOCKED_CHALLENGE_ROUTE_ORACLE');
+ const blockedTwin=author(fixture('JOB-STAGE04-BLOCKED-TWIN'),any(title,raw('Produce a verified checklist.'),stated,deliverable),{blocked:objective});
+ assert.equal(recorded(blockedTwin),undefined,'STAGE04_BLOCKED_TWIN_ORACLE: an identical-text twin is mapped, yet a trigger was recorded');
+ assert.equal(e.gate(4,blockedTwin).complete,true,'STAGE04_BLOCKED_TWIN_ORACLE: '+e.gate(4,blockedTwin).reasons.join(' | '));
+ const blockedChallenged=challenge(blockedDropped,'ACCEPTED');
+ assert.equal(e.gate(4,blockedChallenged).complete,true,'STAGE04_BLOCKED_CHALLENGE_COMPLETION_ORACLE: '+e.gate(4,blockedChallenged).reasons.join(' | '));
+ return {triggerRecorded:true,challengeRequired:true,acceptedChallengeCompletes:true,negativeFindingReconciles:true,mappedTwinNoChallenge:true,mappedAndContextNoChallenge:true,excludedClassesNoChallenge:true,exactDeliverableByOrigin:true,earlierAcceptanceUnchanged:true,reconciliationRecomputes:true,blockedDispositionChallenged:true,blockedMappedTwinNoChallenge:true};
 }
 const stage04NormativeContextChallenge=stage04NormativeContextChallengeJourney(runtime);
 // Detecting controls: the same journey against the actual sources with one decision removed or reverted, in an isolated context.
@@ -572,6 +586,8 @@ for(const [name,file,before,after,oracle]of [
  ['context-twin-ignored','workflow-engine.js',"&&!mappedText.has(String(item.text).trim())",'',/STAGE04_CONTEXT_TWIN_ORACLE/],
  ['context-deliverable-by-class','workflow-engine.js',"STAGE01_ACCEPTED_JOB_DEFINITION:item=>item.provenance?.field==='EXACT_DELIVERABLE_REQUESTED'","STAGE01_ACCEPTED_JOB_DEFINITION:item=>item.classification==='STAGE01_JOB_DEFINITION'",/STAGE04_CONTEXT_DELIVERABLE_ORACLE/],
  ['context-replaced-version-read','workflow-engine.js',"const accounting=evaluateObligationAccounting(view),","const accounting=evaluateObligationAccounting(project),",/STAGE04_CONTEXT_RECONCILE_ORACLE/],
+ ['blocked-trigger-not-observed','workflow-engine.js',"if(number===4&&stage04NormativeObligationRetainedAsContext(project,scope,'blocked'))triggers.push('NORMATIVE_OBLIGATION_BLOCKED');",'',/STAGE04_BLOCKED_TRIGGER_RECORD_ORACLE/],
+ ['blocked-trigger-not-challenged','workflow-engine.js',"if(n===4&&author&&safe(author.omissionChallengeTriggers).includes('NORMATIVE_OBLIGATION_BLOCKED'))requested.add('DISPOSITION_CHALLENGE');",'',/STAGE04_BLOCKED_CHALLENGE_REQUIRED_ORACLE/],
  ['context-class-ignored','workflow-engine.js',"STAGE01_CAPTURED_HUMAN_AUTHORITY:item=>['REQUIREMENT','CONSTRAINT','PROHIBITION','REQUESTED_OUTPUT','ACCEPTANCE_CONDITION','DECISION'].includes(item.classification)","STAGE01_CAPTURED_HUMAN_AUTHORITY:()=>true",/STAGE04_CONTEXT_CLASS_ORACLE/]
 ]){
  const context=createVerifierRuntime({TextEncoder,TextDecoder,Event:class Event{constructor(type){this.type=type;}},dispatchEvent:()=>true});
