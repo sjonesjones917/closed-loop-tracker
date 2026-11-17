@@ -145,6 +145,27 @@ const integrityLabel="projectStorage.integrity==='VERIFIED'?'INTEGRITY_CHECKED':
 try{integrityBasisControls(app.replace(integrityLabel,'projectStorage.integrity'));}catch(error){integrityBasisFault=error;}
 assert(integrityBasisFault?.message.includes('INTEGRITY_BASIS_LABEL_ORACLE: VERIFIED'),'INTEGRITY_BASIS_INTENDED_FAULT_ORACLE');
 console.log(JSON.stringify({storageRegression:'diagnostics:integrity-basis-label',passed:true,cases:integrityBasis,owningFault:'INTEGRITY_BASIS_LABEL_ORACLE: VERIFIED',boundary:'Actual project-management renderer with controlled existing verification states; UI evidence labeling only, not cryptographic authentication'}));
+// Section 35.9: the backup status names only what the application observed. A package generated in this browser is
+// not an external copy, so the properties show when a package was generated and say the external copy is unconfirmed.
+function backupStatusControls(source=app){
+ const start=source.indexOf('function projectManagementMarkup('),end=source.indexOf('function projectView(',start);assert(start>=0&&end>start,'BACKUP_STATUS_RENDERER_ANCHOR');const rows=[];
+ for(const [caseId,lastBackup,expected]of [['package-generated','2026-01-02T03:04:05.000Z','2026-01-02T03:04:05.000Z'],['no-package',null,'NONE']]){
+  let properties=null;const context=lifecycleContext({current:{job:{JOB_ID:'SYNTHETIC-BACKUP-STATUS'},projectData:{history:[]}},projects:[],projectStorage:{integrity:'NOT CHECKED',artifactCount:0,byteSize:0,mismatches:[],lastBackup},projectIsArchived:()=>false,safe:value=>Array.isArray(value)?value:[],projectDisplayName:()=> 'Synthetic project',esc:String,details:(title,value)=>{if(title==='Project properties')properties=JSON.parse(JSON.stringify(value));return '';},storageHealthField:()=>'',diagnosticList:()=>'',field:()=>''});
+  vm.runInContext(source.slice(start,end),context);context.projectManagementMarkup();assert(properties,'BACKUP_STATUS_PROPERTIES_ORACLE: '+caseId);
+  assert(properties.LAST_BACKUP_PACKAGE_GENERATED===expected,'BACKUP_STATUS_GENERATED_ORACLE: '+caseId);
+  assert(!Object.keys(properties).some(key=>/COMPLETE_BACKUP|BACKUP_COMPLETE/.test(key)),'BACKUP_STATUS_NO_COMPLETED_CLAIM_ORACLE: '+caseId);
+  assert(properties.EXTERNAL_BACKUP_COPY==='NOT CONFIRMED BY THE APPLICATION','BACKUP_STATUS_EXTERNAL_COPY_ORACLE: '+caseId);
+  rows.push({caseId,generated:properties.LAST_BACKUP_PACKAGE_GENERATED,externalCopy:properties.EXTERNAL_BACKUP_COPY});
+ }
+ return rows;
+}
+{
+ const rows=backupStatusControls(),claim="LAST_BACKUP_PACKAGE_GENERATED:lastBackup?.at||'NONE',EXTERNAL_BACKUP_COPY:'NOT CONFIRMED BY THE APPLICATION'";assert(rows.length===2&&app.split(claim).length===2,'BACKUP_STATUS_FAULT_ANCHOR');
+ for(const [name,replacement,oracle]of [['generation-shown-as-complete-backup',"LAST_COMPLETE_BACKUP:lastBackup?.at||'NONE'",'BACKUP_STATUS_GENERATED_ORACLE: package-generated'],['external-copy-statement-removed',"LAST_BACKUP_PACKAGE_GENERATED:lastBackup?.at||'NONE'",'BACKUP_STATUS_EXTERNAL_COPY_ORACLE: package-generated']]){
+  let detected;try{backupStatusControls(app.replace(claim,replacement));}catch(error){detected=error;}
+  assert(detected?.message.includes(oracle),'BACKUP_STATUS_INTENDED_FAULT_ORACLE: '+name);
+ }
+}
 if(process.argv.includes('--storage-health-only'))process.exit(0);
 // Replay the real database-open owner while an older tab keeps the upgrade
 // pending. A second caller must receive the known blocked error, not queue an
@@ -724,7 +745,7 @@ await storageRegression('prompt-context:historical-eligibility-and-backup-custod
 // File intake must retain its original project, revision, stage and byte owner
 // through every asynchronous boundary. Only the database I/O is substituted.
 vm.runInContext(app.match(/^const artifactIdFor=.*$/m)[0],storageRuntime);
-for(const name of ['logicalFilePath','storeArtifactFile','registerStageFiles'])vm.runInContext(appFunction(name),storageRuntime);
+for(const name of ['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','registerStageFiles'])vm.runInContext(appFunction(name),storageRuntime);
 for(const count of [1,64,65,129])await storageRegression(`file-intake:bounded-registration:${count}`,async()=>{
   await vm.runInContext(`(async()=>{
     current=await makeStored('INTAKE-BATCH-'+${count});projects=[current];failures=[];

@@ -2016,7 +2016,7 @@ function cachedReadinessProjection(project){
 }
 function projectionActivationRequired(project){
  const schema=globalThis.closedLoopWorkflowSchema,id=project.projectData.applicationProjection?.receipt?.derivationId;
- return !Object.hasOwn(project.projectData||{},'applicationProjection')||[schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id].includes(id);
+ return !Object.hasOwn(project.projectData||{},'applicationProjection')||[schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION18_DERIVATION_CONTRACT.id].includes(id);
 }
 function archiveLegacySourceApplicability(project,sourceProjectSha256){
  const field='SOURCE_APPLICABILITY_DETERMINATION',stage=project.stages?.[2],values=[];
@@ -2394,8 +2394,41 @@ function historyRestoredProjectBytes(state){return state.entries.reduce((total,e
 function assertHistoryVersionProjectBytes(descriptor,message='Recovery storage accounting does not match its retained contents.'){
   if(descriptor?.projectParts?.schema===HISTORY_PROJECT_PARTS_SEGMENTED&&!(Number.isSafeInteger(descriptor.projectBytes)&&descriptor.projectBytes>0))throw storageError(message,'HISTORY_VERSION_MISMATCH');
 }
+// The active version's current view (saveCheckpoint coalesceView) while no
+// retained entry holds it. A restored or imported version's view is its
+// entry's own, so it is never one. It is one checkpoint to be: the checkpoint
+// limit counts it, and it is appended as its own entry before anything
+// supersedes it.
+function historyPendingView(state){
+  const view=state?.activeViewOverride;if(!view||view.pendingMutation)return null;
+  const active=state.entries?.find(entry=>entry.id===state.activeId);
+  return active?.viewSha256&&hash.sha256Value(view)!==active.viewSha256?view:null;
+}
+// A later capture restates an earlier one when only its position differs.
+function historyViewRestates(earlier,later){const placed=view=>hash.sha256Value({...view,scrollX:null,scrollY:null});return placed(earlier)===placed(later);}
+// A later capture continues an earlier one when it shows the same place,
+// review and selections and its drafts are the earlier one's, except the one
+// control its writer names as being typed in (typedDraft), which still holds
+// something if it did. Any other draft that differs was not typed (a render
+// rewrote the form), so the earlier view is not continued.
+function historyViewContinues(earlier,later,typedDraft){
+  const same=key=>hash.sha256Value(earlier[key]??null)===hash.sha256Value(later[key]??null),held=draft=>Boolean(draft)&&(Object.hasOwn(draft,'checked')?draft.checked===true:Array.isArray(draft.value)?draft.value.length>0:String(draft.value??'')!=='');
+  const before=earlier.drafts||{},after=later.drafts||{},unchanged=selector=>selector===typedDraft||hash.sha256Value(before[selector]??null)===hash.sha256Value(after[selector]??null);
+  return !earlier.pendingMutation&&!later.pendingMutation&&['activeView','activeStage','operationSelection','runSelection','handoffReview','fileSelections'].every(same)&&[...Object.keys(before),...Object.keys(after)].every(unchanged)&&(!held(before[typedDraft])||held(after[typedDraft]));
+}
+// A view-only capture may be the active version's current view only when its
+// writer names the view it replaces and that is the version's current view
+// (so no other tab's or session's view is replaced unseen, and a current view
+// stays in the place of the entry it belongs to), only while that version
+// records exactly this project, and only while the entry it becomes later
+// (its view, the file list and fixed identities) still fits.
+function historyCurrentViewAdmitted(state,active,projectDigest,view,files,supersedesViewSha256){
+  if(view.pendingMutation||!active?.viewSha256||active.projectSha256!==projectDigest||state.activeProjectSha256!==projectDigest||supersedesViewSha256!==(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):active.viewSha256))return false;
+  const bytes=new Blob([JSON.stringify({artifacts:files.map(historyDescriptor),view})]).size;
+  return state.compressedProjectBytes+Math.ceil(bytes*1.001)+4096<=HISTORY_LIMITS.maxCompressedProjectBytes;
+}
 function assertHistoryLimits(state){
-  if(state.entries.length>HISTORY_LIMITS.maxCheckpoints||state.compressedProjectBytes>HISTORY_LIMITS.maxCompressedProjectBytes||state.retainedFileBytes>HISTORY_LIMITS.maxRetainedFileBytes||historyRestoredProjectBytes(state)>HISTORY_LIMITS.maxRestoredProjectBytes)throw storageError('History storage limit reached. The current project and every retained version are preserved. Export a complete backup before continuing in a new project.','HISTORY_LIMIT_REACHED');
+  if(state.entries.length+(historyPendingView(state)?1:0)>HISTORY_LIMITS.maxCheckpoints||state.compressedProjectBytes>HISTORY_LIMITS.maxCompressedProjectBytes||state.retainedFileBytes>HISTORY_LIMITS.maxRetainedFileBytes||historyRestoredProjectBytes(state)>HISTORY_LIMITS.maxRestoredProjectBytes)throw storageError('History storage limit reached. The current project and every retained version are preserved. Export a complete backup before continuing in a new project.','HISTORY_LIMIT_REACHED');
 }
 function historyArtifactsSha256(rows){return hash.sha256Value(rows.map(historyDescriptor).sort((a,b)=>hash.compareUnicodeScalarSequence(a.artifactId,b.artifactId)));}
 function historyWorkSha256(project){const work={...project};for(const key of HISTORY_ACTIVATION_FIELDS)delete work[key];return hash.sha256Value(work);}
@@ -3901,7 +3934,16 @@ async function provenRetainedCheckpoint(jobId,state,checkpointId,operation){
     return true;
   }catch{return false;}
 }
-async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveActiveView=false,sessionId=null,baseState=null,artifactRows=null,retainedFiles=[],verifiedRead=null,verifiedDigests=null,verifiedIntegrity=[],checkpointRootRead=false,verifiedDigestPair=null,privateEncodeSources=null,[IMPORT_HISTORY_PROOFS]:importProofs=null,[IN_SESSION_HISTORY_PAIRS]:sessionPairs=false}={}){
+// A current view that no entry holds yet is retained as a view of the active
+// version's own retained project, in the caller's transaction, before another
+// version or a backup takes that version's place. Nothing else changes.
+async function prepareCurrentViewRetention(jobId,state){
+  const pending=historyPendingView(state);if(!pending)return null;
+  const saved=await readRetainedCheckpoint(jobId,state.activeId,state);
+  const prepared=await prepareHistoryCommit(saved.project,saved.project,{label:'Saved view',view:pending,artifactRows:[...saved.artifacts],baseState:{...state,activeProjectSha256:saved.projectSha256,activeViewOverride:null},verifiedRead:{project:saved.project,digest:saved.projectSha256}}),appended=prepared.state;
+  return {state:{...state,entries:appended.entries,files:appended.files,compressedProjectBytes:appended.compressedProjectBytes,retainedFileBytes:appended.retainedFileBytes,activeId:appended.activeId,activeViewOverride:null},snapshots:prepared.snapshots,newFiles:prepared.newFiles};
+}
+async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveActiveView=false,sessionId=null,coalesceView=false,supersedesViewSha256=null,supersedesView=null,typedDraft=null,baseState=null,artifactRows=null,retainedFiles=[],verifiedRead=null,verifiedDigests=null,verifiedIntegrity=[],checkpointRootRead=false,verifiedDigestPair=null,privateEncodeSources=null,[IMPORT_HISTORY_PROOFS]:importProofs=null,[IN_SESSION_HISTORY_PAIRS]:sessionPairs=false}={}){
   const observedPairs=HISTORY_ROOT_PROOFS&&sessionPairs===true&&!importProofs;
   // saveCheckpoint hands over its private read in the same synchronous turn in
   // which readProjectForTransaction compared the complete values; the append
@@ -3940,6 +3982,19 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     }else preservedPriorView=clone(view);
   }
   const retainedRedo=clone(state.redo||[]),viewOnly=prior&&digest(next)===digest(prior);
+  // The active version's current view that no entry holds yet is kept by a
+  // commit that saves it again, restates it, or continues it in place (a
+  // coalesced capture by the writer of exactly that view, moved or typed in
+  // one named control). Any other commit
+  // retains it first: as the view of 'Previous project' when that is appended
+  // anyway, otherwise as its own entry.
+  const pendingView=historyPendingView(state),pendingViewSha256=pendingView?hash.sha256Value(pendingView):null;
+  const pendingViewKept=!pendingView||Boolean(view)&&(hash.sha256Value(view)===pendingViewSha256||historyViewRestates(pendingView,view)||Boolean(viewOnly&&coalesceView&&supersedesViewSha256===pendingViewSha256&&historyViewContinues(pendingView,view,typedDraft)));
+  // A coalesced capture takes the place of the view it replaces (the current
+  // view, else the one its writer names, which must be the view of that
+  // identity) only when it restates or continues it. Otherwise that view
+  // stays readable as its entry's own and the capture becomes an entry.
+  const replacedView=pendingView||(supersedesView&&supersedesViewSha256&&hash.sha256Value(supersedesView)===supersedesViewSha256?supersedesView:null),continuesReplaced=Boolean(view&&replacedView)&&(historyViewRestates(replacedView,view)||historyViewContinues(replacedView,view,typedDraft));
   let files=artifactRows;try{files=files||await readJobArtifactRows(jobId,false);}catch(error){if(!['ARTIFACT_BYTE_REFERENCE_INVALID','ARTIFACT_BYTES_UNAVAILABLE','ARTIFACT_LEGACY_BYTES_INVALID'].includes(error.code))throw error;throw storageError('Cannot preserve History: a stored file is missing or corrupt.','HISTORY_FILE_INTEGRITY_FAILED');}const expectedGeneration=Number(state.generation||0),newFiles=[],snapshots=[];
   for(const row of files){
     if(!(row.blob instanceof Blob)||row.blob.size!==Number(row.byteSize)||await hash.sha256Bytes(row.blob)!==row.sha256)throw storageError(`Cannot preserve history: stored file ${row.filename} is missing or corrupt.`,'HISTORY_FILE_INTEGRITY_FAILED');
@@ -4004,12 +4059,13 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     if(boundPair&&(assertDigestPair(project)!==boundPair||snapshot.projectSha256!==boundPair.projectSha256||snapshot.workSha256!==boundPair.workSha256))throw storageError('Checkpoint digest identity changed during encoding.','HISTORY_VERSION_MISMATCH');
     const {blob,...descriptor}=snapshot;state.entries.push(historyStateEntry(descriptor));snapshots.push(snapshot);state.compressedProjectBytes+=blob.size;state.activeId=snapshot.id;state.activeProjectSha256=digest(project);state.activeViewOverride=null;state.redo=[];
   }
-  if(prior&&(state.activeProjectSha256!==digest(prior)||state.entries.find(entry=>entry.id===state.activeId)?.artifactManifestSha256!==historyArtifactsSha256(files)))await append(prior,'Previous project',preservedPriorView||view||historyView(prior));
+  if(prior&&(state.activeProjectSha256!==digest(prior)||state.entries.find(entry=>entry.id===state.activeId)?.artifactManifestSha256!==historyArtifactsSha256(files)))await append(prior,'Previous project',preservedPriorView||(pendingViewKept?view:pendingView)||historyView(prior));
+  if(!pendingViewKept&&prior&&state.activeViewOverride&&(view||!viewOnly))await append(prior,'Saved view',pendingView);
   // A no-op preparation still promises a restorable view/session checkpoint.
   // Matching project labels cannot certify its independently stored work.
   // An import whose proofs re-bind that checkpoint (provenRetainedCheckpoint)
   // reads nothing more; any miss reads it cold.
-  const currentEntry=state.entries.find(entry=>entry.id===state.activeId),unchangedView=!view||hash.sha256Value(view)===(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):currentEntry?.viewSha256);
+  const currentEntry=state.entries.find(entry=>entry.id===state.activeId),unchangedView=!(pendingView&&view&&!coalesceView)&&(!view||hash.sha256Value(view)===(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):currentEntry?.viewSha256));
   if(state.activeId&&!snapshots.length&&((sessionId&&!state.sessions[sessionId])||(viewOnly&&unchangedView))){
     try{if(!importProofs||rootPreparation||!await provenRetainedCheckpoint(jobId,state,state.activeId,importProofs)){const retained=await readRetainedCheckpoint(jobId,state.activeId,state,rootPreparation?.read,observedPairs&&unchangedView);if(rootPreparation?.read.retainedRoot&&verifiedRetainedContinuations.get(retained)===rootPreparation.read.retainedRoot)rootPreparation.verifiedContinuation=rootPreparation.read.retainedRoot;}}catch(error){
       if(error.code!=='HISTORY_VERSION_MISMATCH'||error.message!=='Saved work identity does not match its complete project.')throw error;
@@ -4034,7 +4090,17 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     state.sessions[sessionId]={checkpointId:state.activeId,startedAt:now()};
   }
   const active=state.entries.find(entry=>entry.id===state.activeId),viewChanged=view&&hash.sha256Value(view)!==(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):active?.viewSha256);
-  if(!prior||digest(next)!==digest(prior)||viewChanged)await append(next,label||historyLabel(next,prior),view);
+  // A capture of the view the operator is still in (coalesceView) is saved as
+  // the active version's current view and adds no entry. A plain save of that
+  // same view is what retains it as an entry.
+  if(viewChanged&&viewOnly&&coalesceView&&continuesReplaced&&historyCurrentViewAdmitted(state,active,digest(next),view,files,supersedesViewSha256)){
+    // The same file-selection check and injected-failure point as a view
+    // saved under its own entry.
+    assertRecoveryViewFiles(jobId,view,files);fault('before-history-checkpoint');
+    state.activeViewOverride=hash.sha256Value(view)===active.viewSha256?null:clone(view);
+    // Nothing of the retained root changed: its certificate continues.
+    if(rootPreparation?.read.retainedRoot&&!rootPreparation.candidate)rootPreparation.verifiedContinuation=rootPreparation.read.retainedRoot;
+  }else if(!prior||digest(next)!==digest(prior)||viewChanged||pendingView&&state.activeViewOverride&&viewOnly&&view&&!coalesceView)await append(next,label||historyLabel(next,prior),view);
   if(!state.activeId)await append(next,label||'Session start',view);
   state.title=String(next.job?.JOB_TITLE||'');state.activeRevision=Number(next.revision||0);state.removed=false;
   if(viewOnly)state.redo=retainedRedo;reconcileRecoveryTransfers(state,next);state.generation=expectedGeneration+1;assertHistoryLimits(state);
@@ -4058,10 +4124,10 @@ async function historyList(jobId){
   const state=await metaGet(historyKey(jobId));
   return state?{...state,undoId:historyUndoId(state),redo:(state.redo||[]).filter(id=>!nonactivatableHistoryEntry(state,id)),files:undefined,limits:HISTORY_LIMITS}:{schema:HISTORY_SCHEMA,jobId:String(jobId),entries:[],sessions:{},activeId:null,generation:0,redo:[],limits:HISTORY_LIMITS};
 }
-async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256=null,view=null,label='Saved view',sessionId=null,operationId=null}={}){
+async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256=null,view=null,label='Saved view',sessionId=null,operationId=null,coalesceView=false,supersedesViewSha256=null,supersedesView=null,typedDraft=null}={}){
   // Scroll/draft checkpoints use the existing transaction owner off the UI
   // thread; only the small view and resulting checkpoint identity cross it.
-  if(useStoreWorker())return requestStoreWorker('SAVE_CHECKPOINT',[jobId,{expectedProjectRevision,expectedStateSha256,view,label,sessionId}]);
+  if(useStoreWorker())return requestStoreWorker('SAVE_CHECKPOINT',[jobId,{expectedProjectRevision,expectedStateSha256,view,label,sessionId,...(coalesceView?{coalesceView:true,supersedesViewSha256,supersedesView,typedDraft}:{})}]);
   const verifiedRead=await readProjectForTransaction(jobId,CHECKPOINT_PAIR_READ),project=verifiedRead?.project;if(!project)throw storageError('The project is unavailable.','HISTORY_PROJECT_MISSING');
   let checkpointProject=project,checkpointDigest=project.projectSha256,prepared,checkpointId;
   if((expectedProjectRevision!==undefined&&Number(project.revision)!==Number(expectedProjectRevision))||(expectedStateSha256&&project.projectSha256!==expectedStateSha256)){
@@ -4086,8 +4152,10 @@ async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256
     // transfer receipts and the active view remain owned by the newer version.
     const appended=prepared.state;
     prepared.state={...state,entries:appended.entries,files:appended.files,compressedProjectBytes:appended.compressedProjectBytes,retainedFileBytes:appended.retainedFileBytes,generation:appended.generation};
+    // The newer version's current view keeps the checkpoint it reserves.
+    assertHistoryLimits(prepared.state);
   }else{
-    prepared=await prepareHistoryCommit(project,project,{label,view,sessionId,verifiedRead,verifiedIntegrity:[verifiedRead],checkpointRootRead:true,[IN_SESSION_HISTORY_PAIRS]:true});
+    prepared=await prepareHistoryCommit(project,project,{label,view,sessionId,coalesceView,supersedesViewSha256,supersedesView,typedDraft,verifiedRead,verifiedIntegrity:[verifiedRead],checkpointRootRead:true,[IN_SESSION_HISTORY_PAIRS]:true});
     checkpointId=prepared.state.activeId;
   }
   if(prepared.retainedRoot&&checkpointProject===project)return commitRootCheckpoint(jobId,project,verifiedRead,prepared,operationId,checkpointId);
@@ -4121,8 +4189,14 @@ function recordedProjectionObservation(project){
 }
 function historicalProjectionConsistent(project,error){
  const observationIssue='Application projection observations require a current refresh.';
- if(error?.code!=='PROJECT_INTEGRITY_FAILED'||!error.issues?.length||error.issues.some(issue=>issue!==observationIssue&&!/^Application-derived job field .* does not match deterministic recalculation\.$|^Stage \d+ (?:status|derivedData|decision|decisionEvidence|gate) does not match deterministic recalculation\.$/.test(issue)))return false;
- if(error.issues.includes(observationIssue)&&Object.hasOwn(project.projectData,'applicationProjection')&&globalThis.closedLoopWorkflowEngine.validateApplicationProjection(project,project,{useRetainedObservations:true}).valid)return true;
+ // A project that reached the proof and release stages also carries derived proof fields and a release record.
+ // After time-limited readiness expires they differ from today's calculation exactly as its stage and job fields do.
+ // The proof fields are projection output that the retained receipt binds. The release record is not, so it is
+ // accepted only when it is the release the retained projection itself selected at Stage 27 (which the receipt binds).
+ const releaseIssue=/^Current release determination \S+ does not match deterministic release calculation \S+\.$/;
+ if(error?.code!=='PROJECT_INTEGRITY_FAILED'||!error.issues?.length||error.issues.some(issue=>issue!==observationIssue&&!releaseIssue.test(issue)&&!/^Application-derived canonical proof fields do not match deterministic recalculation\.$|^Application-derived job field .* does not match deterministic recalculation\.$|^Stage \d+ (?:status|derivedData|decision|decisionEvidence|gate) does not match deterministic recalculation\.$/.test(issue)))return false;
+ const retainedRelease=()=>{const engine=globalThis.closedLoopWorkflowEngine,latest=(project.projectData?.releaseRecords||[]).filter(record=>record?.active!==false&&!record?.invalidatedBy).at(-1),selected=project.stages?.[27]?.derivedData||{};return Boolean(latest)&&String(engine.recordValue(latest,'DETERMINATION')||'')===String(selected.SELECTED_RELEASE_STATE||'')&&engine.recordId(latest,'releaseRecords')===String(selected.RELEASE_GATE_ID||'')&&String(latest.createdAt||'')===String(selected.DATE_AND_TIME||'');};
+ if(error.issues.includes(observationIssue)&&Object.hasOwn(project.projectData,'applicationProjection')&&(!error.issues.some(issue=>releaseIssue.test(issue))||retainedRelease())&&globalThis.closedLoopWorkflowEngine.validateApplicationProjection(project,project,{useRetainedObservations:true}).valid)return true;
  const observedAt=recordedProjectionObservation(project);
  if(observedAt!==null&&validateProjectIntegrity(project,{projectionObservedAt:observedAt}).valid)return true;
  // Earlier versions stored repeated occurrences in the Stage 13 group field.
@@ -4525,9 +4599,12 @@ async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,sig
       engine.refreshRecordHashes(record,'releaseRecords');
     }
     next=recalculateChangedProjection(next,{sourceProjectSha256:saved.projectSha256});assertProjectIntegrity(next);
-  });const digest=projectSha256(next),updated=clone(state);
-  updated.activeId=checkpointId;updated.activeProjectSha256=digest;updated.activeRevision=next.revision;updated.activeViewOverride=rebaseHistoryView(next,saved.view);updated.title=String(next.job?.JOB_TITLE||'');updated.removed=false;updated.generation=Number(state.generation)+1;
-  if(mode==='UNDO')updated.redo=[state.activeId,...state.redo.filter(id=>id!==state.activeId)];else if(mode==='REDO')updated.redo=state.redo.filter(id=>id!==checkpointId);else updated.redo=[];
+  });
+  // The active version restored onto itself (a saved-version link to it)
+  // keeps its current view; any other destination retains that view first.
+  const digest=projectSha256(next),keptView=checkpointId===state.activeId&&!saved.view?.pendingMutation?historyPendingView(state):null,retainedView=keptView?null:await prepareCurrentViewRetention(jobId,state),updated=clone(retainedView?.state||state),departingId=updated.activeId;
+  updated.activeId=checkpointId;updated.activeProjectSha256=digest;updated.activeRevision=next.revision;updated.activeViewOverride=rebaseHistoryView(next,keptView||saved.view);updated.title=String(next.job?.JOB_TITLE||'');updated.removed=false;updated.generation=Number(state.generation)+1;
+  if(mode==='UNDO')updated.redo=[departingId,...state.redo.filter(id=>id!==state.activeId)];else if(mode==='REDO')updated.redo=state.redo.filter(id=>id!==checkpointId);else updated.redo=[];
   const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite');
   try{
     const projects=tx.objectStore(PROJECTS),files=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);let current=await projectRowWithOperations(tx,jobId,null,prior?priorPhysical:null),currentHistory=await request(meta.get(historyKey(jobId)));
@@ -4543,6 +4620,7 @@ async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,sig
     const restoredRow={jobId:String(jobId),revision:next.revision,picker:projectPickerKey(next),project:next,projectSha256:digest,updatedAt:now()},physicalWrite=await preparePhysicalRowPut(tx,restoredRow,PROJECTS,'project'),journalRemoval=await preparePhysicalRowRemoval(tx,META,operationalKey(jobId),'value');
     if(signal?.aborted)throw storageError('A newer navigation replaced this restore.','RESTORE_INTERRUPTED');
     fault('during-history-restore');commitPhysicalRowPut(tx,physicalWrite,restoredRow);commitPhysicalRowRemoval(tx,journalRemoval);
+    if(retainedView){for(const file of retainedView.newFiles)meta.put({key:historyFileKey(jobId,file.sha256),value:{sha256:file.sha256,blob:file.blob},updatedAt:now()});for(const snapshot of retainedView.snapshots){const key=snapshotKey(jobId,snapshot.id);if(await request(meta.get(key)))throw storageError('A retained version cannot be overwritten.','IMMUTABLE_HISTORY_CONFLICT');meta.put({key,value:snapshot,updatedAt:now()});}}
     meta.put({key:historyKey(jobId),value:updated,updatedAt:now()});await updateRecoveryCatalog(meta,updated);meta.put({key:'selectedProject',value:String(jobId),updatedAt:now()});meta.put({key:'lastCommittedRevision',value:{jobId:String(jobId),revision:next.revision,projectSha256:digest},updatedAt:now()});recordWorkerCommit(tx,operationId,next,digest);fault('before-history-restore-commit');await complete(tx);
     next.projectSha256=digest;await listArtifacts(jobId);notifyProjectChange(next,{restored:true});return {project:next,view:updated.activeViewOverride,checkpointId};
   }catch(error){try{tx.abort();}catch{}throw error;}
@@ -4873,6 +4951,8 @@ function validateCloneReceipt(key,receipt,jobId){
   return true;
 }
 function sameCopiedFileIdentity(actual,expected){return Boolean(actual&&expected&&['artifactId','filename','mediaType','byteSize','sha256'].every(field=>actual[field]===expected[field]));}
+// The kept Stage 01 text of a file that starts with a UTF-8 byte-order mark keeps that mark; Blob.text() drops it.
+function sameCopiedTextProjection(kept,projected){return kept===projected||kept==='\uFEFF'+projected;}
 async function prepareCopiedInputs(project,source,commandId,payloadSha256){
   const engine=globalThis.closedLoopWorkflowEngine,schema=globalThis.closedLoopWorkflowSchema,artifacts=[],mapping=[];
   for(const field of schema.HUMAN_INTAKE_FIELDS)if(Object.hasOwn(source.job,field)&&source.job[field]!==undefined)project.job[field]=clone(source.job[field]);
@@ -4890,7 +4970,7 @@ async function prepareCopiedInputs(project,source,commandId,payloadSha256){
     const file={artifactId,filename:row.filename,sha256:row.sha256,byteSize:row.byteSize,mediaType:row.mediaType};
     project.projectData.userEntered.suppliedArtifactFiles[artifactId]=file;
     const text=source.projectData.userEntered?.suppliedArtifactText?.[oldId];
-    if(text){if(!sameCopiedFileIdentity(text,identity)||typeof text.text!=='string'||await row.blob.text()!==text.text)throw storageError('A supplied input text no longer matches its file. Restore the source input before copying.','CLONE_SOURCE_FILE_INVALID');project.projectData.userEntered.suppliedArtifactText[artifactId]={...file,text:text.text};}
+    if(text){if(!sameCopiedFileIdentity(text,identity)||typeof text.text!=='string'||!sameCopiedTextProjection(text.text,await row.blob.text()))throw storageError('A supplied input text no longer matches its file. Restore the source input before copying.','CLONE_SOURCE_FILE_INVALID');project.projectData.userEntered.suppliedArtifactText[artifactId]={...file,text:text.text};}
     project.stages[1].authorizedFiles.push({artifactId,name:row.filename,type:row.mediaType,size:row.byteSize,sha256:row.sha256,stage:'STAGE 01',role:globalThis.closedLoopCore.STAGES[0].role,retainedBytes:true,availability:'Copied bytes verified and retained with this project.',addedAt:now()});
   }
   engine.recordHumanInputVersion(project,schema.HUMAN_INTAKE_FIELDS,'HUMAN_OPERATOR');
@@ -4986,7 +5066,7 @@ async function removeProjectIndexed(projectsOrJobId,options={}){
   const receipt=await metaGet(receiptKey);if(receipt){validateDeleteReceipt(receiptKey,receipt,jobId);if(receipt.payloadSha256!==payloadSha256)throw storageError('The deletion retry has different consequences.','IDEMPOTENCY_PAYLOAD_CONFLICT');return receipt.result;}
   const observed=unnamed?stored:await readProject(jobId,{[PHYSICAL_SOURCE_CAPTURE]:observedPhysical});if(!observed)return false;
   if(expected!==undefined&&Number(observed.revision)!==Number(expected))throw storageError('Project changed before deletion.','STALE_PROJECT_REVISION');
-  const prepared=await prepareHistoryCommit(observed,observed,{label:'Before removal',view:options.historyView||null});prepared.state.removed=true;
+  const prepared=await prepareHistoryCommit(observed,observed,{label:'Before removal',view:options.historyView||historyPendingView(await metaGet(historyKey(jobId)))||null});prepared.state.removed=true;
   const deletionReceipt={jobId,commandId:String(options.commandId||'DELETE-'+idempotencyKey),idempotencyKey,payloadSha256,result:true,committedMetadataSequence:prepared.state.generation,retentionExpiry:new Date(Date.now()+30*24*60*60*1000).toISOString()};prepared.state.commandReceipts={...(prepared.state.commandReceipts||{}),[receiptKey]:deletionReceipt};
   validateDeleteReceipt(receiptKey,deletionReceipt,jobId);
   const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),projects=tx.objectStore(PROJECTS),artifacts=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);
@@ -5022,7 +5102,12 @@ async function sharedByteRecord(tx,row){
  const reference=artifactByteReference(row),key=historyFileKey(reference.jobId,reference.sha256),meta=tx.objectStore(META),existing=await request(meta.get(key));
  // All writers hash their supplied Blob before entering the transaction. The
  // same content address is replaced only with those exact verified bytes.
- meta.put({...existing,key,value:{...existing?.value,sha256:reference.sha256,blob:row.blob},updatedAt:now()});
+ // The stored bytes carry the media type their record declares, so reading
+ // them back needs no retyped view. That view is a slice taken the moment the
+ // browser hands the Blob over, and a browser can end the page for a slice of
+ // a Blob it has not finished registering. Same bytes, same digest.
+ const stored=row.mediaType&&row.blob.type!==row.mediaType?row.blob.slice(0,row.blob.size,row.mediaType):row.blob;
+ meta.put({...existing,key,value:{...existing?.value,sha256:reference.sha256,blob:stored},updatedAt:now()});
  const {blob,byteReference,...metadata}=row;return {...metadata,byteReference:reference};
 }
 async function storeArtifactRow(tx,row){tx.objectStore(ARTIFACTS).put(await sharedByteRecord(tx,row));}
@@ -5298,7 +5383,7 @@ async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operat
   // its bytes, parts, descriptor, primitives, natives and validators re-bind.
   const proofs=!historyRecovery&&!coldHistory?historyProofOperation():null;
   const captured=await readExportSnapshot(jobId),{project,artifacts}=captured,recovery=captured.recovery?clone(captured.recovery):null,artifactEntries=[],fileContents=new WeakMap();assertPackageArtifactCustody(project,artifacts);
-  let requiresEncryption=historyRecovery||containsCredentialSecret(project)||artifacts.some(containsCredentialSecret);
+  let requiresEncryption=historyRecovery||containsCredentialSecret(project)||artifacts.some(containsCredentialSecret)||Boolean(recovery?.activeViewOverride)&&containsCredentialSecret(recovery.activeViewOverride);
   const compatibilityObservations=[];
   // As in import, a root that a view reference names is kept once its own
   // entry has been verified, so that reference does not decode it again.
@@ -5538,7 +5623,7 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
     if(!saved||historyWorkSha256(saved.project)!==historyWorkSha256(priorProject))throw error;
     preparedPrior=await prepareHistoryCommit(priorProject,priorProject,{baseState:retained,artifactRows:saved.artifacts});
   }}
-  const localState=preparedPrior?.state||await metaGet(historyKey(id)),merged=clone(localState||{schema:HISTORY_SCHEMA,jobId:id,generation:0,activeId:null,activeProjectSha256:null,entries:[],sessions:{},files:{},compressedProjectBytes:0,retainedFileBytes:0,redo:[]}),importSnapshots=[],importFiles=[];let importedView=null,importedActive=null;
+  const localState=preparedPrior?.state||await metaGet(historyKey(id)),retainedView=localState?await prepareCurrentViewRetention(id,localState):null,merged=clone(retainedView?.state||localState||{schema:HISTORY_SCHEMA,jobId:id,generation:0,activeId:null,activeProjectSha256:null,entries:[],sessions:{},files:{},compressedProjectBytes:0,retainedFileBytes:0,redo:[]}),importSnapshots=[],importFiles=[];let importedView=null,importedActive=null;
   if(body.recovery){
     const incoming=body.recovery;
     if(incoming.schema!==HISTORY_SCHEMA||incoming.jobId!==id||!Array.isArray(incoming.entries)||!incoming.entries.some(e=>e.id===incoming.activeId)||new Set(incoming.entries.map(e=>e.id)).size!==incoming.entries.length)throw storageError('Backup History identity is invalid.','HISTORY_VERSION_MISMATCH');
@@ -5686,9 +5771,9 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
     // slot, exactly as Undo and native history restoration do.
     merged.activeProjectSha256=projectSha256(next);merged.activeRevision=next.revision;merged.activeViewOverride=importedView;merged.title=String(next.job?.JOB_TITLE||'');merged.removed=false;merged.redo=[];merged.generation=Number(localState?.generation||0)+1;reconcileRecoveryTransfers(merged,next);
     prepared={state:merged,expectedGeneration:Number(localState?.generation||0),snapshots:[],newFiles:[]};
-  }else prepared=await prepareHistoryCommit(next,null,{label:'Restored backup',view:importedView,baseState:merged,artifactRows:activeArtifacts,retainedFiles:[...(preparedPrior?.newFiles||[]),...importFiles]});
+  }else prepared=await prepareHistoryCommit(next,null,{label:'Restored backup',view:importedView,baseState:merged,artifactRows:activeArtifacts,retainedFiles:[...(preparedPrior?.newFiles||[]),...(retainedView?.newFiles||[]),...importFiles]});
   prepared.expectedGeneration=preparedPrior?preparedPrior.expectedGeneration:Number(localState?.generation||0);
-  prepared.snapshots=[...(preparedPrior?.snapshots||[]),...importSnapshots,...prepared.snapshots];prepared.newFiles=[...(preparedPrior?.newFiles||[]),...importFiles,...prepared.newFiles];
+  prepared.snapshots=[...(preparedPrior?.snapshots||[]),...(retainedView?.snapshots||[]),...importSnapshots,...prepared.snapshots];prepared.newFiles=[...(preparedPrior?.newFiles||[]),...(retainedView?.newFiles||[]),...importFiles,...prepared.newFiles];
   // Transport custody is append-only recovery metadata, not a new work version.
   // Preserve a full-capacity backup without consuming a checkpoint merely to
   // record the exact bytes from which this activation was read.
@@ -6067,13 +6152,13 @@ async function buildExecutionPackage({project=null,jobId=null,stage,operation=nu
   const review={handoff:clone(manifest.handoff),members:descriptors(finalMembers),authorization:clone(authorization),scan:clone(scan)};
   // A review its caller will continue at once may keep the archive of these
   // exact final members, built after the first staleness read (see below).
-  if(retainRequest!==null&&reviewOnly&&memberPath===null)await retainExecutionPackage(review,retainRequest,{jobId:canonicalJobId,packageSource,engine,project:activeProject,prompt:selectedPrompt,members:finalMembers,artifactEntries,scan,authorization,manifest,crc32ByBlob,filename:`STAGE-${String(normalizedStage).padStart(2,'0')}-files.zip`});
+  if(retainRequest!==null&&reviewOnly&&memberPath===null)await retainExecutionPackage(review,retainRequest,{jobId:canonicalJobId,packageSource,engine,project:activeProject,prompt:selectedPrompt,members:finalMembers,artifactEntries,scan,authorization,manifest,crc32ByBlob,filename:`${String(canonicalJobId).replace(/[^A-Za-z0-9._-]+/g,'_')}_STAGE-${String(normalizedStage).padStart(2,'0')}-files.zip`});
   if(reviewOnly)return review;
   if(!authorization.allowed){const secret=finalMembers.some(member=>member.disclosureClassification==='CREDENTIAL_SECRET');throw Object.assign(storageError(secret?'A credential-secret member cannot be transferred. Remove it from this handoff or supply a separately redacted artifact.':'Review and authorize this exact handoff before exporting its files.',secret?'HANDOFF_CREDENTIAL_SECRET_BLOCKED':'HANDOFF_AUTHORIZATION_REQUIRED'),{review});}
   if(memberPath!==null){const selected=finalMembers.find(member=>member.canonicalPath===memberPath);if(!selected)throw storageError('This file is outside the authorized handoff.','HANDOFF_MEMBER_NOT_AUTHORIZED');const {blob,...identity}=selected;return {...identity,blob,authorization:clone(authorization)};}
   const blob=await handoffArchive(finalMembers,crc32ByBlob),packageSha256=await hash.sha256Bytes(blob);
   const afterArchive=await rereadPackageProject(canonicalJobId,packageSource,{verifyBytes:false});if(!afterArchive||afterArchive.projectSha256!==activeProject.projectSha256||Number(afterArchive.revision||0)!==Number(activeProject.revision||0)||(afterArchive.historyActivationId||null)!==(activeProject.historyActivationId||null))throw storageError('The project changed while its handoff was being assembled. Export the current version again.','EXECUTION_PACKAGE_VERSION_STALE');
-  return {blob,filename:`STAGE-${String(normalizedStage).padStart(2,'0')}-files.zip`,manifest,packageSha256};
+  return {blob,filename:`${String(canonicalJobId).replace(/[^A-Za-z0-9._-]+/g,'_')}_STAGE-${String(normalizedStage).padStart(2,'0')}-files.zip`,manifest,packageSha256};
 }
 async function createExecutionPackage(options){return buildExecutionPackage(options);}
 async function prepareExecutionPackageReview(options,{retainPackage=false}={}){const request=retainPackage===true?executionPackageRequestKey(options):null;return buildExecutionPackage(options,{reviewOnly:true,retainRequest:request===null?null:{options,request}});}

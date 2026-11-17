@@ -67,8 +67,8 @@ export async function verifyRetainedViewCapture({source=fs.readFileSync('app-cor
  }
  const faults=[];
  if(controls)for(const [name,before,after,oracle] of [
-  ['admitted-capture-not-awaited','if(retainedByWrite&&!replacementReview)return capturingViewPromise;','if(retainedByWrite&&!replacementReview)return;','RETAINED_VIEW_ADMITTED_CAPTURE_ORDER_ORACLE'],
-  ['pending-review-not-captured','if(retainedByWrite&&!replacementReview)return capturingViewPromise;','if(retainedByWrite)return capturingViewPromise;','RETAINED_VIEW_CHECKPOINT_ORACLE pending-review-captured'],
+  ['admitted-capture-not-awaited',"if(retainedByWrite&&!replacementReview&&!String(savedViewSignature).startsWith('current:'))return capturingViewPromise;",'if(retainedByWrite&&!replacementReview)return;','RETAINED_VIEW_ADMITTED_CAPTURE_ORDER_ORACLE'],
+  ['pending-review-not-captured',"if(retainedByWrite&&!replacementReview&&!String(savedViewSignature).startsWith('current:'))return capturingViewPromise;",'if(retainedByWrite)return capturingViewPromise;','RETAINED_VIEW_CHECKPOINT_ORACLE pending-review-captured'],
   ['retained-view-captured-again','await captureCurrentView(viewRetainedByWrite&&selectedOwner&&!acceptance&&!nativeProductResults?{retainedByWrite:true}:undefined);','await captureCurrentView();','RETAINED_VIEW_CHECKPOINT_ORACLE retained-by-write']
  ]){assert.equal(source.split(before).length-1,1,'Retained view fault anchor: '+name);await assert.rejects(verifyRetainedViewCapture({source:source.replace(before,after),controls:false}),error=>error.code==='ERR_ASSERTION'&&error.message.includes(oracle),'Retained view fault was not detected: '+name);faults.push({fault:name,result:'DETECTED',oracle});}
  return {result:'PASS',boundary:'Actual extracted UI persist and view-capture functions with explicit synthetic storage adapter; not browser timing',cases,faults};

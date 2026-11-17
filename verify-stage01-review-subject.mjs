@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {readStoreArchive} from './test-zip.mjs';
-import {acceptPrerequisite, authorizeFixtureHandoff, stage01AcceptanceFixture, stage04AcceptanceFixture, stage04AcceptanceEnvelope, recordProposal, evidence} from './test-fixtures.mjs';
+import {acceptPrerequisite, authorizeFixtureHandoff, stage01AcceptanceFixture, stage04AcceptanceFixture, stage04AcceptanceEnvelope, recordProposal, evidence, boundedSearchProposal, registerFixtureSourceSearchCapability} from './test-fixtures.mjs';
 
 // Sections 6.5A and 26.5: a Stage 01 challenger/reconciler receives the
 // accepted intake it must examine. Stage 03's first independent pass is blind.
@@ -163,7 +163,7 @@ assert.equal(exportedRevisitedSearch.fields.SCOPE.sourceSetVersion,revisitedSear
 assert.equal(revisitedSearchFinding.fields.SCOPE.researchVersion,null,'The Stage 02 review carried a Stage 03 research identity into its review-stage binding.');
 
 const expectedStage2PromptEngineVersion=r.prompts.versionFor(2,'COMPLETE');
-assert.equal(expectedStage2PromptEngineVersion,'closed-loop-prompt-engine/source-applicability-20261011','The governing Stage 02 source-applicability prompt epoch changed without updating this independent control.');
+assert.equal(expectedStage2PromptEngineVersion,'closed-loop-prompt-engine/source-class-checklist-20261114','The governing Stage 02 source-search prompt epoch changed without updating this independent control.');
 let stage2=stage01AcceptanceFixture(runtime,'JOB-STAGE02-BROWSER-SELECTOR');
 stage2=await r.store.writeProject(stage2,{createOnly:true,expectedProjectRevision:0,incrementRevision:false});
 const stage2Draft=r.copy(stage2),stage2Prompt=r.prompts.reserveAndBuildPromptRecord(stage2Draft,2,{operation:'COMPLETE'}).prompt;
@@ -224,6 +224,67 @@ assert.equal(stage3Export.prompt.contextManifest.readCollections.candidateRequir
 assert(stage3Export.archive.every(row=>!Buffer.from(row.bytes).toString('utf8').includes(stage3Marker)),'The Stage 03 accepted author conclusion leaked through an exported carrier.');
 assert.match(stage3Export.instruction,/first independent extraction does not receive the author's Stage 03 research or candidate requirements/,'The Stage 03 actor was instructed to compare withheld author material.');
 
+// Sections 6.5A and 8.4: an omission challenge that the application itself triggers must be exportable and returnable
+// like one the operator requested. Each journey accepts the author response, exports the required challenge from the
+// actual store (reservation, saved context, handoff authorization, execution package), returns it, and reloads.
+const triggeredChallengeReason=stage=>`Stage ${String(stage).padStart(2,'0')} requires current independent SEMANTIC_CHALLENGE after its authored decisions.`;
+{
+  // Stage 03: research accepted over a source conflict recorded in the current source set.
+  const authority=key=>recordProposal(schema,'sources',{tempKey:key,overrides:{TITLE:'Triggered challenge '+key,ISSUING_ORGANIZATION_OR_AUTHOR:'Independent synthetic fixture authority '+key,SOURCE_TYPE:'OFFICIAL_STANDARD',PUBLICATION_ORIGIN:'Independent synthetic fixture publication',URL_REFERENCE:'https://example.invalid/triggered-challenge/'+key,AUTHORITY_LEVEL:'PRIMARY',AUTHORITY_ROLE:'GOVERNING',RELEVANCE:'Supplies one controlled governing provision.',APPLICABLE_PORTIONS:'Complete controlled source',INSPECTION_STATUS:'INSPECTED',CURRENCY_STATUS:'CURRENT',SUPERSESSION_STATUS:'NOT_SUPERSEDED',CONTROLLING_STATE:'CONTROLLING'}});
+  let conflicted=acceptPrerequisite(runtime,stage01AcceptanceFixture(runtime,'JOB-STAGE03-TRIGGERED-CHALLENGE'),2,{stageData:{AUTHORITY_HIERARCHY:'The two declared independent synthetic authorities govern the closed fixture.',KNOWN_CONTROLLING_SOURCES_EXAMINED:'The bounded search inspected both declared synthetic authorities.'},records:{sources:[authority('authority-a'),authority('authority-b')],sourceConflicts:[recordProposal(schema,'sourceConflicts',{tempKey:'recorded-conflict',relationships:{SOURCE_A:{tempKey:'authority-a'},SOURCE_B:{tempKey:'authority-b'}},overrides:{CONFLICTING_PROPOSITION:'The two synthetic authorities state the same obligation with different limits.',SOURCE_A_AUTHORITY:'Independent synthetic fixture authority authority-a',SOURCE_B_AUTHORITY:'Independent synthetic fixture authority authority-b',AUTHORITY_RESOLUTION_RULE:'The more specific statement controls within this closed fixture.',CONTROLLING_SOURCE_OBJECTIVELY_ESTABLISHED:'TRUE',RESOLUTION:'The specific statement controls; both are retained.',RESOLUTION_STATUS:'RESOLVED',AFFECTED_WORK:'The controlled checklist obligation.',EVIDENCE:'Both exact synthetic provisions are retained.'}})],sourceSearchContracts:[boundedSearchProposal(schema)]}}).project;
+  registerFixtureSourceSearchCapability(runtime,conflicted);
+  conflicted=acceptPrerequisite(runtime,conflicted,2,{operation:'SEARCH_ADEQUACY_REVIEW',records:{semanticReviews:[recordProposal(schema,'semanticReviews',{tempKey:'triggered-search-review',overrides:{REVIEW_QUESTION:'Was the bounded fixture search executed adequately?',FINDING:'The closed fixture input universe is exhausted.',REASONING:'Compared the declared source classes, locations, executed query evidence, stopping criteria, source dispositions, exclusions and residual risk with the controlled fixture scope.',RESULT:'ACCEPTED'}})]}}).project;
+  conflicted=acceptPrerequisite(runtime,conflicted,3,{stageData:{EXCEPTIONS_AND_EDGE_CONDITIONS:'NONE',CONFLICTING_OR_INVALIDATING_MATERIAL:'NONE',RESEARCH_GAPS_AND_BLOCKERS:'NONE',SECOND_CONFLICT_AND_EXCEPTION_PASS_COMPLETED:true,LATEST_PASS_NUMBER:2,NEW_MATERIAL_CATEGORY_FOUND_IN_LATEST_PASS:false},records:{research:r.engine.recordsForCurrentScope(conflicted,'sources').map((row,index)=>recordProposal(schema,'research',{tempKey:'triggered-research-'+index,relationships:{SOURCE_ID:{recordId:r.engine.recordId(row,'sources')}},overrides:{PASS_NUMBER:'2',EXACT_PORTION_EXAMINED:'Complete controlled source',FINDING_CLASSIFICATION:'CONTROLLING_INPUT',SOURCE_EVIDENCE:'Exact synthetic source statement retained in the accepted Stage 02 inventory.',SATURATION_STATUS:'SATURATED'}}))}}).project;
+  assert.equal(JSON.stringify(r.engine.acceptedChanges(conflicted,3).at(-1).omissionChallengeTriggers),JSON.stringify(['CONFLICTING_PROVISIONS']),'STAGE03_TRIGGERED_CHALLENGE_ORACLE: the accepted research did not record the source conflict the application holds.');
+  assert.equal(r.engine.gate(3,conflicted).reasons.includes(triggeredChallengeReason(3)),true,'STAGE03_TRIGGERED_CHALLENGE_ORACLE: research over a recorded source conflict completed without the independent challenge.');
+  assert.equal(r.engine.operationalNextAction(conflicted,3).operation,'SEMANTIC_CHALLENGE','STAGE03_TRIGGERED_CHALLENGE_ORACLE: the next action is not the independent challenge.');
+  const triggered=await exportCurrent(conflicted,3,'SEMANTIC_CHALLENGE',{createOnly:true});
+  assert.equal(triggered.project.stages[3].gate.complete,false,'STAGE03_TRIGGERED_EXPORT_ORACLE: exporting the challenge changed the stored gate.');
+  assert.equal(triggered.prompt.contextManifest.semanticReviewBinding.bindingStatus,'BOUND','STAGE03_TRIGGERED_EXPORT_ORACLE: the triggered challenge is not bound to the accepted research.');
+  assert.equal(triggered.prompt.contextManifest.readCollections.research,undefined,'STAGE03_TRIGGERED_EXPORT_ORACLE: the triggered first independent pass received the author research.');
+  let challenged=submit(triggered.project,triggered.prompt,{records:{semanticChallenges:[recordProposal(schema,'semanticChallenges',{tempKey:'triggered-research-challenge',overrides:{FINDINGS:'The independent source inspection found no omitted or reduced provision.',DISPOSITION:'ACCEPTED',REASONING:'Both declared synthetic authorities and their recorded conflict were inspected independently of the author research.'}})]}});
+  challenged=await persistAccepted(triggered.project,challenged);
+  assert.equal(r.engine.gate(3,challenged).complete,true,'STAGE03_TRIGGERED_RETURN_ORACLE: the returned accepted challenge did not complete Stage 03: '+r.engine.gate(3,challenged).reasons.join(' | '));
+  assert.equal(r.engine.gate(3,await r.store.readProject(challenged.job.JOB_ID)).complete,true,'STAGE03_TRIGGERED_RETURN_ORACLE: storage reload lost the completed Stage 03 gate.');
+}
+{
+  // Stage 01: the accepted accounting disposes the whole content of a supplied file as NO_PROJECT_RELEVANT_INFORMATION.
+  const bytes=Buffer.from('An unrelated note.\nAnother unrelated line.\n','utf8'),sha256=createHash('sha256').update(bytes).digest('hex'),filename='supplied-note.txt';
+  const blank=r.core.createBlankState('JOB-STAGE01-TRIGGERED-CHALLENGE');
+  Object.assign(blank.job,{JOB_TITLE:'Triggered intake challenge',EXACT_USER_OBJECTIVE_VERBATIM:'Produce a verified checklist.',EXPLICIT_USER_REQUIREMENTS:'The checklist must contain the required verified content.',CURRENT_INPUT_VERSION:'INPUT-v001'});r.engine.ensureShape(blank);r.engine.recalculate(blank);
+  let excluded=await r.store.writeProject(blank,{expectedProjectRevision:0,incrementRevision:false,createOnly:true});
+  const artifactId=r.engine.allocateId(excluded,'artifacts',r.copy({commandId:'SYNTHETIC-TRIGGERED-CHALLENGE-FILE',targetSlot:'stage01-input',idempotencyKey:'FILE_INTAKE',payload:{filename,sha256,byteSize:bytes.length}})),lineage=r.copy({stage:1,role:'HUMAN_INPUT'}),identity={artifactId,filename,sha256,byteSize:bytes.length,mediaType:'text/plain'};
+  await r.store.putArtifact({artifactId,jobId:excluded.job.JOB_ID,blob:new Blob([bytes],{type:'text/plain'}),filename,mediaType:'text/plain',lineage});
+  r.engine.registerArtifactBytes(excluded,r.copy({stage:1,artifactId,filename,mediaType:'text/plain',byteSize:bytes.length,sha256,role:'HUMAN_INPUT',lineage}));
+  excluded.stages[1].authorizedFiles.push(r.copy({artifactId,name:filename,type:'text/plain',size:bytes.length,sha256,stage:'STAGE 01',role:r.core.STAGES[0].role,retainedBytes:true}));
+  excluded.projectData.userEntered.suppliedArtifactFiles=r.copy({[artifactId]:identity});excluded.projectData.userEntered.suppliedArtifactText=r.copy({[artifactId]:{...identity,text:bytes.toString('utf8')}});
+  r.engine.recordHumanInputVersion(excluded,['STAGE_01_SUPPLIED_ARTIFACTS'],'SYNTHETIC_STAGE01_FILE_FIXTURE');
+  excluded=await r.store.writeProject(excluded,{expectedProjectRevision:excluded.revision,expectedStateSha256:excluded.projectSha256});
+  const carriesFile=exported=>{const member=exported.archive.find(row=>row.canonicalPath===`artifacts/${artifactId}/${filename}`);return Boolean(member&&Buffer.compare(Buffer.from(member.bytes),bytes)===0);};
+  const author=await exportCurrent(excluded,1,'COMPLETE');
+  assert.equal(carriesFile(author),true,'STAGE01_TRIGGERED_SETUP_ORACLE: the author package does not carry the supplied file.');
+  const intake=author.prompt.contextManifest.intakeCoverageManifest;
+  assert.equal(intake.units.filter(unit=>unit.artifactId===artifactId).map(unit=>unit.kind).join(' '),'SUPPLIED_MATERIAL SUPPLIED_MATERIAL_CONTENT SUPPLIED_MATERIAL_CONTENT','STAGE01_TRIGGERED_SETUP_ORACLE: the supplied file must have its inventory unit and two line units.');
+  const accounting={schema:'closed-loop-stage01-capture/2',inputVersion:intake.inputVersion,manifestSha256:intake.manifestSha256,pass1Completed:true,pass2OmissionChallenge:{completed:true,checkedCategories:[...schema.STAGE01_OMISSION_CHALLENGE_CATEGORIES],omissionsFound:[],omissionsResolved:true},units:intake.units.map((unit,index)=>unit.artifactId===artifactId?{sourceUnitId:unit.unitId,sourceRawValueSha256:unit.rawValueSha256,disposition:'NO_PROJECT_RELEVANT_INFORMATION',reason:'The supplied note is unrelated to the requested checklist.',...(unit.kind==='SUPPLIED_MATERIAL'?{externalInspectionClaimed:true}:{}),extractedStatements:[]}:{sourceUnitId:unit.unitId,sourceRawValueSha256:unit.rawValueSha256,disposition:'RETAINED_AS_CONTEXT',extractedStatements:[{statementKey:'statement-'+index,text:unit.rawValueText||unit.label,statementClass:'CONTEXT',sourceLocation:unit.sourceLocation}]})};
+  excluded=await persistAccepted(author.project,submit(author.project,author.prompt,{stageData:{EXACT_DELIVERABLE_REQUESTED:'A verified checklist.',ASSUMPTIONS:'NONE',UNKNOWN_INFORMATION:'NONE',INPUT_SET_CONTENTS:JSON.stringify(accounting)}}));
+  assert.equal(JSON.stringify(r.engine.acceptedChanges(excluded,1).at(-1).omissionChallengeTriggers),JSON.stringify(['SUPPLIED_FILE_WITHOUT_PROJECT_RELEVANT_INFORMATION']),'STAGE01_TRIGGERED_CHALLENGE_ORACLE: the accepted intake did not record the wholly excluded supplied file.');
+  assert.equal(excluded.stages[1].derivedData.SEMANTIC_CHALLENGE_STATUS,'REQUIRED_REVIEW_PENDING','STAGE01_TRIGGERED_CHALLENGE_ORACLE: the stored challenge status is '+excluded.stages[1].derivedData.SEMANTIC_CHALLENGE_STATUS);
+  assert.equal(r.engine.gate(1,excluded).reasons.includes(triggeredChallengeReason(1)),true,'STAGE01_TRIGGERED_CHALLENGE_ORACLE: a wholly excluded supplied file did not require the independent challenge.');
+  assert.equal(excluded.job.NEXT_REQUIRED_ACTION.operation,'SEMANTIC_CHALLENGE','STAGE01_TRIGGERED_CHALLENGE_ORACLE: the stored next action is not the independent challenge.');
+  const triggered=await exportCurrent(excluded,1,'SEMANTIC_CHALLENGE');
+  assert.equal(carriesFile(triggered),true,'STAGE01_TRIGGERED_EXPORT_ORACLE: the challenger did not receive the exact supplied file.');
+  assert.equal(assertAuthorSubject(triggered,triggered.project).stageData.INPUT_SET_CONTENTS,JSON.stringify(accounting),'STAGE01_TRIGGERED_EXPORT_ORACLE: the challenger did not receive the accepted accounting it must examine.');
+  assert.equal(triggered.prompt.contextManifest.semanticReviewBinding.bindingStatus,'BOUND','STAGE01_TRIGGERED_EXPORT_ORACLE: the triggered challenge is not bound to the accepted intake.');
+  excluded=await persistAccepted(triggered.project,submit(triggered.project,triggered.prompt,{records:{semanticChallenges:[recordProposal(schema,'semanticChallenges',{tempKey:'triggered-intake-challenge',overrides:{FINDINGS:'The supplied note holds no information relevant to the requested checklist.',DISPOSITION:'ACCEPTED',REASONING:'The independent context read the supplied file and compared it with the accepted intake accounting.'}})]}}));
+  assert.equal(excluded.stages[1].derivedData.SEMANTIC_CHALLENGE_STATUS,'ACCEPTED','STAGE01_TRIGGERED_RETURN_ORACLE: the returned challenge was not recorded as accepted.');
+  const confirming=r.copy(excluded);
+  r.engine.recordStageConfirmation(confirming,1,true,'The reviewed objective and deliverable match the represented current intent.','SYNTHETIC_FIXTURE_OPERATOR',{acceptedChangeId:r.engine.acceptedChanges(confirming,1).at(-1).changeId,inputVersion:confirming.job.CURRENT_INPUT_VERSION});
+  r.engine.recalculate(confirming);
+  excluded=await persistAccepted(excluded,confirming);
+  assert.equal(r.engine.gate(1,excluded).complete,true,'STAGE01_TRIGGERED_RETURN_ORACLE: the returned accepted challenge and intent confirmation did not complete Stage 01: '+r.engine.gate(1,excluded).reasons.join(' | '));
+  assert.equal(r.engine.gate(1,await r.store.readProject(excluded.job.JOB_ID)).complete,true,'STAGE01_TRIGGERED_RETURN_ORACLE: storage reload lost the completed Stage 01 gate.');
+}
+
 // The browser verifier waits for the saved current prompt. Its old global
 // version comparison falsely timed out on the Stage 01/03 scoped review epoch.
 const staleStage2=r.copy(stage2),staleStage2Prompt=staleStage2.projectData.generatedPrompts.find(record=>record.instructionId===stage2Prompt.instructionId);
@@ -245,4 +306,4 @@ for(const filename of ['verify-browser.mjs','verify-browser-extra.mjs']){
   assert.equal(await evaluate(match[1].replace(selectorAnchor,'record.promptEngineVersion===closedLoopPromptEngine.version'),challenge.project,1,'SEMANTIC_CHALLENGE'),false,filename+' global-version fault did not reproduce the Stage 01 selector failure.');
   assert.equal(stage2Prompt.promptEngineVersion,expectedStage2PromptEngineVersion,'The Stage 02 control did not retain the governing source-applicability prompt epoch.');
 }
-console.log(JSON.stringify({stage01ReviewSubject:'PASS',stage04Control:'PASS',stage03BlindCarrier:'PASS',browserSavedPromptSelectors:'PASS',exportedOperations:['SEMANTIC_CHALLENGE','RECONCILE_INTAKE','SEMANTIC_CHALLENGE'],acceptedChallengeAndReconciliation:true,gateAfterReload:true,oldStage01PacketRejectedAndReplaced:true,unaffectedStage04PacketRetained:true,syntheticExternalActor:true,realHumanOrAgentActionEstablished:false}));
+console.log(JSON.stringify({stage01ReviewSubject:'PASS',stage04Control:'PASS',stage03BlindCarrier:'PASS',browserSavedPromptSelectors:'PASS',exportedOperations:['SEMANTIC_CHALLENGE','RECONCILE_INTAKE','SEMANTIC_CHALLENGE'],acceptedChallengeAndReconciliation:true,applicationTriggeredChallengesExportedAndReturned:{stage01WhollyExcludedSuppliedFile:true,stage03RecordedSourceConflict:true},gateAfterReload:true,oldStage01PacketRejectedAndReplaced:true,unaffectedStage04PacketRetained:true,syntheticExternalActor:true,realHumanOrAgentActionEstablished:false}));

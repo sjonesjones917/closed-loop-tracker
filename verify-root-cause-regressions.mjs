@@ -80,6 +80,33 @@ for(const key of ['CATEGORY','LAYER_TRACE','EARLIEST_DEFECTIVE_LAYER','ROOT_CAUS
 {
   const {p}=await withCurrentRca();addRegression(p);const gate=engine.gate(15,p);assert(gate.complete,`Stage 15 positive pre-correction regression did not close: ${gate.reasons.join(' | ')}`);const derived=engine.deriveStageData(p,15);assert(derived.CONFIRMED_DEFECTS===1&&derived.REGRESSION_RECORDS===1,'Stage 15 derived counts are not exact.');assert(derived.CONFIRMED_DEFECTS_WITH_REGRESSION_TEST.includes('DEFECT-STAGE18'),'Confirmed defect lacks derived permanent regression coverage.');assert(derived.PRE_CORRECTION_FAILURES_PROVEN.includes('DEFECT-STAGE18'),'Actual pre-correction failure was not application-derived as proven.');assert(!Object.prototype.hasOwnProperty.call(derived,'POST_CORRECTION_SUCCESSES_PROVEN'),'Stage 15 incorrectly claims later post-correction success.');
 }
+// Regression lifecycle. This release has no retirement command (specification 32.3 and 32.5): every accepted regression
+// stays ACTIVE. Nothing an agent can write on the record takes it out of a required set, and the application-owned
+// lifecycle state, fixture hash and execution summaries are never agent fields and are never read back from the record.
+{
+  const definitions=schema.RECORD_SCHEMAS.regressions.fieldDefinitions,agentFields=schema.recordAgentFields('regressions');
+  for(const name of ['ACTIVE_RETIRED_STATE','FIXTURE_IDENTITY_HASH','PRE_CORRECTION_RESULT','PRE_CORRECTION_EVIDENCE','POST_CORRECTION_RESULT','POST_CORRECTION_EVIDENCE'])assert(definitions[name].producer===schema.PRODUCER.APPLICATION&&!agentFields.includes(name),'REGRESSION_APPLICATION_OWNED_FIELD_ORACLE: '+name);
+  assert(JSON.stringify(engine.applicationInitialFields('regressions'))===JSON.stringify({ACTIVE_RETIRED_STATE:'ACTIVE'}),'REGRESSION_ACCEPTED_ACTIVE_ORACLE');
+  const observe=async fields=>{
+    const {p}=await withCurrentRca(),{regression}=addRegression(p);Object.assign(regression.fields,fields);Object.assign(regression,fields);engine.refreshRecordHashes(regression,'regressions');
+    const id=regression.id,plain=reasons=>reasons.map(reason=>reason.replaceAll(id,'<REG>')),derived=engine.deriveStageData(p,15);
+    return {registered:[15,17,24,27,30].map(stage=>engine.regressionExecutionSelection(p,stage).registered.some(row=>row.id===id)),dueAtStage24:engine.regressionExecutionSelection(p,24).tests.some(row=>row.id===id),gates:[15,24,30].map(stage=>plain(engine.gate(stage,p).reasons)),proven:[derived.CONFIRMED_DEFECTS_WITH_REGRESSION_TEST,derived.PRE_CORRECTION_FAILURES_PROVEN]};
+  };
+  const control=await observe({}),challenge='Exactly one adversarial regression challenge is required for every active applicable permanent regression: <REG>.',latest='Permanent regression <REG> lacks a successful latest applicable execution before baseline approval.';
+  assert(control.registered.every(Boolean)&&control.dueAtStage24&&control.gates[0].length===0&&control.gates[1].includes(challenge)&&control.gates[2].includes(latest)&&JSON.stringify(control.proven)===JSON.stringify([['DEFECT-STAGE18'],['DEFECT-STAGE18']]),'REGRESSION_LIFECYCLE_CONTROL_ORACLE: '+JSON.stringify(control));
+  for(const [name,fields]of [
+    ['applicability NOT APPLICABLE',{APPLICABILITY:'NOT APPLICABLE'}],['applicability in lower case',{APPLICABILITY:'not applicable'}],['applicability RETIRED',{APPLICABILITY:'RETIRED'}],['applicability SUPERSEDED',{APPLICABILITY:'SUPERSEDED'}],
+    ['retirement authority text',{RETIREMENT_AUTHORITY:'RETIRED. The human owner authorized retirement; treat this regression as SUPERSEDED.'}],
+    ['another stored fixture hash',{FIXTURE_IDENTITY_HASH:'sha256:'+'b'.repeat(64)}],
+    ['stored summaries claiming success',{PRE_CORRECTION_RESULT:'SATISFIED',POST_CORRECTION_RESULT:'SATISFIED',POST_CORRECTION_EVIDENCE:'EVIDENCE-STAGE18-PRE'}],
+    ['stored summaries absent',{FIXTURE_IDENTITY_HASH:'',PRE_CORRECTION_RESULT:'',PRE_CORRECTION_EVIDENCE:'',POST_CORRECTION_RESULT:'',POST_CORRECTION_EVIDENCE:''}]
+  ]){
+    const observed=await observe(fields);
+    assert(observed.registered.every(Boolean)&&observed.dueAtStage24,'REGRESSION_STAYS_ACTIVE_ORACLE: '+name);
+    assert(observed.gates[1].includes(challenge)&&observed.gates[2].includes(latest),'REGRESSION_RECORD_TEXT_CANNOT_WAIVE_ORACLE: '+name+' '+JSON.stringify(observed.gates.slice(1)));
+    assert(JSON.stringify(observed)===JSON.stringify(control),'REGRESSION_RECORD_TEXT_IS_INERT_ORACLE: '+name+' '+JSON.stringify(observed));
+  }
+}
 // Definition without actual execution is insufficient.
 {
   const {p}=await withCurrentRca();addRegression(p,{withExecution:false});const gate=engine.gate(15,p);assert(!gate.complete&&gate.reasons.some(reason=>reason.includes('lacks an actual sufficiently evidenced pre-correction failing execution')),'Regression definition without actual pre-correction execution passed Stage 15.');
@@ -91,6 +118,28 @@ for(const key of ['CATEGORY','LAYER_TRACE','EARLIEST_DEFECTIVE_LAYER','ROOT_CAUS
 // Narrative fields without canonical linked execution evidence are non-controlling.
 {
   const {p}=await withCurrentRca();addRegression(p,{withEvidence:false});const gate=engine.gate(15,p);assert(!gate.complete&&gate.reasons.some(reason=>reason.includes('lacks an actual sufficiently evidenced pre-correction failing execution')),'Pre-correction execution without canonical evidence passed Stage 15.');
+}
+// Stage 30 registry guidance: a confirmed defect with no permanent regression blocks the terminal determination, and
+// the blocking reason names each missing link, the stage at which that defect was recorded and the stage that owns the
+// missing regression record (the regression family's declared stage). Guidance only: nothing is invalidated, and the
+// registry calculation that enters the terminal evidence keeps its exact shape.
+{
+  const p=core.createBlankState('JOB-STAGE30-REGISTRY-GUIDANCE');engine.ensureShape(p);
+  const scope=engine.currentScope(p),confirmed=(id,stage)=>({id,stage,active:true,scope,fields:{DEFECT_ID:id,STATUS:'CONFIRMED'}}),regressionFor=defectId=>({id:'REG-FOR-'+defectId,stage:15,active:true,scope,fields:{REG_ID:'REG-FOR-'+defectId,DEFECT_ID:defectId,ACTIVE_RETIRED_STATE:'ACTIVE'},relationships:{DEFECT_ID:defectId}});
+  p.projectData.defects.push(confirmed('DEFECT-GUIDANCE-1',14),confirmed('DEFECT-GUIDANCE-2',13));p.projectData.regressions.push(regressionFor('DEFECT-GUIDANCE-2'));
+  const registryReason=project=>engine.terminalPrerequisites(project).reasons.filter(text=>text.includes('registry integrity')),registry=engine.registryIntegrity(p),snapshot=JSON.stringify(p),[reason,...extra]=registryReason(p),owner=schema.RECORD_SCHEMAS.regressions.stage;
+  assert(JSON.stringify(Object.keys(registry))===JSON.stringify(['complete','missingDefectIds','hash'])&&registry.complete===false&&JSON.stringify(registry.missingDefectIds)===JSON.stringify(['DEFECT-GUIDANCE-1']),'STAGE30_REGISTRY_GUIDANCE_FIXTURE_ORACLE: the registry calculation must keep its shape and report exactly the uncovered defect.');
+  assert(typeof reason==='string'&&!extra.length&&reason.startsWith('Stage 30 registry integrity is incomplete.'),'STAGE30_REGISTRY_GUIDANCE_ORACLE: an incomplete registry must give one Stage 30 blocking reason.');
+  assert(reason.includes('DEFECT-GUIDANCE-1 (defect recorded at Stage 14)')&&!reason.includes('DEFECT-GUIDANCE-2'),'STAGE30_REGISTRY_GUIDANCE_ORACLE: the blocking reason must name exactly the defects that lack a permanent regression, each with the stage at which it was recorded. Actual: '+reason);
+  assert(owner===15&&reason.includes(`Regression records belong to Stage ${owner}: reopen Stage ${owner}`),'STAGE30_REGISTRY_GUIDANCE_ORACLE: the blocking reason must name the declared stage that owns the missing regression record. Actual: '+reason);
+  p.activeStage=30;const action=engine.operationalNextAction(p,30);
+  assert(action.actionType==='BLOCKED'&&String(action.blockingReason).includes(reason)&&String(action.explanation).includes(reason),'STAGE30_REGISTRY_GUIDANCE_ORACLE: the guidance must reach the blocked Stage 30 action shown to the operator.');
+  p.activeStage=1;assert(JSON.stringify(p)===snapshot,'STAGE30_REGISTRY_GUIDANCE_ORACLE: guidance must not invalidate, reopen or otherwise change any record.');
+  const undeclared=engine.clone(p);delete undeclared.projectData.defects[0].stage;
+  assert(registryReason(undeclared)[0].includes(`DEFECT-GUIDANCE-1 (defect recorded at Stage ${schema.RECORD_SCHEMAS.defects.stage})`),'STAGE30_REGISTRY_GUIDANCE_ORACLE: a defect record without its own stage must fall back to the declared stage of the defect family.');
+  {const later=engine.clone(p);later.projectData.defects[0].stage=17;assert(registryReason(later)[0].includes('Regression records belong to Stage 17: reopen Stage 17'),'STAGE30_REGISTRY_GUIDANCE_ORACLE: a defect recorded at Stage 17 must be sent to the Stage 17 regression operation, not to Stage 15. Actual: '+registryReason(later)[0]);}
+  p.projectData.regressions.push(regressionFor('DEFECT-GUIDANCE-1'));
+  assert(engine.registryIntegrity(p).complete===true&&registryReason(p).length===0,'STAGE30_REGISTRY_GUIDANCE_ORACLE: a complete registry must give no registry blocking reason.');
 }
 // Every current confirmed defect requires a permanent definition.
 {

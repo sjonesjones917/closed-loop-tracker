@@ -34,18 +34,25 @@ const restorationFaults=[
  ['startup-damaged-project-unrecovered','STARTUP-RELOAD-RECOVERS-DAMAGED-PROJECT','if(!DAMAGED_PROJECT_CODES.has(error.code))throw error;damaged=true;','throw error;'],
  ['startup-unkept-input-silent','STARTUP-RELOAD-REPORTS-UNSTORED-PROJECT','if(unkept)reportActionFailure(','if(false)reportActionFailure('],
  ['statement-captured','PERFORMER-STATEMENT-NEVER-SAVED','&&!PERFORMER_STATEMENT_CONTROL_IDS.has(node.id);}',';}'],
- ['statement-applied','PERFORMER-STATEMENT-NEVER-SAVED','||PERFORMER_STATEMENT_CONTROL_IDS.has(node.id))continue;',')continue;']
+ ['statement-applied','PERFORMER-STATEMENT-NEVER-SAVED','||PERFORMER_STATEMENT_CONTROL_IDS.has(node.id))continue;',')continue;'],
+ ['view-version-per-capture','VIEW-HISTORY-HEADROOM','void captureCurrentView({coalesce:true,typed}).catch(reportActionFailure);','void captureCurrentView().catch(reportActionFailure);'],
+ ['typed-control-not-named','VIEW-HISTORY-HEADROOM','isWorkflowDraftControl(event.target))preserveView(event.target);','isWorkflowDraftControl(event.target))preserveView();'],
+ ['rewritten-form-named-as-typed','VIEW-HISTORY-HEADROOM',"await captureCurrentView({coalesce:true});}\n      catch(error){","await captureCurrentView({coalesce:true,typed:document.querySelector('#response-note')});}\n      catch(error){"],
+ ['committed-view-not-named','VIEW-HISTORY-HEADROOM',' savedDraftView=committedView;\n',''],
+ ['left-view-not-retained','VIEW-HISTORY-HEADROOM',"if(signature===savedViewSignature||inPlace&&'current:'+signature===savedViewSignature)continue;","if(signature===savedViewSignature||'current:'+signature===savedViewSignature)continue;"],
+ ['stage-departure-coalesced','VIEW-HISTORY-HEADROOM','await captureCurrentView();const nextView=views.includes(activeView)','await captureCurrentView({coalesce:true});const nextView=views.includes(activeView)'],
+ ['arrival-coalesced','VIEW-HISTORY-HEADROOM','const coalesced=inPlace&&viewKeepsPlace(savedDraftView,view),','const coalesced=inPlace,']
 ];
 const r=projectStoreRuntime({sourceOverrides}),{runtime,store,core,engine,copy}=r,jobId='NAVIGATION-CONTROLLER';let project=core.createBlankState(jobId);engine.ensureShape(project);engine.recalculate(project);project=await store.writeProject(project,{expectedProjectRevision:0});await store.beginHistorySession('NAV-SESSION');
 const entries=[],positions=[],errors=[];let cursor=-1;
 runtime.AbortController=AbortController;runtime.structuredClone=copy;runtime.URL=URL;runtime.CSS={escape:String};runtime.location={href:'https://disposable.test/'};runtime.sessionStorage={getItem:()=>null,setItem(){}};
 runtime.history={get state(){return entries[cursor]?.state||null;},pushState(state,_title,url){entries.splice(cursor+1);entries.push({state:structuredClone(state),url:String(url)});cursor=entries.length-1;runtime.location.href=String(url);},replaceState(state,_title,url){if(cursor<0){entries.push({});cursor=0;}entries[cursor]={state:structuredClone(state),url:String(url)};runtime.location.href=String(url);}};
-const windowListeners=new Map();runtime.window={scrollX:0,scrollY:0,scrollTo(x,y){positions.push([x,y]);this.scrollX=x;this.scrollY=y;},addEventListener(type,listener){windowListeners.set(type,listener);}};
-const node={value:'',textContent:'',disabled:false,hidden:true,isConnected:true,focus(){},click(){},scrollIntoView(){},setAttribute(key,value){(this.attrs??={})[key]=String(value);},removeAttribute(key){if(this.attrs)delete this.attrs[key];},getAttribute(key){return this.attrs?.[key]??null;},classList:{add(){},remove(){}}};const nodes=new Map();runtime.document={currentScript:null,querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,{...node});return nodes.get(selector);},querySelectorAll:()=>[],addEventListener(){},dispatchEvent(){}};runtime.requestAnimationFrame=callback=>queueMicrotask(callback);runtime.selected=project;runtime.navigationErrors=errors;
+const windowListeners=new Map(),documentListeners=new Map();runtime.window={scrollX:0,scrollY:0,scrollTo(x,y){positions.push([x,y]);this.scrollX=x;this.scrollY=y;},addEventListener(type,listener){windowListeners.set(type,listener);}};
+const node={value:'',textContent:'',disabled:false,hidden:true,isConnected:true,focus(){},click(){},scrollIntoView(){},setAttribute(key,value){(this.attrs??={})[key]=String(value);},removeAttribute(key){if(this.attrs)delete this.attrs[key];},getAttribute(key){return this.attrs?.[key]??null;},classList:{add(){},remove(){}}};const nodes=new Map();runtime.document={currentScript:null,querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,{...node});return nodes.get(selector);},querySelectorAll:()=>[],addEventListener(type,listener){documentListeners.set(type,listener);},dispatchEvent(){}};runtime.requestAnimationFrame=callback=>queueMicrotask(callback);runtime.selected=project;runtime.navigationErrors=errors;
 let source=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');if(selectedFault&&selectedFault!=='browser-draft-selector'){const fault=restorationFaults.find(row=>row[0]===selectedFault);assert.ok(fault,'Unknown restoration fault');assert.equal(source.split(fault[2]).length-1,1,'Restoration fault must match exactly once');source=source.replace(fault[2],fault[3]);}if(process.env.CLOSED_LOOP_STARTUP_DRAFT_FAULT==='1'){const anchor='render();applySavedView(startupView);';assert.ok(source.includes(anchor),'Startup draft fault anchor missing');source=source.replace(anchor,'render();');}vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=false;'))+`
  core=closedLoopCore;schema=closedLoopWorkflowSchema;engine=closedLoopWorkflowEngine;ingestion=closedLoopResponseIngestion;projectStore=closedLoopProjectStore;current=selected;projects=[current];
  render=()=>{};const realReportActionFailure=reportActionFailure;reportActionFailure=error=>{navigationErrors.push(error.code||error.message);realReportActionFailure(error);};loadAcceptanceSession=async()=>{};unloadInactiveProjects=()=>{};
- globalThis.navigationTest={initialize:initializeHistoryNavigation,navigate:navigateWithinVersion,restore:restoreHistoryVersion,restoreTail:()=>historyRestoreTail,save: persistReplacement,capture:captureView,capturePersist:captureCurrentView,saveFiles:saveFileSelection,readFiles:readFileSelection,current:()=>current,run:work=>runOperatorAction('Test operation',work),storeOverride:value=>{projectStore=value;},renderOverride:value=>{render=value;},committedBoundary:recordCommittedBoundary,replacementReviewOverride:value=>{replacementReview=value;},
+ globalThis.navigationTest={initialize:initializeHistoryNavigation,navigate:navigateWithinVersion,restore:restoreHistoryVersion,restoreTail:()=>historyRestoreTail,save: persistReplacement,capture:captureView,capturePersist:captureCurrentView,clear:clearUnsavedResponse,saveFiles:saveFileSelection,readFiles:readFileSelection,current:()=>current,run:work=>runOperatorAction('Test operation',work),storeOverride:value=>{projectStore=value;},renderOverride:value=>{render=value;},committedBoundary:recordCommittedBoundary,replacementReviewOverride:value=>{replacementReview=value;},
   // A new document in the same tab: nothing in memory survives. The stored
   // projects are read again; selected is the project another tab opened last,
   // whose stored files startup totals before it reads the browser entry.
@@ -100,16 +107,19 @@ if(selectedCase){
   actual={matchingViewWrites,changedDraftWrites,changedDraft,repeatedCommittedViewWrites,changedStateWrites,staleError,failedRefreshRecoveryWrites,committedTitle,pendingReplacementWrites,pendingReplacementTitle};
   passed=matchingViewWrites===0&&changedDraftWrites===1&&changedDraft===formNodes[1].value&&repeatedCommittedViewWrites===0&&changedStateWrites===1&&staleError==='STALE_PROJECT_REVISION'&&failedRefreshRecoveryWrites===1&&committedTitle==='Commit survived unavailable History refresh'&&pendingReplacementWrites===1&&pendingReplacementTitle==='Unaccepted replacement must remain a draft';
  }else if(selectedCase==='VIEW-SCROLL-COALESCING'){
-  expected='A continuous scroll saves only its final view; page departure flushes a pending position and draft immediately.';
-  const captures=[];ui.storeOverride({...store,saveCheckpoint:async(...args)=>{captures.push(copy(args[1]?.view));return store.saveCheckpoint(...args);}});
-  formNodes[1].value='Draft retained through scrolling';
+  expected='A typed draft is saved at once. A continuous scroll then saves only its final view, as the current view of the active version; the explicit capture that follows retains that same view once; page departure flushes a pending position and draft immediately.';
+  const captures=[],currentViewSaves=[],inFlight=new Set();ui.storeOverride({...store,saveCheckpoint:(...args)=>{captures.push(copy(args[1]?.view));currentViewSaves.push(args[1]?.coalesceView===true);const saving=store.saveCheckpoint(...args);inFlight.add(saving);const done=()=>inFlight.delete(saving);saving.then(done,done);return saving;}});
+  const idle=async()=>{for(let quiet=0;quiet<4;){await new Promise(resolve=>setTimeout(resolve,5));quiet=inFlight.size?0:quiet+1;}};
+  // The operator types the draft: the control's input event, as a browser sends it.
+  formNodes[1].closest=selector=>selector==='#screen'?formNodes[1]:null;formNodes[1].value='Draft retained through scrolling';documentListeners.get('input')({target:formNodes[1]});await idle();
+  const typedWrites=captures.length,typedDraft=copy(await store.readHistoryView(jobId)).drafts['#response-note'].value;
   for(let i=1;i<=120;i++){runtime.window.scrollY=i;windowListeners.get('scroll')();}
-  const writesDuringGesture=captures.length;await new Promise(resolve=>setTimeout(resolve,230));await ui.capturePersist();
-  const writesAfterGesture=captures.length,first=copy(await store.readHistoryView(jobId));
+  const writesDuringGesture=captures.length-typedWrites;await new Promise(resolve=>setTimeout(resolve,230));await ui.capturePersist();
+  const writesAfterGesture=currentViewSaves.slice(typedWrites).filter(Boolean).length,retainingWrites=captures.length-typedWrites-writesAfterGesture,savedPositions=captures.slice(typedWrites).map(view=>view.scrollY),first=copy(await store.readHistoryView(jobId));
   runtime.window.scrollY=999;windowListeners.get('scroll')();windowListeners.get('pagehide')();await ui.capturePersist();
   const departed=copy(await store.readHistoryView(jobId));
-  actual={writesDuringGesture,writesAfterGesture,first,departed};
-  passed=writesDuringGesture===0&&writesAfterGesture===1&&first.scrollY==='120'&&departed.scrollY==='999'&&departed.drafts['#response-note'].value===formNodes[1].value;
+  actual={typedWrites,typedDraft,writesDuringGesture,writesAfterGesture,retainingWrites,savedPositions,first,departed};
+  passed=typedWrites===1&&typedDraft===formNodes[1].value&&writesDuringGesture===0&&writesAfterGesture===1&&retainingWrites===1&&savedPositions.every(position=>position==='120')&&first.scrollY==='120'&&departed.scrollY==='999'&&departed.drafts['#response-note'].value===formNodes[1].value;
  }else if(selectedCase==='RESTORATION-WAIT-FEEDBACK'){
   expected='Restoration claims controls immediately, shows loading beyond the configured threshold, retains the admitted departing draft and activates the exact destination before releasing controls.';
   const hold=holdCapture();formNodes[1].value='Preserve this departing draft';const write=ui.capturePersist();await hold.entered;const destination=moveTo(firstId),restore=outcome(ui.restore(firstId,{traversal:true,view:destination.state.view}));await settle();const immediate=state();await new Promise(resolve=>setTimeout(resolve,thresholdMs+50));const waiting=state();hold.release();await write;const result=await restore,finished=state(),retained=await retainViews(),latency=runtime.closedLoopOperationLatencyEvidence().samples.filter(sample=>sample.kind==='restoration').at(-1);
@@ -287,6 +297,67 @@ if(selectedCase){
   await loadDocument();
   actual={captured,tickedAfterReload:statement.checked,draftAfterReload:formNodes[1].value,errors:errors.slice(reported)};
   passed=JSON.stringify(captured)===JSON.stringify(['#approved-check','#response-note','#review-choice'])&&statement.checked===false&&formNodes[1].value==='Shown again after the reload'&&actual.errors.length===0;
+ }else if(selectedCase==='VIEW-HISTORY-HEADROOM'){
+  expected='Scroll stops, typing in a control and page departure are saved as the current view of the active version and add no History entry; so is the form as a project change leaves it, while it keeps every draft the change committed. The view is retained as one entry when it is left: by a project change (Undo returns to it), by opening another stage (the entry it leaves names the version that holds it, and the arrival is retained under its own), by a command that clears what it held, or by a render that rewrites what was typed or committed; the form as rendered is then its own entry, so History still shows the retained view for its entry. A view another tab saved as current is retained, never overwritten.';
+  const saves=[],saveStages=[],inFlight=new Set(),tracked={...store,saveCheckpoint:(...args)=>{saves.push(args[1]?.coalesceView===true);saveStages.push(Number(args[1]?.view?.activeStage));const saving=store.saveCheckpoint(...args);inFlight.add(saving);const done=()=>inFlight.delete(saving);saving.then(done,done);return saving;}};ui.storeOverride(tracked);
+  // Page events do not return their capture: wait until no save is running or queued.
+  const idle=async()=>{for(let quiet=0;quiet<4;){await new Promise(resolve=>setTimeout(resolve,5));quiet=inFlight.size?0:quiet+1;}};
+  const size=async()=>(await store.historyList(jobId)).entries.length;
+  // The view a retained entry itself stores, read from its snapshot bytes.
+  const storedView=async id=>JSON.parse(await new Response(r.rows.get('meta').get('recovery:'+jobId+':snapshot:'+id).value.blob.stream().pipeThrough(new DecompressionStream('gzip'))).text()).view;
+  const holders=async(selector,value)=>{const held=[];for(const entry of (await store.historyList(jobId)).entries)if((await storedView(entry.id))?.drafts?.[selector]?.value===value)held.push(entry.id);return held;};
+  const baseline=await size();
+  // The operator types (the control's input event, as a browser sends it), scrolls and hides the page: forty captures.
+  const type=(form,value)=>{form.closest=selector=>selector==='#screen'?form:null;form.value=value;documentListeners.get('input')({target:form});};
+  for(let index=1;index<=40;index++){if(index%2)type(formNodes[1],'Draft '+index);else{runtime.window.scrollY=1000+index;windowListeners.get(index%4?'scroll':'pagehide')();if(index%4)await new Promise(resolve=>setTimeout(resolve,200));}await idle();}
+  const captured={added:await size()-baseline,saves:saves.length,allCurrent:saves.every(Boolean),durable:copy(await store.readHistoryView(jobId))};
+  // A project change retains the view it leaves, then its own version.
+  const candidate=copy(ui.current());candidate.job.JOB_TITLE='Change after forty captures';await ui.save(candidate);
+  let history=await store.historyList(jobId);const departing=history.entries.at(-2),departingView=await storedView(departing.id);
+  const change={added:history.entries.length-baseline,undoIsLeftView:history.undoId===departing.id,leftDraft:departingView.drafts['#response-note'].value,leftPosition:departingView.scrollY,title:(await store.readProject(jobId)).job.JOB_TITLE};
+  // The form as a change leaves it (a render after the write that keeps every draft) is a capture of the
+  // same place: it becomes the current view of the new version and adds no entry.
+  const beforeSecond=await size(),keptDraft=formNodes[1].value;ui.storeOverride({...tracked,replaceProject:async(...args)=>{const saved=await store.replaceProject(...args);runtime.window.scrollY=2024;return saved;}});
+  const second=copy(ui.current());second.job.JOB_TITLE='Second change';await ui.save(second);ui.storeOverride(tracked);windowListeners.get('pagehide')();await idle();
+  const shownAfterView=copy(await store.readHistoryView(jobId)),shownAfter={added:await size()-beforeSecond,current:shownAfterView.drafts['#response-note'].value===keptDraft&&shownAfterView.scrollY==='2024',currentViewPending:Boolean((await store.historyList(jobId)).activeViewOverride)};
+  // A render after the write that rewrites a draft the committed view held does not replace that view:
+  // the form as shown becomes its own entry, and History still shows the committed view for its version.
+  type(formNodes[1],'Draft committed with a change');await idle();const third=copy(ui.current());third.job.JOB_TITLE='Third change';
+  ui.storeOverride({...tracked,replaceProject:async(...args)=>{const saved=await store.replaceProject(...args);formNodes[1].value='Shown after the change';return saved;}});await ui.save(third);ui.storeOverride(tracked);
+  const committedId=(await store.historyList(jobId)).activeId,afterThird=await size();windowListeners.get('pagehide')();await idle();
+  const shownRewritten={added:await size()-afterThird,committedShown:copy(await store.readHistoryView(jobId,committedId)).drafts['#response-note'].value,current:copy(await store.readHistoryView(jobId)).drafts['#response-note'].value};
+  // Opening another stage retains the draft it leaves; the arrival is retained under its own entry.
+  type(formNodes[1],'Draft left behind on its stage');await idle();
+  const beforeNavigation=await size(),navigationSaves=saves.length,leftEntry=cursor,leftStage=ui.current().activeStage,nextStage=leftStage===2?3:2;
+  await ui.run(()=>ui.navigate({activeStage:nextStage,activeView:'Workflow'}));history=await store.historyList(jobId);
+  const leftView=await storedView(entries[leftEntry].state.checkpointId),arrivalView=await storedView(entries[cursor].state.checkpointId);
+  const navigation={added:history.entries.length-beforeNavigation,arrivalSentAsCurrent:saves.slice(navigationSaves).some((current,index)=>current&&saveStages[navigationSaves+index]===nextStage),pushed:cursor===leftEntry+1,leftEntryHoldsDraft:leftView.drafts['#response-note'].value==='Draft left behind on its stage'&&Number(leftView.activeStage)===leftStage,arrivalNamesActive:entries[cursor].state.checkpointId===history.activeId,arrivalStage:Number(arrivalView.activeStage),currentViewPending:Boolean(history.activeViewOverride)};
+  // A command that clears what the current view held keeps that view in History.
+  const response={id:'stage-output',type:'textarea',value:'Typed response to be cleared',dataset:{}};Object.setPrototypeOf(response,node);nodes.set('#stage-output',response);formNodes.push(response);
+  type(response,'Typed response to be cleared');await idle();const beforeClear=await size();ui.clear();await idle();
+  const cleared={added:await size()-beforeClear,clearedNow:response.value===''&&(await store.readHistoryView(jobId)).drafts['#stage-output'].value==='',typedKept:(await holders('#stage-output','Typed response to be cleared')).length};
+  // A render that shows stored values again (here inside an operator action) is not typing: the capture
+  // after it keeps the typed view in History before the rewritten form becomes the current view.
+  type(formNodes[1],'Typed before a render');await idle();const beforeRender=await size();
+  await ui.run(async()=>{formNodes[1].value='Stored value shown again';});await idle();
+  const renderedHistory=await store.historyList(jobId),typedEntries=await holders('#response-note','Typed before a render');
+  const rendered={added:renderedHistory.entries.length-beforeRender,typedKept:typedEntries.length,typedShown:typedEntries.length===1&&typedEntries[0]!==renderedHistory.activeId&&copy(await store.readHistoryView(jobId,typedEntries[0])).drafts['#response-note'].value==='Typed before a render',current:copy(await store.readHistoryView(jobId)).drafts['#response-note'].value};
+  // Another tab saves its own current view; this tab's next capture retains it.
+  type(formNodes[1],'Draft of this tab');await idle();
+  const elsewhere=copy({...(await store.readHistoryView(jobId)),scrollY:'5',drafts:{'#response-note':{value:'Typed in another tab'}}});
+  await store.saveCheckpoint(jobId,{expectedProjectRevision:ui.current().revision,view:elsewhere,coalesceView:true});
+  const thisTabKept=(await holders('#response-note','Draft of this tab')).length;
+  runtime.window.scrollY=4242;windowListeners.get('pagehide')();await idle();const shown=copy(await store.readHistoryView(jobId));
+  const tabs={thisTabKept,otherTabKept:(await holders('#response-note','Typed in another tab')).length,currentDraft:shown.drafts['#response-note'].value,currentPosition:shown.scrollY};
+  actual={captured,change,shownAfter,shownRewritten,navigation,cleared,rendered,tabs};
+  passed=captured.added===0&&captured.saves>=20&&captured.allCurrent&&captured.durable.drafts['#response-note'].value==='Draft 39'&&captured.durable.scrollY==='1040'
+   &&change.added===2&&change.undoIsLeftView&&change.leftDraft==='Draft 39'&&change.leftPosition==='1040'&&change.title==='Change after forty captures'
+   &&shownAfter.added===1&&shownAfter.current&&shownAfter.currentViewPending
+   &&shownRewritten.added===1&&shownRewritten.committedShown==='Draft committed with a change'&&shownRewritten.current==='Shown after the change'
+   &&navigation.added===2&&!navigation.arrivalSentAsCurrent&&navigation.pushed&&navigation.leftEntryHoldsDraft&&navigation.arrivalNamesActive&&navigation.arrivalStage===nextStage&&!navigation.currentViewPending
+   &&cleared.added===2&&cleared.clearedNow&&cleared.typedKept===1
+   &&rendered.added===2&&rendered.typedKept===1&&rendered.typedShown&&rendered.current==='Stored value shown again'
+   &&tabs.thisTabKept===1&&tabs.otherTabKept===1&&tabs.currentDraft==='Draft of this tab'&&tabs.currentPosition==='4242';
  }else throw new Error('Unknown restoration case '+selectedCase);
  ui.storeOverride(store);console.log(JSON.stringify({sourceHead,synthetic:true,actualBrowser:false,caseId:selectedCase,expected,actual,errors,status:passed?'PASS':'FAIL'},null,2));assert.ok(passed,selectedCase+'_ORACLE');process.exit(0);
 }

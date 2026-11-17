@@ -92,19 +92,22 @@ const requiredReads={
 };
 const semantic={
   1:['BLOCKING_NOW','ASK_NOW_NONBLOCKING','LATER_RESOLVABLE','every application-enumerated input unit must be classified exactly once'],
-  2:['until no new applicable controlling or correctness-relevant external source category is found','Do not stop at the first plausible source'],
+  // Specification 8.3 (line 686) literals: the closed source-class set and the
+  // declared stopping criteria reach every Stage 02 operation, with the sentence
+  // that the desired source count never caps the search (line 684).
+  2:['until no new applicable controlling or correctness-relevant external source category is found','Do not stop at the first plausible source','closed-loop-source-search-checklist/1','(1) governing law and regulation; (2) standards and specifications; (3) controlling contracts and prior agreements; (4) authoritative technical documentation; (5) official registries and databases; (6) scholarly and measurement literature; (7) project-supplied references','(1) every registered location searched; (2) query saturation, meaning no new candidate source in the final registered query round; (3) authority-chain closure, meaning every authority cited by an accepted controlling source received a disposition; (4) the declared date or version cutoff; (5) a disposition for every inaccessible location; (6) the residual-risk statement','Search completion without every declared criterion is invalid','or at an arbitrary source count; source count is a search target, never permission to omit stronger authority or invent weaker sources'],
   3:['every current accepted Stage 02 source has current research coverage','distinct conflict/exception/saturation pass'],
   4:['APPLICATION-OWNED STAGE 04 OBLIGATION MANIFEST','Every obligationId'],
-  5:['Resolve the current job’s requirement set exhaustively','repeat the review against the resulting requirement set'],
+  5:['Resolve the current job’s requirement set exhaustively','repeat the review against the resulting requirement set','until every defect class has been resolved or is explicitly blocked; do not review only the changed rows'],
   6:['closed-loop-test-spec/1','TEST_IR','how a defective product could falsely appear compliant','Assign HUMAN_INSPECTION only when no application, external-agent, or external-system route can verify the requirement'],
   7:['Fixture definition is not execution','actual observed result','evidence sufficient to prove the rejection behavior'],
   8:['production instruction only from the resolved current requirement set and verification architecture','requirement traceability'],
-  9:['re-review the entire current instruction from the beginning','Do not execute target production during preflight'],
+  9:['re-review the entire current instruction from the beginning','Do not execute target production during preflight','propose the correction for a new instruction version, which must then be re-reviewed in its entirety from the beginning, not only the edited clause'],
   10:['human selects authorized canonical components','Do not assign candidate identity'],
   11:['this prompt authorizes exactly one reserved RUN_ID and CONTEXT_ID','do not perform another run'],
   12:['REQ_ID × RUN_ID × TEST_ID','Never substitute a different executor'],
   13:['Compare all ten executions','Never discard a run'],
-  14:['tracing backward through product/output, execution, instruction, requirement, research, source, user input','tool/configuration, artifact, and audit/evidence','earliest defective layer'],
+  14:['tracing backward through product/output, execution, instruction, requirement, research, source, user input','tool/configuration, artifact, and audit/evidence','earliest defective layer','audit/evidence layers as applicable, and identify the earliest defective layer supported by evidence'],
   15:['actual pre-correction regression execution','Do not claim post-correction success at Stage 15'],
   16:['responsible earliest defective layer','Never overwrite a controlled version in place'],
   18:['application calculates mandatory requirement coverage','Do not set or override those application-derived values'],
@@ -177,4 +180,57 @@ const contextFault=projectStoreRuntime({fault:{id:'secondary-provenance-filter-b
 vm.runInContext('globalThis.assert=assert;',Object.assign(contextFault.runtime,{assert}));
 assert.throws(()=>vm.runInContext(`(${independentReviewContextOracle.toString()})(globalThis)`,contextFault.runtime),/FINAL_REVIEW_CONTEXT_ORACLE: Stage23 embeds FORBIDDEN_GENERATOR_CONTENT/,'The context guard must reject the original secondary-family leak rather than fail setup.');
 
-console.log(JSON.stringify({promptsChecked,conditionalRejections,stagesChecked:30,compositeOperationChecks:Object.keys(opNeed).length,customPipelineOccurrences:0,oneTimeHumanInputInvariant:true,stage06CanonicalBindings,catalogFaultDetected:true,staleInputSuiteFaultDetected:true,authorOutputAndReviewerCurrentSuiteVerified:true,changedCatalogIdentity:true,savedDeficientInstructionReplaced:true,independentReviewContext,verificationObservations:independentReviewContext.map(item=>({checkId:'blind-stage'+item.stage+'-secondary-context-projection',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:'+(item.stage===23?'2499-2509':'2511-2521')],boundary:'actual emitted actor instruction and all materialized context files',expected:{stage:item.stage,forbiddenContentAbsent:true,authorizedSourcePresent:true,externalizedContextFiles:1},observed:item,passed:true})),browserStageWalkthrough:false},null,2));
+// Specification Stage 21 (line 3609): "The production context receives only
+// approved baseline materials." Line 2586: a warning is insufficient if the
+// application embeds the information. The actual emitted instruction, its
+// materialized context files and the handoff file list are the evidence here;
+// the fixture records are synthetic and no external production is claimed.
+function productionContextOracle(runtime){
+ const c=runtime.closedLoopCore,e=runtime.closedLoopWorkflowEngine,s=runtime.closedLoopWorkflowSchema,pr=runtime.closedLoopPromptEngine;
+ const state=c.createBlankState('PRODUCTION-CONTEXT-ISOLATION');e.ensureShape(state);for(let n=1;n<21;n++){state.stages[n].status='COMPLETE';state.stages[n].gate={complete:true,reasons:[],blocked:false};}
+ Object.assign(state.job,{EXACT_USER_OBJECTIVE_VERBATIM:'AUTHORIZED_HUMAN_OBJECTIVE',CURRENT_INPUT_VERSION:'INPUT-v001',CURRENT_INSTRUCTION_VERSION:'INSTRUCTION-v001',CURRENT_CANDIDATE_ID:'CANDIDATE-PRODUCTION',CURRENT_BASELINE_ID:'BASELINE-PRODUCTION',CURRENT_PRODUCT_ID:'PRODUCT-PRODUCTION'});
+ const scope={baselineId:'BASELINE-PRODUCTION',productId:'PRODUCT-PRODUCTION'},sha='b'.repeat(64),d=state.projectData;
+ const row=(family,id,stage,fields,extra={})=>{const record={id,stage,active:true,scope:{...scope},fields:{[s.RECORD_SCHEMAS[family].idField]:id,...fields},...fields,...extra};e.refreshRecordHashes(record,family);return record;};
+ // The approved file was authored by a correction and then frozen into the
+ // baseline; it remains approved material. Run and reviewer files do not.
+ d.artifacts.push(row('artifacts','ARTIFACT-BASELINE-FILE',16,{FILENAME:'AUTHORIZED_BASELINE_FILE.txt',SHA256:sha,BYTE_SIZE:7,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED',ROLE:'STAGE_ARTIFACT'},{operation:'CORRECT'}));
+ d.artifacts.push(row('artifacts','ARTIFACT-RUN-OUTPUT',19,{FILENAME:'FORBIDDEN_RUN_OUTPUT_FILE.txt',SHA256:'c'.repeat(64),BYTE_SIZE:9,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED',ROLE:'RUN_OUTPUT'},{operation:'EXECUTE_RUN',scope:{...scope,runId:'RUN-CONFIRMATION-1'}}));
+ d.artifacts.push(row('artifacts','ARTIFACT-REVIEWER-FILE',12,{FILENAME:'FORBIDDEN_REVIEWER_FILE.txt',SHA256:'d'.repeat(64),BYTE_SIZE:9,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED',ROLE:'SUPPORTING_EVIDENCE'},{operation:'VERIFY'}));
+ d.baselines.push(row('baselines','BASELINE-PRODUCTION',20,{APPROVED_VERSIONS:{candidateId:'CANDIDATE-PRODUCTION',instructionVersion:'INSTRUCTION-v001',hashes:{'ARTIFACT-BASELINE-FILE':sha}},IMMUTABLE_ARTIFACT_RECORDS:['ARTIFACT-BASELINE-FILE'],HASHES:{'ARTIFACT-BASELINE-FILE':sha},STATUS:'FROZEN'}));
+ d.instructions.push(row('instructions','INSTRUCTION-PRODUCTION',8,{INSTRUCTION_TEXT:'AUTHORIZED_PRODUCTION_INSTRUCTION',OBJECTIVE:'Produce the approved deliverable.'}));
+ d.freshContexts.push(row('freshContexts','CONTEXT-PRODUCTION',21,{ROLE:'Final production execution agent',RUN_ID:'NOT APPLICABLE'}));
+ d.freshContexts.push(row('freshContexts','CONTEXT-CONFIRMATION-RUN',19,{ROLE:'Independent production execution agent',RUN_ID:'RUN-CONFIRMATION-1',EXTERNAL_CONTEXT_IDENTIFIER:'FORBIDDEN_OTHER_CONTEXT'}));
+ d.products.push(row('products','PRODUCT-PRODUCTION',21,{BASELINE_ID:'BASELINE-PRODUCTION',PRODUCTION_CONTEXT_ID:'CONTEXT-PRODUCTION',INSTRUCTION_VERSION:'INSTRUCTION-v001',GENERATED_ARTIFACT_INVENTORY:[],STATUS:'RESERVED'},{reserved:true,completionState:'AWAITING_AGENT_COMPLETION'}));
+ d.propositions.push(row('propositions','PROPOSITION-PRODUCTION',4,{PROPOSITION_TEXT:'FORBIDDEN_PROOF_PROPOSITION',SATISFACTION_MEANING:'FORBIDDEN_SATISFACTION_MEANING',TRUTH_VALUE:'TRUE'}));
+ d.proofExpressions.push(row('proofExpressions','PROOF-EXPRESSION-PRODUCTION',6,{TARGET_PROPOSITION_ID:'PROPOSITION-PRODUCTION',SEMANTIC_RATIONALE:'FORBIDDEN_PROOF_RATIONALE'}));
+ d.proofObligations.push(row('proofObligations','PROOF-OBLIGATION-PRODUCTION',6,{PROPOSITION_ID:'PROPOSITION-PRODUCTION',REQUIRED_TEST_IDS:['FORBIDDEN_REQUIRED_TEST_ID'],SATISFACTION_STATE:'SATISFIED'}));
+ d.applicabilityRecords.push(row('applicabilityRecords','APPLICABILITY-PRODUCTION',5,{REASONING:'FORBIDDEN_APPLICABILITY_REASONING'}));
+ d.observationRecords.push(row('observationRecords','OBSERVATION-CONFIRMATION',19,{EXTERNAL_OR_AGENT_OBSERVED_VALUE:'FORBIDDEN_VERIFIER_OBSERVATION',OBSERVATION_ORIGIN:'AGENT_SEMANTIC_OBSERVATION',CURRENT_SCOPE:{...scope,runId:'RUN-CONFIRMATION-1'}},{operation:'VERIFY'}));
+ d.entailmentReviews.push(row('entailmentReviews','ENTAILMENT-CONFIRMATION',19,{OBSERVATION_ID:'OBSERVATION-CONFIRMATION',TARGET_PROPOSITION_ID:'PROPOSITION-PRODUCTION',ENTAILMENT_FINDING:'SUPPORTS',REASONING:'FORBIDDEN_VERIFIER_ENTAILMENT'},{operation:'VERIFY'}));
+ d.semanticReviews.push(row('semanticReviews','SEMANTIC-REVIEW-CONFIRMATION',19,{REVIEW_QUESTION:'Does the unchanged candidate preserve every requirement?',FINDING:'FORBIDDEN_CONFIRMATION_REVIEW_FINDING',RESULT:'ACCEPTED'},{operation:'COMPARE'}));
+ const record=pr.buildPromptRecord(21,state,{operation:'COMPLETE',scope}),files=pr.materializePromptContextFiles(record,state),output=[record.prompt,...files.map(file=>file.text)].join('\n');
+ const forbidden=['FORBIDDEN_PROOF_PROPOSITION','FORBIDDEN_SATISFACTION_MEANING','FORBIDDEN_PROOF_RATIONALE','FORBIDDEN_REQUIRED_TEST_ID','FORBIDDEN_APPLICABILITY_REASONING','FORBIDDEN_VERIFIER_OBSERVATION','FORBIDDEN_VERIFIER_ENTAILMENT','FORBIDDEN_CONFIRMATION_REVIEW_FINDING','FORBIDDEN_RUN_OUTPUT_FILE','FORBIDDEN_REVIEWER_FILE','FORBIDDEN_OTHER_CONTEXT','RUN-CONFIRMATION-1'],authorized=['AUTHORIZED_HUMAN_OBJECTIVE','AUTHORIZED_PRODUCTION_INSTRUCTION','AUTHORIZED_BASELINE_FILE.txt','BASELINE-PRODUCTION','CONTEXT-PRODUCTION'];
+ for(const marker of forbidden)assert.equal(output.includes(marker),false,'PRODUCTION_CONTEXT_ORACLE: Stage 21 embeds '+marker);
+ for(const marker of authorized)assert.equal(output.includes(marker),true,'PRODUCTION_CONTEXT_ORACLE: Stage 21 lost '+marker);
+ const selected=Object.fromEntries(Object.entries(record.contextManifest.readCollections).map(([family,rows])=>[family,rows.map(item=>item.id)]).filter(([,ids])=>ids.length));
+ assert.deepEqual(selected,{baselines:['BASELINE-PRODUCTION'],instructions:['INSTRUCTION-PRODUCTION'],artifacts:['ARTIFACT-BASELINE-FILE'],freshContexts:['CONTEXT-PRODUCTION']},'PRODUCTION_CONTEXT_ORACLE: Stage 21 selected records outside the approved baseline materials.');
+ // The files actually handed off are the exact baseline file list, including a
+ // file that a correction authored before it was frozen and approved.
+ for(const send of [e.executionHandoff(state,{stage:21,operation:'COMPLETE'}).send,record.contextManifest.executionHandoff.send])assert.deepEqual(send.map(item=>item.artifactId),['ARTIFACT-BASELINE-FILE'],'PRODUCTION_BASELINE_FILE_ORACLE: Stage 21 handoff differs from the approved baseline file list.');
+ assert.equal(record.promptEngineVersion,pr.versionFor(21,'COMPLETE'),'PRODUCTION_CONTEXT_ORACLE: the Stage 21 instruction is not stamped with its current generation.');
+ return {stage:21,operation:'COMPLETE',forbiddenMarkersAbsent:forbidden.length,authorizedMarkersPresent:authorized.length,selectedFamilies:Object.keys(selected),handoffArtifactIds:['ARTIFACT-BASELINE-FILE'],correctionAuthoredBaselineFileSent:true};
+}
+const productionContext=productionContextOracle(globalThis);
+for(const [id,before,after,oracle] of [
+ ['production-context-unrestricted',"const contentRole=runRole||(number===21&&operation==='COMPLETE'?'EXECUTION':null);",'const contentRole=runRole;',/PRODUCTION_CONTEXT_ORACLE: Stage 21 embeds FORBIDDEN_PROOF_PROPOSITION/],
+ ['production-context-all-fresh-contexts',"if(number===21&&family==='freshContexts'&&","if(false&&",/PRODUCTION_CONTEXT_ORACLE: Stage 21 embeds FORBIDDEN_OTHER_CONTEXT/],
+ ['production-baseline-correction-file-refused',"||Boolean(productionBaseline&&id)&&String(value(productionBaseline,'HASHES')?.[id]||'')===String(value(record,'SHA256'))",'',/PRODUCTION_CONTEXT_ORACLE: Stage 21 lost AUTHORIZED_BASELINE_FILE\.txt/]
+]){
+ const faulted=projectStoreRuntime({fault:{id,file:'prompt-engine.js',before,after}});vm.runInContext('globalThis.assert=assert;',Object.assign(faulted.runtime,{assert}));
+ assert.throws(()=>vm.runInContext(`(${productionContextOracle.toString()})(globalThis)`,faulted.runtime),oracle,'The production-context oracle did not detect '+id+'.');
+}
+// The proof-criteria families withheld from production are still supplied to
+// the independent verifier; the restriction is not a blanket removal.
+assert(['propositions','proofExpressions','proofObligations','applicabilityRecords'].every(family=>prompts.contextContentAuthorization(p,{stage:12,operation:'VERIFY',family,record:{id:'CONTROL',fields:{}},scope:{}}).allowed===true),'PRODUCTION_CONTEXT_ORACLE: verification lost its governing proof definitions.');
+
+console.log(JSON.stringify({promptsChecked,conditionalRejections,stagesChecked:30,productionContext,productionContextFaultsDetected:3,compositeOperationChecks:Object.keys(opNeed).length,customPipelineOccurrences:0,oneTimeHumanInputInvariant:true,stage06CanonicalBindings,catalogFaultDetected:true,staleInputSuiteFaultDetected:true,authorOutputAndReviewerCurrentSuiteVerified:true,changedCatalogIdentity:true,savedDeficientInstructionReplaced:true,independentReviewContext,verificationObservations:independentReviewContext.map(item=>({checkId:'blind-stage'+item.stage+'-secondary-context-projection',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:'+(item.stage===23?'2499-2509':'2511-2521')],boundary:'actual emitted actor instruction and all materialized context files',expected:{stage:item.stage,forbiddenContentAbsent:true,authorizedSourcePresent:true,externalizedContextFiles:1},observed:item,passed:true})),browserStageWalkthrough:false},null,2));
