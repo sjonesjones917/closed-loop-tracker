@@ -297,6 +297,16 @@ for(const [field,omittedValue] of [['SOURCE_KIND','PROOF_OBLIGATION'],['VERIFICA
   assert.ok(rejected?.message.startsWith('TIMING_FIELD_DECLARATION_ORACLE'),`TIMING_ENUM_CLOSURE_FAULT_ORACLE: consistent ${field} omission must fail the independent specification vocabulary oracle; actual ${rejected?.message||'PASS'}.`);
   timingEnumContractFaults.push({field,omittedValue,declarationAndRegistryAgree:true,oracle:'TIMING_FIELD_DECLARATION_ORACLE',result:'DETECTED',diagnostic:rejected.message});
 }
+// The published operation registry states the independence the engine enforces: fresh-context runs and independent
+// verification at Stages 11, 17 and 19, and verification at Stage 12. Dropping the run and verification rule must be caught.
+{
+ const enforcedIndependence=['11:EXECUTE_RUN','12:VERIFY','17:EXECUTE_RUN','17:VERIFY','19:EXECUTE_RUN','19:VERIFY'];
+ const independenceFlags=registrySchema=>enforcedIndependence.map(key=>registrySchema.STAGE_OPERATION_REGISTRY[key]?.independenceRequired);
+ assert.deepEqual(independenceFlags(loadSchema(source)),enforcedIndependence.map(()=>true),'OPERATION_REGISTRY_INDEPENDENCE_ORACLE: the registry denies independence the engine enforces.');
+ const runAndVerifyRule="||([11,17,19].includes(c.stage)&&['EXECUTE_RUN','VERIFY'].includes(c.operation))";
+ assert.equal(source.split(runAndVerifyRule).length,2,'OPERATION_REGISTRY_INDEPENDENCE_FAULT_ANCHOR');
+ assert.notDeepEqual(independenceFlags(loadSchema(source.replace(runAndVerifyRule,''))),enforcedIndependence.map(()=>true),'OPERATION_REGISTRY_INDEPENDENCE_INTENDED_FAULT_ORACLE');
+}
 assert.equal(fs.readFileSync('workflow-schema.js','utf8'),source,'FIELD_REGISTRY_SOURCE_UNCHANGED_ORACLE');
 const restored=verify(source);
 assert.deepEqual(restored,result,'FIELD_REGISTRY_RESTORED_ORACLE');

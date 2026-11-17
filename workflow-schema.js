@@ -1980,7 +1980,7 @@ for(const [key,c] of Object.entries(s.FIELD_REGISTRY||{})){
 }
 const operations={};
 for(const [key,c] of Object.entries(s.STAGE_OPERATION_REGISTRY||{})){
-  const independent=(c.stage===9)||(c.stage===12)||(c.stage===23)||(c.stage===24)||['SEMANTIC_CHALLENGE','SEARCH_ADEQUACY_REVIEW','DISPOSITION_CHALLENGE','ATOMICITY_CHALLENGE','SEMANTIC_REVIEW','PROOF_REVIEW'].includes(c.operation);
+  const independent=(c.stage===9)||(c.stage===12)||(c.stage===23)||(c.stage===24)||['SEMANTIC_CHALLENGE','SEARCH_ADEQUACY_REVIEW','DISPOSITION_CHALLENGE','ATOMICITY_CHALLENGE','SEMANTIC_REVIEW','PROOF_REVIEW'].includes(c.operation)||([11,17,19].includes(c.stage)&&['EXECUTE_RUN','VERIFY'].includes(c.operation));
   operations[key]=Object.freeze({...c,targetSlotRule:'SHA256_CLOSED_REGISTERED_SCOPE',requiredInputFamilies:Object.freeze([...(c.readCollections||[])]),writableFieldsRule:c.acceptsExternalResponse?'FIELD_REGISTRY_AGENT_PARTITION_ONLY':'NO_EXTERNAL_WRITABLE_FIELDS',independenceRequired:independent});
 }
 const durable={};
