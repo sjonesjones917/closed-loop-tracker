@@ -5,8 +5,8 @@ import {createHash} from 'node:crypto';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {createStageOneIngestionFixture as seed,stageOneResponseEnvelope} from './test-ingestion-context-reference.mjs';
 
-const CURRENT='67a5b2009ac2f05192e6a8c2c7e4d936b09b397018afc32ad098b09b461dcb5f';
-const REFERENCE='dfdc452cb2cd039a4ba32dc5f179e723f75797e34810d8b35035d14a9365cdf3';
+const CURRENT='97d5b088dd86fe15e9ef5eeb38aa174b10dba1e64bbc5227ad157937763dbd89';
+const REFERENCE='8acaa44406d82e365d6769790a06f937f44f961fb76583d15c1bd23824f7014c';
 const HASH='5ca86f5271541a3ea961d36668db4335d2ec7158a242b3f417b073e1d65b2bec';
 const ADMITTED='const envelopeDigestScope=envelope&&rawText.length>=4096?hash.createCanonicalDigestScope(envelope):null;';
 const FORMER='const envelopeDigestScope=envelope?hash.createCanonicalDigestScope(envelope):null;';
