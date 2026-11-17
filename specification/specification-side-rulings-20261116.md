@@ -295,3 +295,112 @@ These are known limits, not rulings.
 ## Ruling added 2026-11-17: names of ZIP members without the UTF-8 flag
 
 - **Stage 01 intake reads an unflagged UTF-8 member name as UTF-8.** The specification's ZIP mapping allows "UTF-8 or CP437 names". The ZIP format reads a name without general-purpose bit 11 as CP437. But Finder's Compress (ditto) and Info-ZIP's zip write UTF-8 names without that bit and without a 0x7075 Unicode-path extra, so read as CP437 a member named café.txt was recorded as caf├⌐.txt. Because the listing is kept for life from the moment of attach, every later unit label, path and unit ID carried the wrong name. At Stage 01 intake, a name is now read as UTF-8, exactly as its bytes say, with no normalisation, when all of these hold: bit 11 is not set, there is no 0x7075 extra, at least one byte is 0x80 or above, and the bytes are valid UTF-8. Every other name keeps its former reading: flagged UTF-8, the Unicode-path extra check, or CP437. The returned-response path, every refusal and its order are unchanged, and an ASCII-only archive is listed exactly as before. A real CP437 name whose bytes also happen to be valid UTF-8 is read as UTF-8; that is rare and is the same choice the Mac's own tools make. The raw name bytes are not stored as rawFilenameHex in batch 4: adding them would change every listing, including ASCII-only ones. Basis: P1.
+
+## Rulings added 2026-11-17
+
+Added Tuesday 2026-11-17 (US Central time). A check of all 116 findings against the batch 4 code found 15 whose unfixed part had no ruling. One of them (major 5 of 50, Stage 04) also gets a code change in batch 4: an obligation disposed "blocked" is now challenged the same way as one kept as context. Each ruling below states what is not built and why that is acceptable. The same conditions apply as to the rulings above: the owner has not reviewed this wording, and no human observation, device result or review is recorded here.
+
+### Major 5 of 50. Stage 04 material uncertainty and merge equivalence
+
+- **Specification:** L792: an independent challenge is required for nonnormative dispositions of possibly normative language, for material uncertainty and for merges.
+- **Application:** From batch 4, a normative obligation kept as context, or disposed "blocked", with no requirement and no mapped twin, requests a disposition challenge. Material uncertainty triggers no challenge. Merges are challenged through ATOMICITY_CHALLENGE, whose instruction asks about atomicity. The merge-equivalence question is written only in the DISPOSITION_CHALLENGE instruction.
+- **Ruling:** Kept. The application holds no record it can test for "material uncertainty". A trigger could only come from the agent's own prose, which D20 excludes as a trigger. Merges already receive an independent challenge. Adding the equivalence question to that instruction would change a published instruction for no new trigger.
+- **Basis:** P1. D20.
+
+### m03. Supplied text stored again in every input version
+
+- **Specification:** the finding reads the intake rules as storing supplied bytes once.
+- **Application:** The bytes of a supplied file are stored once. The decoded text of a text-like file is also kept in the project record, and each new input version copies it into its own payload. Before the text is used it is checked against the stored file's byte size and SHA-256.
+- **Ruling:** Kept. Each input version stays self-contained: it can be read and verified on its own, without any other version. Correctness is unaffected. The cost is storage: it grows with the number of input versions times the size of the supplied text, and so do saves, backups and exports. Removing the copies would change a stored shape read in four places, and the backup format. To be revisited if real projects approach the browser's storage limits. This replaces the entry for m03 under "Recorded limits" above.
+- **Basis:** P3.
+
+### M27. Regression fixture hash and execution summaries not written
+
+- **Specification:** section 32 (L2993 and nearby): each regression record carries an application-owned fixture hash and pre- and post-correction execution summaries.
+- **Application:** These fields are never written on regression records, and no gate reads them. The agent cannot write them: they are refused as application-owned fields. When the deferred execution plan is read, the application computes the fixture hash from the stored failure fixture. Results come from the regression execution records. Batch 3 tested this: three projects with different stored values gave identical Stage 15, 24 and 30 gate reasons.
+- **Ruling:** Kept. The values that matter are computed from records the application holds, each time they are needed. A stored copy would be a second value that nothing checks. There is still no retirement path (D21).
+- **Basis:** P1, P3. D21.
+
+### m05. Withdrawing a supplied file sends its details to the agent
+
+- **Specification:** L424: the intake unit universe is structural accounting of the human's input and the supplied artifacts.
+- **Application:** A withdrawal adds its record (the withdrawn file's name and SHA-256, the reason, the operator label and change identifiers) to the units the Stage 01 agent must account for. These include application bookkeeping fields. From batch 3, the withdrawal panel tells the operator exactly what the next instruction will send.
+- **Ruling:** Kept. The agent needs these facts to re-account Stage 01 against the changed input, and the operator is told before anything is sent. Turning the record into one application notice would change the intake units of every project with a withdrawal. Cost: up to eight extra units per withdrawal, each needing a disposition.
+- **Basis:** P1.
+
+### m07. Per-file transport filenames not introduced
+
+- **Specification:** L839 to L845: the instruction and the response travel under transport names built from the job, stage, operation and identity.
+- **Application:** From batch 3 the downloaded package is named `<job>_STAGE-NN-files.zip`. Files inside keep their canonical names (`instruction.txt` and others), and the response is still expected as `response.json`. The prompt media type in the package manifest has no charset parameter.
+- **Ruling:** Kept. The package name tells stages apart in the Downloads folder. A response returned for the wrong stage or instruction is refused by its identity echo, so a mix-up cannot be accepted. Renaming files inside the package would change every package manifest.
+- **Basis:** P1, P3.
+
+### m08. Stage 04 obligation items lack attributes
+
+- **Specification:** the Stage 04 obligation manifest rules: each item carries a value hash, current-scope status, source location and artifact identity.
+- **Application:** Obligations taken from the Stage 01 job definition and from the Stage 03 research summary have a null location and the class UNCLASSIFIED. This is because three arguments are passed to the wrong function in `obligationManifest`. Statements extracted from supplied files carry the human-authority origin. Items have no per-item value hash, current-scope status or research version.
+- **Ruling:** Kept. The obligation identity is a hash over origin, provenance and text, and provenance includes the location. Correcting the arguments or the origin would change the identity of every such obligation, and every project that has accepted Stage 04 would then report its accounting as broken. The batch 4 Stage 04 challenge reads where these items came from, not their stored class, so it is not affected.
+- **Basis:** P1, P3.
+
+### m13. Instruction preview not decoded from the exported bytes
+
+- **Specification:** the on-screen instruction is to be decoded from the exported bytes.
+- **Application:** The pane shows the saved instruction text, trimmed at 65,536 characters with a visible note, or, before saving, an unsaved preview. From batch 3 the label says which one it is, or that no instruction is exported for the step.
+- **Ruling:** Kept. The exported file is what the agent receives. The pane is labelled truthfully and never called authoritative when it is not.
+- **Basis:** P3.
+
+### m19. Screen built from HTML strings
+
+- **Specification:** L958: app-core.js renders untrusted values only through safe text and attribute APIs.
+- **Application:** `app-core.js` builds markup strings with an escape helper and inserts them as HTML. In batch 3 every interpolation inside HTML-building templates (579) was reviewed, and the one unescaped one (a count) was fixed. The page's content-security policy allows scripts only from the application's own site and one hashed inline script, so injected text cannot run script.
+- **Ruling:** Kept for this release. Rewriting the screen to text APIs is a large change across most of the interface. Its risk now exceeds its benefit, given the reviewed escaping and the script policy. A future change that adds an interpolation must escape it.
+- **Basis:** P3.
+
+### m34. Different-test results reported as contradictions
+
+- **Specification:** L2803 to L2813: a contradiction is two results about the same proposition.
+- **Application:** The detector groups results by requirement. A byte-identity pass with a meaning failure from a different test of the same requirement is reported as a contradiction, and so is a meaning pass with an adversarial failure. From batch 3 the banner says that a violated result is failure evidence in its own right, and that the product is to be corrected rather than the evidence reconciled.
+- **Ruling:** Kept. The records link a result to a test and a test to a requirement-level proposition. They do not say what one result establishes, so no filter can separate these cases without also hiding a genuine contradiction. A violated result already blocks release.
+- **Basis:** P1.
+
+### m37. Independence dimensions for runs, verification and Stage 23/24 reviews
+
+- **Specification:** L2508, L2520: each independence decision records its basis by dimension.
+- **Application:** From batch 4, semantic reviews other than Stages 19 and 26 record the one dimension the application observed (distinct sessions) and mark the other six UNKNOWN. Stage 11 and 17 runs, verification records and the Stage 23 and 24 reviews record a single independence determination, made by the engine, without a per-dimension list. Proof obligations declare no independence requirement.
+- **Ruling:** Kept. Independence for those records is still enforced by the engine. A per-dimension list there would record UNKNOWN for most dimensions and change several stored record shapes. The batch 4 change already stops semantic reviews from implying more than was observed.
+- **Basis:** P1, P3. D49.
+
+### m39. Responsible-stage map unused; registry findings not classified
+
+- **Specification:** L3375: the responsible-stage map is mechanically derived from each family's declared stage, and each registry finding is classified as terminal-only or premise-refuting, with premise-refuting findings invalidating from the responsible stage.
+- **Application:** `RESPONSIBLE_STAGE_MAP` is a partial hand-written table, exported and not consulted by the Stage 30 registry check. Findings are not classified, and every registry problem blocks Stage 30. From batch 3, the blocked Stage 30 action names each defect that has no permanent regression, the stage where it was recorded, and the stage to reopen.
+- **Ruling:** Kept. The operator is told exactly where to go back. Automatic premise-refuting invalidation is not built, because it would reopen accepted stages without an operator action.
+- **Basis:** P1, P3.
+
+### m46. Unused registry labels
+
+- **Specification:** L3413: the stage operation registry is authoritative for each operation's completion, retry and target rules.
+- **Application:** `completionPredicate`, `retryRule`, `targetSlotRule` and `requiredInputFamilies` in STAGE_OPERATION_REGISTRY are generated labels that no runtime code reads. From batch 4 the `independenceRequired` flag matches what the engine enforces.
+- **Ruling:** Kept. Completion is decided by the stage gates, and retry and target rules by the reservation and retry logic in `workflow-engine.js`. The registry strings name them; they are not the enforcement.
+- **Basis:** P3. D49.
+
+### m50. Instruction sections held in two vocabularies
+
+- **Specification:** Stage 08 holds one current instruction with its sections.
+- **Application:** From batch 3 the Stage 08 gate requires exactly one current instruction record. The instruction's sections are captured twice: in the stage data under the specification's names, and in the record under a different set of names. No check compares them.
+- **Ruling:** Kept. The defect that mattered (two current instructions) is fixed. Unifying the names would change the Stage 08 response contract and stored records. Trace coverage per mandatory requirement is enforced on the record.
+- **Basis:** P3.
+
+### m52. Resulting requirements version not written on resolutions
+
+- **Specification:** L3744: a requirement resolution records the requirements version it produced.
+- **Application:** From batch 4, a resolution is PROPOSED until the Stage 05 review bound to its exact record IDs and hashes accepts it (RESOLVED) or records a blocking finding (UNRESOLVED). `RESULTING_REQUIREMENTS_VERSION` is declared in the schema, but no runtime code writes or reads it.
+- **Ruling:** Kept. The status that gates Stage 05 is now derived honestly from the bound review. The version a resolution belongs to follows from the scope of the accepted change that recorded it. Writing the field would change a derived record shape for no gate.
+- **Basis:** P3. D49.
+
+### m59. Focus after native tests
+
+- **Specification:** the focus table: when a native result is ready, focus moves to the result heading.
+- **Application:** After native tests finish, focus moves to the next required action. From batch 3, an "Automatic test results" panel sits directly after it.
+- **Ruling:** Kept. Sections 39.11 and 39.12 keep the current state and the next action together in the first screen. Moving focus would scroll the next action away on a phone. The results are one step from the focused panel.
+- **Basis:** P3.
