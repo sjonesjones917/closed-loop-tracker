@@ -393,7 +393,7 @@ for(const [code,message] of [['INBOUND_ARCHIVE_WORKER_TIMEOUT','Isolated archive
  await t.runtime.register([new File([handBuiltDittoArchive()],'stopped.zip',{type:'application/zip'})]);
  const saved=await t.store.readProject(project.job.JOB_ID),listing=Object.values(saved.projectData.userEntered.suppliedArchiveMembers||{})[0];
  assert.equal(listing?.status,'BLOCKED','ZIP_INTAKE_READER_STOPPED_ORACLE: '+code);assert.equal(listing.blockedCode,code,'ZIP_INTAKE_READER_STOPPED_ORACLE: '+code);
- assert.ok(notices.includes('artifact bytes saved and verified The ZIP stopped.zip was kept as one file, but its contents could not be listed because the isolated reader timed out or stopped. An independent review will be requested for it. To have it listed instead, withdraw this file at Stage 01 and attach it again.'),'ZIP_INTAKE_READER_STOPPED_NOTICE_ORACLE: '+code+' '+JSON.stringify(notices));
+ assert.ok(notices.includes('artifact bytes saved and verified The ZIP stopped.zip was kept as one file, but its contents could not be listed because the isolated reader timed out or stopped. An independent review will be requested for it. To go on, withdraw this file at Stage 01 and attach it again, or attach its files separately instead of as a ZIP.'),'ZIP_INTAKE_READER_STOPPED_NOTICE_ORACLE: '+code+' '+JSON.stringify(notices));
  zipReaderStopRows.push({code,status:listing.status,notice:'WITHDRAW_AND_ATTACH_AGAIN'});
 }
 Object.assign(report,{zipReaderStopped:'PASS',zipReaderStopRows});
