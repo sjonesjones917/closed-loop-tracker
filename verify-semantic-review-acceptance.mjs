@@ -25,6 +25,7 @@ for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js
  if(file==='response-ingestion.js'&&process.argv.includes('--fault=review-independence-basis')){const after="review.fields.INDEPENDENCE_DIMENSIONS=clone(independence.dimensions||[{dimension:'APPLICATION_SESSION_DISTINCTNESS',required:true,basis:review.fields.INDEPENDENCE_DETERMINATION,evidence:[reviewer,author].filter(Boolean)},...['APPLICATION_INPUT_ISOLATION','USER_TRANSFER_CONFORMITY','EXTERNAL_CONTEXT_IDENTIFIER_DISTINCTNESS','PROVIDER_CONTEXT_INDEPENDENCE','EXECUTOR_OR_REVIEWER_ROLE_SEPARATION','ENVIRONMENT_INDEPENDENCE'].map(dimension=>({dimension,required:false,basis:'UNKNOWN',evidence:[],limitation:'Not evaluated for this review stage.'}))]);";assert.equal(source.split(after).length,2,'The independence-basis fault must reach the current owner.');source=source.replace(after,'review.fields.INDEPENDENCE_DIMENSIONS=clone(independence.dimensions||[]);');}
  if(file==='workflow-engine.js'&&process.argv.includes('--fault=resolution-resolved-at-commit')){const after="requirementResolutions:Object.freeze({STATUS:'PROPOSED'})";assert.equal(source.split(after).length,2,'The resolution-status fault must reach the current owner.');source=source.replace(after,"requirementResolutions:Object.freeze({STATUS:'RESOLVED'})");}
  if(file==='workflow-engine.js'&&process.argv.includes('--fault=resolution-status-not-reviewed')){const after='refreshApplicability(p);refreshResolutionStatus(p);';assert.equal(source.split(after).length,2,'The resolution-review fault must reach the current owner.');source=source.replace(after,'refreshApplicability(p);');}
+ if(file==='workflow-engine.js'&&process.argv.includes('--fault=resolution-application-status-kept')){const after="||current==='RESOLVED'&&(applicationSet||=applicationSetResolutionIds(p)).has(rid(r,'requirementResolutions'))";assert.equal(source.split(after).length,2,'The application-set resolution fault must reach the current owner.');source=source.replace(after,'');}
  if(file==='workflow-engine.js'&&process.argv.includes('--fault=review-request-invalidates')){const anchor='  if(author?.operation===policy.reconcileOperation';assert.ok(source.includes(anchor));source=source.replace(anchor,"  for(const prompt of safe(p.projectData.generatedPrompts).filter(row=>Number(row.stage)===n&&!row.invalidatedBy&&policy.reviewOperations.includes(row.operation)))requested.add(prompt.operation);\n"+anchor);}
  createVerifierRuntime.loadScript(globalThis,source,{filename:file});
 }
@@ -40,7 +41,7 @@ async function verifySourceApplicabilityCalculation(){
   assert.equal(typeof engine.sourceApplicabilityState,'function','SOURCE_APPLICABILITY_OWNER_ORACLE: application calculation owner is missing.');
   // Sections13.2/34.3 require activation into the current registered owner.
   // Keep a literal expected identity so silently retaining a legacy receipt fails.
-  const currentProjectionId='closed-loop-derivation/project-current-projection/19';
+  const currentProjectionId='closed-loop-derivation/project-current-projection/20';
   assert.equal(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id,currentProjectionId,'SOURCE_APPLICABILITY_CURRENT_REGISTRY_ORACLE');
   const results=[],base=stage01AcceptanceFixture(runtime,'JOB-SOURCE-APPLICABILITY-CALCULATION');
   const stageData={AUTHORITY_HIERARCHY:'The complete controlled hermetic fixture and its declared independent synthetic authorities.',KNOWN_CONTROLLING_SOURCES_EXAMINED:'All declared source classes, supplied references, locations and final query rounds were inspected.'};
@@ -887,6 +888,19 @@ function resolutionStatusControl(){
  assert.deepEqual(statuses(withResolution),['PROPOSED'],'REQUIREMENT_RESOLUTION_PROPOSED_ORACLE: an authored resolution is not PROPOSED before its independent review.');
  assert.deepEqual(statuses(reviewed(['ACCEPTED','ACCEPTED'])),['RESOLVED'],'REQUIREMENT_RESOLUTION_REVIEWED_ORACLE: an accepted independent review did not mark the resolution RESOLVED.');
  assert.deepEqual(statuses(reviewed(['ACCEPTED','REJECTED'])),['UNRESOLVED'],'REQUIREMENT_RESOLUTION_REVIEWED_ORACLE: a blocking review finding did not mark the resolution UNRESOLVED.');
+ // A RESOLVED status the application set must not outlive a later blocking review of the same set. The commit's extraction
+ // manifest says the application created the resolution PROPOSED; a resolution stored RESOLVED at commit (the earlier rule,
+ // whose manifest records RESOLVED) is kept exactly as before.
+ const rereviewed=project=>accept(prepare(structuredClone(project),5,'SEMANTIC_REVIEW',()=>({records:{semanticReviews:[recordProposal(schema,'semanticReviews',{tempKey:'resolution-rereview',overrides:{REVIEW_QUESTION:'Independent later question',FINDING:'Independent later finding',REASONING:'Evidence for the later finding.',RESULT:'REJECTED'}})]}})));
+ const initialStatusEntry=project=>{const row=engine.recordsForCurrentScope(project,'requirementResolutions')[0];return {row,entries:project.projectData.extractionManifests.flatMap(manifest=>manifest.entries||[]).filter(entry=>entry.canonicalCollection==='requirementResolutions'&&entry.canonicalRecordId===row.id&&entry.canonicalField==='STATUS')};};
+ {const {entries}=initialStatusEntry(withResolution);assert.deepEqual(entries.map(entry=>[entry.origin,entry.derivationKey,entry.normalizedValue]),[['APPLICATION_DERIVATION','requirementResolutions.initial.STATUS','PROPOSED']],'REQUIREMENT_RESOLUTION_INITIAL_STATUS_MANIFEST_ORACLE');}
+ const appResolved=reviewed(['ACCEPTED','ACCEPTED']);assert.deepEqual(statuses(appResolved),['RESOLVED']);
+ const appRereviewed=rereviewed(appResolved);assert.equal(appRereviewed.stages[5].gate.complete,false,'REQUIREMENT_RESOLUTION_REREVIEW_GATE_ORACLE');
+ assert.deepEqual(statuses(appRereviewed),['UNRESOLVED'],'REQUIREMENT_RESOLUTION_REREVIEW_ORACLE: a later blocking review of the same set left an application-set RESOLVED status in place.');
+ const legacy=structuredClone(withResolution);{const {row,entries}=initialStatusEntry(legacy);entries[0].normalizedValue='RESOLVED';row.fields.STATUS='RESOLVED';row.STATUS='RESOLVED';engine.refreshRecordHashes(row,'requirementResolutions');}
+ const legacyResolved=accept(prepare(structuredClone(legacy),5,'SEMANTIC_REVIEW',()=>({records:{semanticReviews:['ACCEPTED','ACCEPTED'].map((result,index)=>recordProposal(schema,'semanticReviews',{tempKey:`legacy-resolution-review-${index}`,overrides:{REVIEW_QUESTION:`Independent question ${index}`,FINDING:`Independent finding ${index}`,REASONING:`Evidence for finding ${index}.`,RESULT:result}}))}})));
+ assert.deepEqual(statuses(legacyResolved),['RESOLVED']);const legacyRereviewed=rereviewed(legacyResolved);assert.equal(legacyRereviewed.stages[5].gate.complete,false,'REQUIREMENT_RESOLUTION_LEGACY_GATE_ORACLE');
+ assert.deepEqual(statuses(legacyRereviewed),['RESOLVED'],'REQUIREMENT_RESOLUTION_LEGACY_KEPT_ORACLE: a resolution stored RESOLVED at commit was rewritten.');
 }
 {
   const self=structuredClone(author),basis=engine.semanticReviewBasis(self,5),before=hash.sha256Value(self),promptCount=self.projectData.generatedPrompts.length,reservationCount=self.projectData.operationReservations.length;
