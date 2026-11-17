@@ -24,7 +24,7 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         include:
           - code: batch4
-            sha: 6ce6fd8901e9f77e9db4407ad7fd972330b0b13f
+            sha: cab3a05e6539e9486ebb84908799de53a74bd415
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
