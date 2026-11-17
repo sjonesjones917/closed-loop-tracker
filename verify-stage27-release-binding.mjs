@@ -247,6 +247,29 @@ const advisoryResponseTypeCases=[];
     assert.equal(releaseState(stored),storedBefore,'A refused stored advisory proposal changed the release state.');
     advisoryResponseTypeCases.push({caseId:'ADVISORY-STORED-BLOCKED-STALE',result:'PASS'});
   }
+  {
+    // The generated advisory prompt and its published contract name no reply
+    // type the ingestion refuses: every rule follows the operation's own list.
+    // Only the release-state sentence may use the word BLOCKED, as a state.
+    const refusedNames=rt=>{
+      const p=rt.engine.clone(base),{prompt}=rt.prompts.reserveAndBuildPromptRecord(p,27,{operation:'ADVISORY_REVIEW'}),descriptor=rt.prompts.responseContractDescriptor(27,'ADVISORY_REVIEW'),permitted=[...rt.schema.operationContract(27,'ADVISORY_REVIEW').responseTypes];
+      const text=(JSON.stringify(prompt)+JSON.stringify(descriptor)).split('ACCEPTED, REJECTED, or BLOCKED release result').join('');
+      return {permitted:[...permitted],ruleTypes:[...Object.keys(descriptor.envelope?.responseTypeRules||{})],named:rt.schema.RESPONSE_TYPES.filter(type=>!permitted.includes(type)&&new RegExp('\\b'+type+'\\b').test(text))};
+    };
+    const current=refusedNames(runtime);
+    assert.deepEqual(current.permitted,['DATA_PROPOSAL'],'ADVISORY_PROMPT_PERMITTED_TYPES_ORACLE');
+    assert.deepEqual(current.ruleTypes,['DATA_PROPOSAL'],'ADVISORY_PROMPT_RESPONSE_TYPE_RULES_ORACLE');
+    assert.deepEqual(current.named,[],'ADVISORY_PROMPT_NAMES_REFUSED_TYPE_ORACLE: '+current.named.join(', '));
+    // Built-in fault: restoring the shared reply-type, stop and recovery text
+    // for this operation must be caught.
+    const guard="  if(types.length!==1||types[0]!=='DATA_PROPOSAL')return null;";
+    const source=fs.readFileSync('prompt-engine.js','utf8');assert.equal(source.split(guard).length,2,'ADVISORY_PROMPT_FAULT_FIXTURE_ORACLE');
+    const faulty=createVerifierRuntime.withNativeGlobal({crypto:globalThis.crypto,Event:globalThis.Event,dispatchEvent:()=>true,console,setTimeout,clearTimeout,queueMicrotask,TextEncoder,TextDecoder});
+    for(const file of runtimeFiles)createVerifierRuntime.loadScript(faulty,file==='prompt-engine.js'?source.replace(guard,'  return null;'):fs.readFileSync(file,'utf8'),{filename:file});
+    const caught=refusedNames({core:faulty.closedLoopCore,engine:faulty.closedLoopWorkflowEngine,schema:faulty.closedLoopWorkflowSchema,prompts:faulty.closedLoopPromptEngine,ingestion:faulty.closedLoopResponseIngestion}).named;
+    assert.deepEqual([...caught],['HUMAN_INPUT_REQUIRED','BLOCKED','EXECUTION_FAILED'],'ADVISORY_PROMPT_FAULT_NOT_CAUGHT: '+caught.join(', '));
+    advisoryResponseTypeCases.push({caseId:'ADVISORY-PROMPT-NAMES-ONLY-PERMITTED-TYPES',result:'PASS',faultCaught:true});
+  }
 }
 function safe(value){return Array.isArray(value)?value:[];}
 
