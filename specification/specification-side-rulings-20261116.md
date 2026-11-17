@@ -404,3 +404,29 @@ Added Tuesday 2026-11-17 (US Central time). A check of all 116 findings against 
 - **Application:** After native tests finish, focus moves to the next required action. From batch 3, an "Automatic test results" panel sits directly after it.
 - **Ruling:** Kept. Sections 39.11 and 39.12 keep the current state and the next action together in the first screen. Moving focus would scroll the next action away on a phone. The results are one step from the focused panel.
 - **Basis:** P3.
+
+### Stage 05 gate reason when a resolution's review has a blocking finding (batch 4, commit 80203bb5)
+
+- **Correction to the record.** The message of commit 80203bb5 says no gate or message changed. One did. A requirement-set resolution whose Stage 05 review has a blocking finding is now set UNRESOLVED by the application. Because of this:
+  - the Stage 05 gate now lists its existing reason "A requirement-set defect remains unresolved." ahead of the review-finding reason;
+  - Stage 05 UNRESOLVED_CONFLICTS names that resolution.
+- **What stays the same.** This was measured on the commit's own resolution journey (`verify-semantic-review-acceptance.mjs`, an accepted and a rejected review), comparing the current engine with the earlier rule restored through the verifier's two built-in faults. The following are identical before and after:
+  - the gate result (not complete);
+  - the next required action (RECONCILE_REQUIREMENT_SET, "Resolve the requirement review findings");
+  - the current blockers (none);
+  - the current state (READY_FOR_NEXT_OPERATION).
+  The only differences are the added first reason and the UNRESOLVED_CONFLICTS entry.
+- **Ruling:** Accepted. The reason is true: the resolution is unresolved until a review accepts it.
+- **Basis:** P3. D49.
+
+### Finished projects under projection contract /20 (batch 4, commit e242c28f)
+
+- **What the application does.** A proposition whose evaluation is otherwise unchanged keeps the earlier registered projection contract id it was evaluated under. This applies only while all of the following hold:
+  - an active Stage 30 delivery record is AUTHORIZED;
+  - it has an active delivery attempt;
+  - that attempt has a recorded human observation saying the files were received: an evidence record with source HUMAN_OBSERVATION and observed outcome RECEIVED, which the application writes only through its own delivery-evidence command.
+  When these hold, opening a finished project under a later contract does not restate what the recorded delivery relied on. The release binding and the evidence chains stay as they were, and the delivery record is not withdrawn. Any other change to the proposition, a project without that recorded observation, or an unregistered id gets the current contract id as before.
+- **What it does not change.** After the Stage 02 capability evidence expires, a refresh still withdraws the delivery record for future use, as before (`test-recoverable-history-expiry.mjs`, finished-project expiry case). Without the recorded human observation the rule does not apply: an authorization not yet used still goes stale on the contract raise and is withdrawn. A built-in fault without the recorded-evidence condition must be detected (same test, unused-authorization control).
+- **Why this note.** The /20 contract text in `workflow-schema.js` (PROJECT_PROJECTION_DERIVATION_CONTRACT) does not describe this rule; this paragraph is its description.
+- **Not tested.** Only a project finished under /19 is covered by a fixture. A project finished under /18 and opened directly by this build has not been tested.
+- **Basis:** P1, P2. D61, D63.
