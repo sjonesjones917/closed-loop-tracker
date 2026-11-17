@@ -36,6 +36,17 @@ const PRIOR_OPERATION_REGISTRIES=Object.freeze([
   Object.freeze({operationRegistrySha256:PRIOR_OPERATION_REGISTRY_SHA256,compatibility:'ORIGINAL_PRIOR_CONTRACT'}),
   Object.freeze({operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',compatibility:'UNCHANGED_OPERATIONS_ON_ARTIFACT_BINDINGS',excludedOperations:Object.freeze(['SELECT_JSON_PATH','SELECT_XML','COUNT','PARSE_JSON','PARSE_CSV','PARSE_XML'])})
 ]);
+// Every earlier deployed build whose application-recorded native results stay current, by the build identity the
+// deployment gives it (build-static-site.mjs: SHA-256 of the deployed bundle). A result runs in test-worker.js, which
+// loads only hash.js and test-runtime.js; the worker bytes must still match exactly, and hash.js has changed only in
+// how it computes the same digests. So a listed build's result is what this build would compute when no operation it
+// declares changed meaning since that build (changedOperations) and, for a build whose input-type failures had another
+// outcome, every binding is an artifact read through LOAD_ARTIFACT. Nothing here comes from project data; any other
+// build identity is refused as before. A release adds the build it replaces here.
+const PREVIOUSLY_LIVE_BUILDS=Object.freeze([
+  Object.freeze({runtimeBuildIdentity:'build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',sourceCommit:'aac97bb6',operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',changedOperations:PRIOR_OPERATION_REGISTRIES[1].excludedOperations,artifactBindingsOnly:true}),
+  Object.freeze({runtimeBuildIdentity:'build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',sourceCommit:'63806b68',operationRegistrySha256:'790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',changedOperations:Object.freeze([]),artifactBindingsOnly:false})
+]);
 
 /* Centralized implementation limits. These are support-contract limits, not claims
    about every browser or every possible project. Every boundary is fail-closed. */
@@ -627,13 +638,20 @@ function resolvedInputIssues(step,inputs){
   return issues;
 }
 
+// Every step uses an operation outside changedOperations; with artifactOnly, every bindingRef is the LOAD_ARTIFACT
+// binding of a declared artifact (not canonical-value) binding.
+function unchangedOperationsOnArtifactBindings(spec,bindings,changedOperations,artifactOnly){
+  const artifactBinding=name=>Boolean(bindings)&&typeof bindings==='object'&&hasOwn(bindings,name)&&(typeof bindings[name]==='string'||Boolean(bindings[name])&&typeof bindings[name]==='object'&&(bindings[name].kind===undefined||bindings[name].kind==='ARTIFACT'));
+  return Array.isArray(spec?.steps)&&spec.steps.every(step=>typeof step?.op==='string'&&hasOwn(PORT_CONTRACTS,step.op)&&!changedOperations.includes(step.op)&&(!artifactOnly||Object.entries(step.inputs||{}).every(([name,ref])=>!ref||typeof ref!=='object'||!hasOwn(ref,'bindingRef')||step.op==='LOAD_ARTIFACT'&&name==='binding'&&artifactBinding(ref.bindingRef))));
+}
+function previouslyLiveBuildResult(test,normalized,identity){
+  const build=PREVIOUSLY_LIVE_BUILDS.find(entry=>entry.runtimeBuildIdentity===identity?.runtimeBuildIdentity);
+  return Boolean(build)&&build.runtimeBuildIdentity!==RUNTIME_BUILD_ID&&unchangedOperationsOnArtifactBindings(normalized,field(test,'EXECUTABLE_INPUT_BINDINGS'),build.changedOperations,build.artifactBindingsOnly);
+}
 function priorRegistrySubset(spec,bindings){
   const prior=PRIOR_OPERATION_REGISTRIES.find(entry=>entry.operationRegistrySha256===spec?.operationRegistrySha256);
   if(!prior||!Array.isArray(spec.steps)||spec.steps.length>LIMITS.maxSteps)return false;
-  if(prior.compatibility==='UNCHANGED_OPERATIONS_ON_ARTIFACT_BINDINGS'){
-    const artifactBinding=name=>Boolean(bindings)&&typeof bindings==='object'&&hasOwn(bindings,name)&&(typeof bindings[name]==='string'||Boolean(bindings[name])&&typeof bindings[name]==='object'&&(bindings[name].kind===undefined||bindings[name].kind==='ARTIFACT'));
-    return spec.steps.every(step=>typeof step?.op==='string'&&hasOwn(PORT_CONTRACTS,step.op)&&!prior.excludedOperations.includes(step.op)&&Object.entries(step.inputs||{}).every(([name,ref])=>!ref||typeof ref!=='object'||!hasOwn(ref,'bindingRef')||step.op==='LOAD_ARTIFACT'&&name==='binding'&&artifactBinding(ref.bindingRef)));
-  }
+  if(prior.compatibility==='UNCHANGED_OPERATIONS_ON_ARTIFACT_BINDINGS')return unchangedOperationsOnArtifactBindings(spec,bindings,prior.excludedOperations,true);
   return spec.steps.every(step=>{
     if(typeof step?.op!=='string'||!hasOwn(PORT_CONTRACTS,step.op)||['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH'].includes(step.op))return false;
     const inputs=step.inputs||{};
@@ -944,7 +962,8 @@ function nativeExecutionIdentityCurrent(test,identity){
  if(keys.length!==required.length||required.some(key=>!hasOwn(identity,key))||keys.some(key=>!required.includes(key)))reject('NATIVE_EXECUTION_IDENTITY_SHAPE','The execution identity must contain exactly the published identity fields.');
  let normalized;try{if(!executableSpecIdentityCurrent(test))throw new Error('The accepted executable definition hash is missing or stale.');normalized=normalizeTestSpec(test);}catch(error){reject('STALE_EXECUTABLE_SPEC_IDENTITY',String(error?.message||error));return {valid:false,releaseBearing:false,issues};}
  const expected={schema:NATIVE_EXECUTION_IDENTITY_CONTRACT.schema,testId:field(test,'TEST_ID')||test?.testId||null,runtimeVersion:VERSION,runtimeBuildIdentity:RUNTIME_BUILD_ID,testWorkerSha256:EXPECTED_WORKER_SHA256,workerProtocolVersion:WORKER_PROTOCOL_VERSION,testSpecVersion:SPEC_VERSION,testSpecSha256:root.closedLoopHash.sha256Value(normalized),normalizedDagSha256:root.closedLoopHash.sha256Value(normalized),testIrLanguageVersion:normalized.languageVersion,operationRegistryVersion:normalized.operationRegistryVersion,operationRegistrySha256:normalized.operationRegistrySha256};
- for(const [key,value]of Object.entries(expected))if(identity[key]!==value)reject('NATIVE_EXECUTION_IDENTITY_MISMATCH',key+' does not match the accepted definition and loaded runtime.');
+ const earlierBuild=identity.runtimeBuildIdentity!==RUNTIME_BUILD_ID&&previouslyLiveBuildResult(test,normalized,identity);
+ for(const [key,value]of Object.entries(expected))if(identity[key]!==value&&!(key==='runtimeBuildIdentity'&&earlierBuild))reject('NATIVE_EXECUTION_IDENTITY_MISMATCH',key+' does not match the accepted definition and loaded runtime.');
  const ids=identity.executedStepIds,failedExecution=Array.isArray(ids)&&ids.length===0&&identity.selectedResultStepId===null&&identity.selectedResultPort===null,validIds=Array.isArray(ids)&&(ids.length>0||failedExecution)&&ids.length<=normalized.steps.length&&ids.every((id,index)=>typeof id==='string'&&id===normalized.steps[index].stepId);
  if(!validIds)reject('NATIVE_EXECUTION_STEP_IDENTITY_MISMATCH','Executed step identities must be an ordered prefix of the normalized DAG; only a failed execution has an empty prefix and null result.');
  else{
