@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [verify-acceptance-boundary-faults.mjs, verify-semantic-review-acceptance.mjs, verify-file-intake-allocation.mjs, verify-stage27-release-binding.mjs, verify-contract-closure.mjs, verify-full-cycle.mjs, verify-stage29-evidence-chain-checkpoint.mjs, verify-stage28-artifact-delivery-intent.mjs, verify-stage30-terminal-mobile-boundary.mjs, verify-finished-project-expiry.mjs, verify-product-attachment-journey.mjs, verify-checkpoint-boundary.mjs, verify-native-proof-journey.mjs, verify-ui-persistence-preconditions.mjs, verify-handoff-disclosure.mjs, verify-definition-of-done.mjs, verify-prompt-semantics.mjs, verify-all-stage-prompts.mjs]
-        sha: [06e37954a263a2f5a5f474b7dc8b792d09640d25]
+        file: [verify-semantic-review-acceptance.mjs, verify-acceptance-boundary-faults.mjs, verify-test-runtime-integrity.mjs, verify-file-intake-allocation.mjs, verify-all-stage-prompts.mjs, verify-stage01-agent-contract-alignment.mjs, verify-prompt-semantics.mjs, verify-stage-prompts-complete.mjs, verify-prompt-file-identity.mjs, verify-project-activation.mjs, verify-ui-persistence-preconditions.mjs, verify-contract-closure.mjs, verify-user-prompt-invariants.mjs, verify-handoff-disclosure.mjs, verify-recoverable-history.mjs, verify-history-retention.mjs]
+        sha: [27e6a5b1386718769fe9b38725b10955d88defe3]
     env:
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
@@ -30,7 +30,7 @@ jobs:
       BROWSER: /usr/bin/google-chrome
       CLOSED_LOOP_BROWSER_SOURCE_COMMIT: ${{ matrix.sha }}
       FILE: ${{ matrix.file }}
-      CODE: batch4c2i
+      CODE: batch4c2k
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
