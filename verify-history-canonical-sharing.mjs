@@ -69,7 +69,12 @@ const engineFaults={
  'repeat-completed-adjudication':{before:'if(evaluation?.records){',after:'if(false){'},
  'retain-completed-adjudication':{before:'finally{completedStageAdjudications.delete(project);}',after:'finally{/* disposable retained-result fault */}'},
  'repeat-input-scope':{before:'if(byStage?.has(stage))return byStage.get(stage);',after:'if(false)return byStage.get(stage);'},
- 'retain-input-scope':{before:'finally{inputScopeEvaluation=null;}',after:'finally{if(!globalThis.__retainInputScopeFault)inputScopeEvaluation=null;}'}
+ 'retain-input-scope':{before:'finally{inputScopeEvaluation=null;}',after:'finally{if(!globalThis.__retainInputScopeFault)inputScopeEvaluation=null;}'},
+ 'repeat-record-digest':{before:'if(current)for(let index=0;index<entry.kinds.length;index++)if(entry.kinds[index]===kind)return entry.digests[index];',after:'if(false)for(let index=0;index<entry.kinds.length;index++)if(entry.kinds[index]===kind)return entry.digests[index];'},
+ 'trust-record-digest':{before:'current=digestReuseUnchanged(n,entry.copy,subject);',after:'current=true;'},
+ 'retain-record-digest':{before:'try{return action();}finally{digestReuseScope=null;}',after:'try{return action();}finally{/* disposable retained-digest fault */}'},
+ 'ignore-record-digest-native-baseline':{before:'pristine=hash.canonicalDigestScopeMatches(n.baseline,null)===true;',after:'pristine=true;'},
+ 'unbounded-record-digest':{before:'if((scope.slots-=4+keys.length)<0)return DIGEST_REUSE_UNSUPPORTED;',after:''}
 };
 if(faultMode&&!faults[faultMode]&&!engineFaults[faultMode])throw new Error('Unknown implementation fault: '+faultMode);
 // A fault in the measured skeleton reuse fails its own guard case first.
@@ -83,6 +88,8 @@ const inputProbeAnchor='function inputPayloadAtStage(payload,stage){';
 assert.equal(engineSource.split(inputProbeAnchor).length-1,1);
 let observedEngineSource=engineSource.replace(inputProbeAnchor,inputProbeAnchor+'globalThis.__historyInputProjection?.(payload,Number(stage));');
 if(engineFaults[faultMode]){const fault=engineFaults[faultMode];assert.equal(observedEngineSource.split(fault.before).length-1,1);observedEngineSource=observedEngineSource.replace(fault.before,fault.after);}
+// Count the digests the remembered-digest owner actually computes, inside a scope (true) and outside one (false).
+for(const [probeAnchor,probed] of [['const digest=compute();','globalThis.__historyRecordDigest?.(kind,true);const digest=compute();'],["typeof kind!=='string')return compute();","typeof kind!=='string'){globalThis.__historyRecordDigest?.(kind,false);return compute();}"]]){assert.equal(observedEngineSource.split(probeAnchor).length-1,1);observedEngineSource=observedEngineSource.replace(probeAnchor,probed);}
 const adjudicationProbeAnchor='for(const collection of collections)copy.projectData[collection]=safe(project?.projectData?.[collection]).map(record=>clone(record));';
 assert.equal(observedEngineSource.split(adjudicationProbeAnchor).length-1,1);
 observedEngineSource=observedEngineSource.replace(adjudicationProbeAnchor,'globalThis.__historyAdjudication?.(project);'+adjudicationProbeAnchor);
@@ -110,6 +117,64 @@ p.job.EXACT_USER_OBJECTIVE_VERBATIM=content;engine.ensureShape(p);engine.recalcu
 p=await store.writeProject(p,{expectedProjectRevision:0});
 await store.beginHistorySession('CANONICAL-SHARING-SESSION');
 const start=(await store.historyList(p.job.JOB_ID)).activeId,versions=[{id:start,project:copy(p)}],cases=[];
+// Remembered record digests (workflow-engine.js rememberedDigest). One scope
+// computes the digest of an unchanged record at most twice. A record changed
+// inside the scope is digested again whatever the change: the engine withdraws
+// delivery records and refreshes statuses and record hashes inside one
+// recalculation. Nothing is remembered after the scope, under a changed hash
+// native, or beyond the copy bound. Every answer is compared with the hash API.
+{
+ const hashApi=r.runtime.closedLoopHash,remembered=engine.rememberedDigests;
+ const record=()=>copy({recordSha256:'',sha256:'',active:true,validity:'CURRENT',fields:{DELIVERY_ID:'DELIVERY-1',DELIVERY_STATE:'AUTHORIZED',STATUS:'PROPOSED',NOTE:'Aé中🙂 '.repeat(64),COUNT:3,PARTS:[1,'two',null,{deep:[true,false]}]},relationships:{ARTIFACT_IDS:['ART-1','ART-2']},evidenceRefs:['EV-1'],scope:{iterationId:'IT-1'}});
+ const fresh=row=>{try{return hashApi.recordSha256(row);}catch(error){return 'REFUSED '+error.message;}},read=row=>{try{return remembered.record(row);}catch(error){return 'REFUSED '+error.message;}};
+ let computed=0;r.runtime.__historyRecordDigest=()=>{computed++;};
+ const unchanged=record(),expected=hashApi.recordSha256(unchanged),repeated=remembered.scope(()=>Array.from({length:8},()=>remembered.record(unchanged)));
+ console.error(JSON.stringify({caseId:'HISTORY-RECORD-DIGEST-COST',digests:repeated.length,computed}));
+ assert.ok(/^[a-f0-9]{64}$/.test(expected)&&repeated.every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: a remembered digest must equal the hash API digest of the same record');
+ assert.equal(computed,2,'HISTORY_RECORD_DIGEST_COST_ORACLE: one scope must compute the digest of an unchanged record at most twice, not once per reader');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-COST',result:'PASS',digests:repeated.length,computed});
+ const changes={
+  'delivery-withdrawal':row=>{row.fields.DELIVERY_STATE='WITHDRAWN_FOR_FUTURE_USE';row.active=false;row.validity='SUPERSEDED';},
+  'status-refresh':row=>{row.fields.STATUS='RESOLVED';},
+  'record-hash-refresh':row=>{row.fields.STATUS='UNRESOLVED';row.recordSha256=hashApi.recordSha256(row);row.sha256=row.recordSha256;},
+  'nested-element':row=>{row.fields.PARTS[3].deep[1]=true;},
+  'array-append':row=>{row.evidenceRefs.push('EV-2');},
+  'key-added':row=>{row.fields.ADDED='x';},
+  'key-removed':row=>{delete row.fields.COUNT;},
+  'same-length-text':row=>{row.fields.DELIVERY_ID='DELIVERY-2';},
+  'negative-zero':row=>{row.fields.COUNT=-0;},
+  'undefined-value':row=>{row.fields.COUNT=undefined;},
+  'accessor-with-the-same-value':row=>{Object.defineProperty(row.fields,'COUNT',{get(){return 3;},enumerable:true,configurable:true});},
+  'symbol-key':row=>{row.fields[Symbol('hidden')]=1;},
+  'sparse-array':row=>{row.relationships.ARTIFACT_IDS.length=3;},
+  'prototype':row=>{Object.setPrototypeOf(row.fields,{});}
+ };
+ for(const [name,change] of Object.entries(changes)){
+  const row=record(),[before,after,again]=remembered.scope(()=>{const first=[read(row),read(row),read(row)].at(-1);change(row);return [first,read(row),read(row)];});
+  assert.equal(before,expected,'HISTORY_RECORD_DIGEST_EXACT_ORACLE: '+name+' before the change');
+  assert.equal(after,fresh(row),'HISTORY_RECORD_DIGEST_FRESH_ORACLE: a record changed inside one scope ('+name+') must be digested again, not answered from its earlier digest');
+  assert.equal(again,fresh(row),'HISTORY_RECORD_DIGEST_FRESH_ORACLE: '+name+' on the following read');
+  if(!['negative-zero','undefined-value','accessor-with-the-same-value','symbol-key','sparse-array','prototype'].includes(name))assert.notEqual(after,before,'HISTORY_RECORD_DIGEST_FRESH_ORACLE: '+name+' must change the digest');else assert.ok(after.startsWith('REFUSED '),'HISTORY_RECORD_DIGEST_FRESH_ORACLE: '+name+' must be refused as the hash API refuses it');
+ }
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-FRESH',result:'PASS',changes:Object.keys(changes)});
+ computed=0;const outside=Array.from({length:4},()=>remembered.record(unchanged));
+ assert.ok(outside.every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: outside a scope');
+ assert.equal(computed,4,'HISTORY_RECORD_DIGEST_SCOPE_ORACLE: no digest is remembered once its scope has ended');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-SCOPE',result:'PASS',computed});
+ // A scope whose hash natives are not those of the load baseline remembers nothing.
+ const nativeStringify=r.runtime.JSON.stringify;computed=0;let underChangedNative;
+ try{r.runtime.JSON.stringify=function(...args){return Reflect.apply(nativeStringify,this,args);};underChangedNative=remembered.scope(()=>Array.from({length:5},()=>remembered.record(unchanged)));}finally{r.runtime.JSON.stringify=nativeStringify;}
+ assert.ok(underChangedNative.every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: under a replaced native');
+ assert.equal(computed,5,'HISTORY_RECORD_DIGEST_NATIVE_ORACLE: a scope under a replaced hash native must compute every digest');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-NATIVE-BASELINE',result:'PASS',computed});
+ // The private copies are bounded: a record beyond the bound is digested every time and nothing after it is copied.
+ const large=copy({fields:{LIST:Array.from({length:600001},(_,index)=>index)}}),largeExpected=hashApi.recordSha256(large);computed=0;
+ const bounded=remembered.scope(()=>[...Array.from({length:4},()=>remembered.record(large)),...Array.from({length:4},()=>remembered.record(unchanged))]);
+ assert.ok(bounded.slice(0,4).every(value=>value===largeExpected)&&bounded.slice(4).every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: beyond the copy bound');
+ assert.equal(computed,8,'HISTORY_RECORD_DIGEST_BOUND_ORACLE: a record beyond the copy bound, and every record after the bound is spent, must be digested every time');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-COPY-BOUND',result:'PASS',computed});
+ delete r.runtime.__historyRecordDigest;
+}
 for(let i=0;i<changes;i++){
  const next=copy(p);next.job.JOB_TITLE='Retained human correction '+i;
  engine.recordHumanInputVersion(next,['JOB_TITLE'],'SYNTHETIC_VERIFIER');engine.recalculate(next);

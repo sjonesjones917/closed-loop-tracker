@@ -592,12 +592,12 @@ function timingCurrentRecord(project,family,id,scopeRule=null){
  if(!record.scope||!Object.keys(record.scope).length)return {truth:'UNKNOWN',record:null};
  if(record.JOB_ID&&record.JOB_ID!==project.job.JOB_ID||record.jobId&&record.jobId!==project.job.JOB_ID)return {truth:'FALSE',record:null};
  if(!(scopeRule?recordsForScope(project,family,scopeRule):recordsForCurrentScope(project,family)).includes(record))return {truth:'FALSE',record:null};
- if(record.recordSha256&&hash.recordSha256(record)!==record.recordSha256)return {truth:'UNKNOWN',record:null};
+ if(record.recordSha256&&rememberedRecordSha256(record)!==record.recordSha256)return {truth:'UNKNOWN',record:null};
  return {truth:'TRUE',record};
 }
 function activeProjectRecordIdentity(project,family,id){
  if(!schema.RECORD_SCHEMAS[family]||typeof id!=='string'||!id)return null;const rows=records(project,family,{active:false}).filter(row=>recordId(row,family)===id);if(rows.length!==1)return null;const row=rows[0];
- if(!isActiveRecord(row)||(recordValue(row,'JOB_ID')&&recordValue(row,'JOB_ID')!==project.job.JOB_ID)||(row.jobId&&row.jobId!==project.job.JOB_ID)||(row.recordSha256&&hash.recordSha256(row)!==row.recordSha256))return null;return row;
+ if(!isActiveRecord(row)||(recordValue(row,'JOB_ID')&&recordValue(row,'JOB_ID')!==project.job.JOB_ID)||(row.jobId&&row.jobId!==project.job.JOB_ID)||(row.recordSha256&&rememberedRecordSha256(row)!==row.recordSha256))return null;return row;
 }
 function currentAuthorizedInputArtifacts(project){return stageOneInputArtifacts(project).filter(row=>activeProjectRecordIdentity(project,'artifacts',recordId(row,'artifacts'))===row);}
 function currentArtifactReference(project,id,scopeRule=null){
@@ -1320,11 +1320,11 @@ function applicationDerivationSourceBinding(project,{derivationKey,selectedRecor
    accepted.add(change.changeId);
    const raw=safe(project.projectData.rawResponses).filter(row=>row.rawResponseId===change.rawResponseId),prompts=safe(project.projectData.generatedPrompts).filter(row=>(row.instructionId||row.promptId)===change.promptId),proposals=safe(project.projectData.responseProposals).filter(row=>row.proposalId===change.proposalId),receipts=safe(project.projectData.outputReceipts).filter(row=>row.rawResponseId===change.rawResponseId);
    for(const prompt of prompts){const reservation=safe(project.projectData.operationReservations).find(row=>recordId(row,'operationReservations')===prompt.operationReservationId);if(reservation)add('operationReservations',reservation);}
-   transport.push({changeId:change.changeId,acceptanceSha256:hash.recordSha256(change),rawResponses:raw.map(row=>({rawResponseId:row.rawResponseId,metadataSha256:hash.sha256Value(Object.fromEntries(Object.entries(row).filter(([key])=>key!=='completeRawResponse'))),actualTextSha256:typeof row.completeRawResponse==='string'?hash.sha256Text(row.completeRawResponse):null})),prompts:prompts.map(row=>({instructionId:row.instructionId||row.promptId,canonicalCarrierSha256:hash.sha256Value(row),retention:globalThis.closedLoopPromptEngine?.promptContextRetentionState?.(row)||null})),proposals:proposals.map(row=>({proposalId:row.proposalId,sha256:hash.sha256Value(row)})),receipts:receipts.map(row=>({receiptId:row.receiptId||null,sha256:hash.sha256Value(row)}))});
+   transport.push({changeId:change.changeId,acceptanceSha256:rememberedRecordSha256(change),rawResponses:raw.map(row=>({rawResponseId:row.rawResponseId,metadataSha256:rememberedDigest('RAW_RESPONSE_METADATA',row,()=>hash.sha256Value(Object.fromEntries(Object.entries(row).filter(([key])=>key!=='completeRawResponse')))),actualTextSha256:typeof row.completeRawResponse==='string'?hash.sha256Text(row.completeRawResponse):null})),prompts:prompts.map(row=>({instructionId:row.instructionId||row.promptId,canonicalCarrierSha256:rememberedValueSha256(row),retention:globalThis.closedLoopPromptEngine?.promptContextRetentionState?.(row)||null})),proposals:proposals.map(row=>({proposalId:row.proposalId,sha256:rememberedValueSha256(row)})),receipts:receipts.map(row=>({receiptId:row.receiptId||null,sha256:rememberedValueSha256(row)}))});
   }
  }while(cursor<queue.length);
  transport.sort((a,b)=>hash.compareUnicodeScalarSequence(a.changeId,b.changeId));
- return {schema:contract.canonicalInputContract.sourceBinding,projection:contract.canonicalInputContract.sourceProjection||'CANONICAL_RECORD',records:[...sources.values()].map(({family,id,row})=>({family,id,sha256:contract.canonicalInputContract.recordPreimages?.[family]?hash.hashRegistered(contract.canonicalInputContract.recordPreimages[family],row):hash.recordSha256(row)})).sort((a,b)=>hash.compareUnicodeScalarSequence(a.family,b.family)||hash.compareUnicodeScalarSequence(a.id,b.id)),complete:issues.length===0,issues,selection:{...selection,excludedFamilies:[...excluded].sort(hash.compareUnicodeScalarSequence)},observations,transportProjection:'closed-loop-confirmation-provenance/1',transport};
+ return {schema:contract.canonicalInputContract.sourceBinding,projection:contract.canonicalInputContract.sourceProjection||'CANONICAL_RECORD',records:[...sources.values()].map(({family,id,row})=>({family,id,sha256:contract.canonicalInputContract.recordPreimages?.[family]?rememberedRegisteredSha256(contract.canonicalInputContract.recordPreimages[family],row):rememberedRecordSha256(row)})).sort((a,b)=>hash.compareUnicodeScalarSequence(a.family,b.family)||hash.compareUnicodeScalarSequence(a.id,b.id)),complete:issues.length===0,issues,selection:{...selection,excludedFamilies:[...excluded].sort(hash.compareUnicodeScalarSequence)},observations,transportProjection:'closed-loop-confirmation-provenance/1',transport};
 }
 
 // One synchronous recalculation traversal reads a fixed canonical record set;
@@ -1332,12 +1332,113 @@ function applicationDerivationSourceBinding(project,{derivationKey,selectedRecor
 // The iteration derivation bindings and the unchanged-confirmation calculation
 // read records only, so a traversal computes each once per project object and
 // hands every caller its own copy. Nothing survives the traversal.
+// Remembered digests of unchanged values. One recalculation digests the same
+// record rows many times: every derivation binding re-reads the same prompt,
+// proposal, receipt and source rows. A digest is remembered for the row object
+// it was computed from and returned again only after that row has been
+// compared with a private copy of its structure taken when the digest was
+// computed: every own key in the same order, each a plain enumerable data
+// property, the same prototype, the same array length and the same primitive
+// values. Any difference, and anything the copy cannot represent (an accessor,
+// a symbol key, a hidden property, another prototype, too deep, too large),
+// computes the digest again by the unchanged call. Identity alone is never
+// trusted: records are rewritten inside a traversal (a delivery record is
+// withdrawn, statuses and record hashes are refreshed). A row is copied on its
+// second digest, so its first two are always computed and refusals are
+// unchanged. Nothing is remembered outside a scope or kept after it, the copies
+// are bounded by DIGEST_REUSE_MAX_SLOTS, a scope whose hash natives differ from
+// their load baseline when its first row would be copied remembers nothing, a
+// hash kind or set rule registered meanwhile drops everything, and only natives
+// captured at load are called. Each compute callback is a pure hash call over
+// the row.
+const DIGEST_REUSE_MAX_SLOTS=600000,DIGEST_REUSE_MAX_DEPTH=64,DIGEST_REUSE_OFF=Object.freeze({}),DIGEST_REUSE_UNSUPPORTED=Object.freeze({});
+const digestReuse=(()=>{
+ try{
+  const natives=Object.freeze({apply:Reflect.apply,ownKeys:Reflect.ownKeys,descriptor:Object.getOwnPropertyDescriptor,prototypeOf:Object.getPrototypeOf,isArray:Array.isArray,same:Object.is,hasOwn:Object.hasOwn,objectPrototype:Object.prototype,arrayPrototype:Array.prototype,WeakMap,weakGet:WeakMap.prototype.get,weakSet:WeakMap.prototype.set,mapSize:Object.getOwnPropertyDescriptor(Map.prototype,'size').get,baseline:hash.createCanonicalDigestScope(null)});
+  for(const name of ['apply','ownKeys','descriptor','prototypeOf','isArray','same','hasOwn','WeakMap','weakGet','weakSet','mapSize'])if(typeof natives[name]!=='function')return null;
+  return natives.baseline?natives:null;
+ }catch{return null;}
+})();
+let digestReuseScope=null;
+function withRememberedDigests(action){
+ if(digestReuseScope)return action();
+ const n=digestReuse;let scope=DIGEST_REUSE_OFF;
+ try{if(n)scope={remembered:new n.WeakMap(),slots:DIGEST_REUSE_MAX_SLOTS,confirmed:false,preimages:n.apply(n.mapSize,hash.hashPreimageRegistry,[]),sets:n.apply(n.mapSize,hash.setSemanticsRegistry,[])};}catch{scope=DIGEST_REUSE_OFF;}
+ digestReuseScope=scope;
+ try{return action();}finally{digestReuseScope=null;}
+}
+// The private copy: primitives as themselves, an object or array as its own
+// keys and the copies of its values. DIGEST_REUSE_UNSUPPORTED for anything else.
+function digestReuseCopy(n,value,scope,depth){
+ if(value===null)return null;
+ const type=typeof value;
+ if(type==='string'||type==='number'||type==='boolean')return value;
+ if(type!=='object'||depth>=DIGEST_REUSE_MAX_DEPTH)return DIGEST_REUSE_UNSUPPORTED;
+ const keys=n.ownKeys(value),array=n.isArray(value),prototype=n.prototypeOf(value),count=array?keys.length-1:keys.length,values=[];
+ if((scope.slots-=4+keys.length)<0)return DIGEST_REUSE_UNSUPPORTED;
+ if(array?prototype!==n.arrayPrototype||value.length!==count:prototype!==n.objectPrototype&&prototype!==null)return DIGEST_REUSE_UNSUPPORTED;
+ for(let index=0;index<count;index++){
+  const key=array?index:keys[index];
+  if(!array&&typeof key!=='string')return DIGEST_REUSE_UNSUPPORTED;
+  const property=n.descriptor(value,key);
+  if(property===undefined||!n.hasOwn(property,'value')||property.enumerable!==true)return DIGEST_REUSE_UNSUPPORTED;
+  const copy=digestReuseCopy(n,property.value,scope,depth+1);
+  if(copy===DIGEST_REUSE_UNSUPPORTED)return copy;
+  values[index]=copy;
+ }
+ return {array,prototype,keys,values};
+}
+function digestReuseUnchanged(n,copy,value){
+ if(copy===null||typeof copy!=='object')return n.same(copy,value);
+ if(value===null||typeof value!=='object')return false;
+ const keys=n.ownKeys(value),values=copy.values,count=values.length;
+ if(copy.array){if(!n.isArray(value)||n.prototypeOf(value)!==n.arrayPrototype||value.length!==count||keys.length!==count+1)return false;}
+ else if(n.isArray(value)||n.prototypeOf(value)!==copy.prototype||keys.length!==count)return false;
+ for(let index=0;index<count;index++){
+  const key=copy.array?index:keys[index];
+  if(!copy.array&&key!==copy.keys[index])return false;
+  const property=n.descriptor(value,key);
+  if(property===undefined||!n.hasOwn(property,'value')||property.enumerable!==true||!digestReuseUnchanged(n,values[index],property.value))return false;
+ }
+ return true;
+}
+// remembered: row object -> 1 (digested once), 2 (cannot be copied) or
+// {copy, kinds, digests}. kind names the pure digest function of the row.
+function rememberedDigest(kind,subject,compute){
+ const scope=digestReuseScope;
+ if(!scope||scope===DIGEST_REUSE_OFF||subject===null||typeof subject!=='object'||typeof kind!=='string')return compute();
+ const n=digestReuse;let entry,current=false;
+ try{
+  const preimages=n.apply(n.mapSize,hash.hashPreimageRegistry,[]),sets=n.apply(n.mapSize,hash.setSemanticsRegistry,[]);
+  if(preimages!==scope.preimages||sets!==scope.sets){scope.remembered=new n.WeakMap();scope.preimages=preimages;scope.sets=sets;}
+  entry=n.apply(n.weakGet,scope.remembered,[subject]);
+  if(entry!==undefined&&typeof entry==='object'){
+   current=digestReuseUnchanged(n,entry.copy,subject);
+   if(current)for(let index=0;index<entry.kinds.length;index++)if(entry.kinds[index]===kind)return entry.digests[index];
+  }
+ }catch{entry=undefined;current=false;}
+ const digest=compute();
+ try{
+  if(current){const next=entry.kinds.length;entry.kinds[next]=kind;entry.digests[next]=digest;}
+  else if(entry===undefined)n.apply(n.weakSet,scope.remembered,[subject,1]);
+  else if(entry!==2){
+   // Before the first row of a scope is copied, the hash natives must be those of the load baseline.
+   if(!scope.confirmed){let pristine=false;try{pristine=hash.canonicalDigestScopeMatches(n.baseline,null)===true;}catch{}if(!pristine){digestReuseScope=DIGEST_REUSE_OFF;return digest;}scope.confirmed=true;}
+   const copy=digestReuseCopy(n,subject,scope,0);n.apply(n.weakSet,scope.remembered,[subject,copy===DIGEST_REUSE_UNSUPPORTED?2:{copy,kinds:[kind],digests:[digest]}]);
+  }
+ }catch{}
+ return digest;
+}
+function rememberedRecordSha256(record){return rememberedDigest('CANONICAL_RECORD',record,()=>hash.recordSha256(record));}
+function rememberedRegisteredSha256(kind,subject){return typeof kind==='string'?rememberedDigest('REGISTERED:'+kind,subject,()=>hash.hashRegistered(kind,subject)):hash.hashRegistered(kind,subject);}
+function rememberedValueSha256(value){return rememberedDigest('VALUE',value,()=>hash.sha256Value(value));}
+const rememberedDigests=Object.freeze({scope:withRememberedDigests,record:rememberedRecordSha256,registered:rememberedRegisteredSha256,value:rememberedValueSha256});
 let recalculationMemo=null;
 function withRecalculationMemo(action){
   // Each scope is independent: a nested traversal never reads or extends the
   // memo of the traversal that invoked it, so writes between scopes stay visible.
   const previous=recalculationMemo;recalculationMemo=new WeakMap();
-  try{return action();}finally{recalculationMemo=previous;}
+  try{return withRememberedDigests(action);}finally{recalculationMemo=previous;}
 }
 function memoizedRecalculationValue(project,key,compute){
   if(!recalculationMemo||!project||typeof project!=='object')return compute();
@@ -2251,7 +2352,7 @@ function inputPayloadDigestAtStage(payload,stage){
   const cache=inputScopeEvaluation&&payload&&typeof payload==='object'?inputScopeEvaluation:null;
   let byStage=cache?.get(payload);
   if(byStage?.has(stage))return byStage.get(stage);
-  const digest=hash.sha256Value(inputPayloadAtStage(payload,stage));
+  const digest=typeof stage==='number'?rememberedDigest('INPUT_PAYLOAD_AT_STAGE:'+stage,payload,()=>hash.sha256Value(inputPayloadAtStage(payload,stage))):hash.sha256Value(inputPayloadAtStage(payload,stage));
   if(cache){if(!byStage){byStage=new Map();cache.set(payload,byStage);}byStage.set(stage,digest);}
   return digest;
 }
@@ -2968,7 +3069,7 @@ function entailmentMetadataCalculation(project,record,context,{receipt=true}={})
  const original=safe(context?.envelope?.records?.entailmentReviews).find(row=>row.tempKey===record.temporaryKey);
  if(!original||hash.stableStringify(original.fields||{})!==hash.stableStringify(agentFields))throw Object.assign(new Error('Entailment metadata must preserve the original agent fields and optional-field presence.'),{code:'INVALID_ENTAILMENT_DERIVATION_SOURCE'});
  const sources=new Map(),missing=[];
- const add=(family,id)=>{if(!id)return null;const row=recordsForCurrentScope(project,family).find(row=>recordId(row,family)===String(id));if(!row){missing.push({family,id:String(id)});return null;}sources.set(family+':'+id,{family,id:String(id),sha256:family==='propositions'?hash.hashRegistered(contract.canonicalInputContract.sourcePreimages.propositions,row):hash.recordSha256(row)});return row;};
+ const add=(family,id)=>{if(!id)return null;const row=recordsForCurrentScope(project,family).find(row=>recordId(row,family)===String(id));if(!row){missing.push({family,id:String(id)});return null;}sources.set(family+':'+id,{family,id:String(id),sha256:family==='propositions'?rememberedRegisteredSha256(contract.canonicalInputContract.sourcePreimages.propositions,row):rememberedRecordSha256(row)});return row;};
  const observation=add('observationRecords',recordValue(record,'OBSERVATION_ID')||record.relationships?.OBSERVATION_ID);add('propositions',recordValue(record,'TARGET_PROPOSITION_ID')||record.relationships?.TARGET_PROPOSITION_ID);
  if(observation){add('tests',recordValue(observation,'SUBJECT_ID')||observation.relationships?.SUBJECT_ID);for(const id of safe(observation.evidenceRefs))add('evidenceRecords',id);}
  for(const id of safe(record.evidenceRefs))add('evidenceRecords',id);
@@ -3048,7 +3149,7 @@ function externalSystemObservationSupport(project,observation,{promptRecord=null
   const contract=schema.applicationDerivationContract('externalSystem.observationSupport'),normalizer=schema.normalizerRegistry.entries[contract?.id];
   let registered=false;try{const expectedNormalizer={id:contract.id,version:1,implementationOwner:'workflow-engine.js',implementationFunction:'externalSystemObservationSupport',validationOwner:'workflow-schema.js',validationFunction:'validateExternalSystemSupportShape',canonicalInputContract:contract.canonicalInputContract,outputContract:contract.outputContract,buildIdentity:contract.buildIdentity,invalidationConsequences:contract.invalidationConsequences};registered=hash.sha256Value(normalizer)===hash.sha256Value(expectedNormalizer)&&hash.sha256Value(schema.derivationRegistry.entries[contract.id])===hash.sha256Value(contract)&&contract.outputContract.fields.every(name=>{const field=schema.FIELD_REGISTRY['RECORD.observationRecords.'+name];return field?.producer==='APPLICATION'&&field.normalizerIdentity===contract.id&&field.derivationIdentity===contract.id;});}catch{}
   if(!registered)throw Object.assign(new Error('External support normalization requires its current registered algorithm and APPLICATION field links.'),{code:'UNDEFINED_DERIVATION'});
-  const sources=new Map(),add=(family,row)=>{if(row)sources.set(family+':'+recordId(row,family),{family,id:recordId(row,family),sha256:hash.recordSha256(row)});};add('tests',test);
+  const sources=new Map(),add=(family,row)=>{if(row)sources.set(family+':'+recordId(row,family),{family,id:recordId(row,family),sha256:rememberedRecordSha256(row)});};add('tests',test);
   const all=evidence||records(project,'evidenceRecords');for(const id of safe(result.fields.SOURCE_EVIDENCE_IDS))add('evidenceRecords',all.find(row=>recordId(row,'evidenceRecords')===id));
   for(const entry of [...safe(result.fields.INPUT_IDENTITIES_AND_HASHES),...safe(result.fields.OUTPUT_IDENTITIES_AND_HASHES)])if(entry.artifactId)add('artifacts',records(project,'artifacts').find(row=>recordId(row,'artifacts')===entry.artifactId));
   const sourceRecordHashes=[...sources.values()].sort((a,b)=>hash.compareUnicodeScalarSequence(a.family,b.family)||hash.compareUnicodeScalarSequence(a.id,b.id)),raw=rawRecord||safe(project.projectData.rawResponses).find(row=>row.rawResponseId===observation.rawResponseId),prompt=promptRecord||safe(project.projectData.generatedPrompts).find(row=>(row.instructionId||row.promptId)===raw?.promptInstructionId),canonicalInput={calculation:contract.algorithmVersion,derivationId:contract.id,sourceBinding:{schema:contract.canonicalInputContract.sourceBinding,projection:'CANONICAL_RECORD',records:sourceRecordHashes},observation:{id:recordId(observation,'observationRecords'),subjectId,authoredValue:text,evidenceRefs:clone(safe(observation.evidenceRefs)),sourceProposalId:observation.sourceProposalId||null,rawResponseId:observation.rawResponseId||null,temporaryKey:observation.temporaryKey||null},scope:clone(observation.scope||currentScope(project)),transport:{promptId:prompt?.instructionId||prompt?.promptId||null,bodySha256:prompt?.bodySha256||null,contractSha256:prompt?.contractSha256||null,contextSignature:prompt?.contextSignature||null,rawResponseSha256:raw?.sha256||null,aliasBindingSha256:hash.sha256Value(prompt?.contextManifest?.blindAliasMap||[])},qualified:result.qualified,metadataVariant:Object.hasOwn(result.fields,'OBSERVED_LOCATION')?'STRUCTURED':'GENERIC',validationDefinitionSha256:hash.sha256Value({contract:schema.EXTERNAL_SYSTEM_SUPPORT_CONTRACT,shapeValidator:String(schema.validateExternalSystemSupportShape),strictParser:String(globalThis.closedLoopResponseIngestion.strictParse),qualificationOwner:String(externalSystemObservationSupport),publishedSubjectOwner:String(globalThis.closedLoopPromptEngine.externalSystemSupportSubject),publicProjectionOwner:String(globalThis.closedLoopPromptEngine.publicHandoffValue)}),normalizerEntrySha256:hash.sha256Value(normalizer)};
@@ -4170,7 +4271,7 @@ function operationalMetrics(project){
   return {...responsePopulations,...defectTimingMetrics(project),...releaseReversalMetric(project),...operationalIntegrityMetrics(project),nativeTestExecutions:null,externalTestExecutions:null,nativeTestExecutionsMetric,externalTestExecutionsMetric,acceptedExternalResponses:acceptedExternalResponsesMetric.disposition==='UNKNOWN'?null:acceptedExternalResponsesMetric.value,acceptedExternalResponsesMetric,rawResponses:safe(project.projectData.rawResponses).length,validationFailures:validations.filter(x=>x.valid===false).length,staleResponses:stale,rejectedProposals:rejected,acceptedDataChanges:accepted,clarificationCycles:safe(project.projectData.humanInputAnswers).length,controlledCorrections:history.filter(x=>['ACCEPTED_RESPONSE_INVALIDATED','STAGE_AUTHORITY_CHANGED','DOWNSTREAM_INVALIDATED'].includes(x.type)).length,storageFailures:history.filter(x=>String(x.type||'').includes('STORAGE')&&String(x.type||'').includes('FAIL')).length,gateRegressions:history.filter(x=>x.type==='DOWNSTREAM_INVALIDATED').length,releaseRejections:releases.filter(x=>upper(recordValue(x,'DETERMINATION'))==='REJECTED').length,releaseBlocks:releases.filter(x=>upper(recordValue(x,'DETERMINATION'))==='BLOCKED').length,artifactIdentityMismatches:identityMismatches,regressionRecurrences,humanCorrectionFrequency:accepted?history.filter(x=>['ACCEPTED_RESPONSE_INVALIDATED','STAGE_AUTHORITY_CHANGED'].includes(x.type)).length/accepted:0,materiallyIndependentAcceptedOperations:independentOps,observedSilentFailures:silentFailures,zeroFailure95PercentUpperBound:silentFailures===0&&independentOps>0?3/independentOps:null};
 }
 
-globalThis.closedLoopWorkflowEngine=Object.freeze({withRecalculationMemo,finalizeExpectedVarianceContract,expectedVarianceContractState,expectedVarianceContractDigest,legacyExpectedVarianceSources,expectedVarianceTestMembership,expectedVarianceRebindingInputs,comparisonVarianceClassification,comparisonMaterialityBasis,comparisonMaterialityState,comparisonMaterialityPlan,comparisonMaterialityBindingCurrent,jobPointerTargets,jobPointerIntegrityIssues,jobPointerProjectionRepairs,stageContext,projectionObservedAt:now,withReadinessEvaluationEpoch,withInputScopeEvaluation,withCompletedStageAdjudications,recordMigratedAcceptedChange,
+globalThis.closedLoopWorkflowEngine=Object.freeze({withRecalculationMemo,rememberedDigests,finalizeExpectedVarianceContract,expectedVarianceContractState,expectedVarianceContractDigest,legacyExpectedVarianceSources,expectedVarianceTestMembership,expectedVarianceRebindingInputs,comparisonVarianceClassification,comparisonMaterialityBasis,comparisonMaterialityState,comparisonMaterialityPlan,comparisonMaterialityBindingCurrent,jobPointerTargets,jobPointerIntegrityIssues,jobPointerProjectionRepairs,stageContext,projectionObservedAt:now,withReadinessEvaluationEpoch,withInputScopeEvaluation,withCompletedStageAdjudications,recordMigratedAcceptedChange,
   version:'closed-loop-workflow-engine/2',auditComparisonContract,STAGE_STATES,FORMAL_STATES,ALL_COLLECTIONS,INFRA_ID_FAMILIES,ACTION_TYPES,INTAKE_ACCOUNTING_DISPOSITIONS,INTAKE_ACCOUNTING_REASON_REQUIRED_DISPOSITIONS,allocateInstructionIdentity,allocateExecutionPackageIdentity,
   HISTORICAL_INDEPENDENT_PROGRESS_DIAGNOSTICS,confirmationCorrectionSubject,acceptedIterationIndependenceFailure,comparisonNeedsIndependenceDefect,initialRunDiagnosticState,stageEntryState,currentWorkflowStage,workflowCompletionState,workflowProgressState,correctedIterationDescendsFrom,clone,now,safe,upper,truth,falsey,numeric,recordFields,recordValue,recordId,isActiveRecord,records,refreshRecordHashes,registerGeneratedPrompt,createHumanBlocker,reconcileArtifactCustodyVerification,resolveHumanBlocker,registerFreshContext,contextRunBinding,currentVerificationContext,currentFinalReviewContext,replacementContextMatches,preparePromptContext,operationScope,assertOperationScope,recordHumanDecision,humanDecisionTargetState,recordRegisteredHumanDecision,recordHumanInspectionEvidence,invalidateAcceptedResponse,invalidateStageForAuthorityChange,reserveRunBatch,assertArtifactAllocation,registerArtifactBytes,registerArtifactBytesBatch,freezeCandidate,recordConvergence,beginUnchangedConfirmationIteration,recordUnchangedConfirmation,freezeBaseline,freezeDeliveryCandidate,currentDeliveryCandidate,deliveryCandidateClosure,reserveProductExecution,createNewJobReset,recordApplicationDeterministicResult,recordApplicationNativeProductResult,recordApplicationAdversarialResult,
   ensureShape,addHistory,allocateId,allocateInfrastructureId,validateAllocationReceipts,nextVersion,registerStageVersion,stageSixNativeInputMembership,nativeTestRouteIssue,
@@ -4836,7 +4937,7 @@ function applicationProjectionInput(p,observedAt,{observations=null,derivationKe
  const contract=schema.applicationDerivationContract(derivationKey),sourceRecordHashes=[],recordUniverse={},selected=applicationProjectionCanonicalRows(p,contract),selectedByFamily=Object.fromEntries(Object.entries(selected).map(([family,rows])=>[family,new Set(rows)]));
  for(const family of Object.keys(schema.RECORD_SCHEMAS).sort(h.compareUnicodeScalarSequence)){
   const rows=p.projectData[family];if(!Array.isArray(rows))throw new Error('Projection source '+family+' must be a canonical record array.');
-  recordUniverse[family]=rows.map(row=>{const id=e0.recordId(row,family);if(!id)throw new Error('Projection source '+family+' requires a canonical record identity.');const digest=selectedByFamily[family]?.has(row)?h.hashRegistered(contract.canonicalOutputFamilies[family].preimage,row):h.recordSha256(row);sourceRecordHashes.push({family,id,sha256:digest});return id;});
+  recordUniverse[family]=rows.map(row=>{const id=e0.recordId(row,family);if(!id)throw new Error('Projection source '+family+' requires a canonical record identity.');const digest=selectedByFamily[family]?.has(row)?e0.rememberedDigests.registered(contract.canonicalOutputFamilies[family].preimage,row):e0.rememberedDigests.record(row);sourceRecordHashes.push({family,id,sha256:digest});return id;});
  }
  sourceRecordHashes.sort((a,b)=>h.compareUnicodeScalarSequence(a.family,b.family)||h.compareUnicodeScalarSequence(a.id,b.id));
  const jobSource=Object.fromEntries(Object.entries(p.job).filter(([key])=>!contract.jobOutputFields.includes(key))),stageSources=Object.fromEntries(Array.from({length:schema.STAGE_COUNT},(_,index)=>{const number=index+1;return [String(number),Object.fromEntries(Object.entries(p.stages[number]).filter(([key])=>!contract.stageOutputFields.includes(key)))];}));
@@ -4876,7 +4977,7 @@ function validateLegacyApplicationProjection(p){
 // A continuation runs inside the traversal's final memo scope: after the
 // projection receipt nothing mutates records, so read-only consumers of the
 // recalculated project reuse its tail derivations instead of recomputing them.
-function recalc(p,continuation=null){return e0.withReadinessEvaluationEpoch(()=>withProofReviewSnapshot(p,()=>recalculateProofProject(p,continuation)));}
+function recalc(p,continuation=null){return e0.withReadinessEvaluationEpoch(()=>e0.rememberedDigests.scope(()=>withProofReviewSnapshot(p,()=>recalculateProofProject(p,continuation))));}
 function historicalProjection(project,observedAt){
  const copy=e0.clone(project);
  return e0.withReadinessEvaluationEpoch(()=>recalc(copy),{observedAt});
