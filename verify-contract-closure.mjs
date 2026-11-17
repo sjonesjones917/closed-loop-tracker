@@ -307,6 +307,16 @@ for(const [field,omittedValue] of [['SOURCE_KIND','PROOF_OBLIGATION'],['VERIFICA
  assert.equal(source.split(runAndVerifyRule).length,2,'OPERATION_REGISTRY_INDEPENDENCE_FAULT_ANCHOR');
  assert.notDeepEqual(independenceFlags(loadSchema(source.replace(runAndVerifyRule,''))),enforcedIndependence.map(()=>true),'OPERATION_REGISTRY_INDEPENDENCE_INTENDED_FAULT_ORACLE');
 }
+// workbook.js no longer publishes its own non-canonical hashing, revision, draft validation, invalidation or artifact
+// comparison helpers; the canonical owners stay on closedLoopHash and the workflow engine. Restoring one must be caught.
+{
+ const removedCoreHelpers=['validateStageDraft','parseRecordFields','sha256Bytes','sha256Text','immutableRevision','invalidateDownstream','compareArtifactSets'];
+ const publishedCoreHelpers=workbookSource=>{const context={console,TextEncoder,TextDecoder,crypto:webcrypto,dispatchEvent(){},Event:function Event(type){this.type=type;}};context.globalThis=context;createVerifierRuntime(context);for(const [file,text] of [['workbook.js',workbookSource],['hash.js',fs.readFileSync('hash.js','utf8')]])vm.runInContext(text,context,{filename:file});return {core:removedCoreHelpers.filter(name=>Object.hasOwn(context.closedLoopCore,name)),hash:['sha256Text','sha256Bytes'].filter(name=>typeof context.closedLoopHash?.[name]==='function')};};
+ const workbookSource=fs.readFileSync('workbook.js','utf8'),exportAnchor="stageEvidenceItems:s=>s.evidenceToPreserve||[]};";
+ assert.deepEqual(publishedCoreHelpers(workbookSource),{core:[],hash:['sha256Text','sha256Bytes']},'CORE_DUPLICATE_HELPERS_ORACLE: workbook.js publishes a duplicate helper or the canonical hash owner is missing.');
+ assert.equal(workbookSource.split(exportAnchor).length,2,'CORE_DUPLICATE_HELPERS_FAULT_ANCHOR');
+ assert.deepEqual(publishedCoreHelpers(workbookSource.replace(exportAnchor,"stageEvidenceItems:s=>s.evidenceToPreserve||[],sha256Text:async v=>String(v)};")).core,['sha256Text'],'CORE_DUPLICATE_HELPERS_INTENDED_FAULT_ORACLE');
+}
 assert.equal(fs.readFileSync('workflow-schema.js','utf8'),source,'FIELD_REGISTRY_SOURCE_UNCHANGED_ORACLE');
 const restored=verify(source);
 assert.deepEqual(restored,result,'FIELD_REGISTRY_RESTORED_ORACLE');
