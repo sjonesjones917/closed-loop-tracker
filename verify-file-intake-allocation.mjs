@@ -382,4 +382,19 @@ for(const [name,[,,,oracle]] of Object.entries(zipNameFaults)){
  for(const bytes of [handBuiltDittoArchive(),...toolArchives().map(row=>row.bytes)])sameData(await list(zipNameRun.t.store,bytes),await list(former.store,bytes),'ZIP_NAME_ASCII_UNCHANGED_ORACLE');
 }
 Object.assign(report,{zipNameDecoding:'PASS',zipNameRows:zipNameRun.rows,zipNameFaults:zipNameFaultRows});
+// A listing stopped by the isolated reader itself (deadline or failure) stays BLOCKED with its code, and its notice
+// names the way to get the archive listed: withdraw the file and attach it again. Other blocked reasons keep the
+// reason-quoting notice checked above.
+const zipReaderStopRows=[];
+for(const [code,message] of [['INBOUND_ARCHIVE_WORKER_TIMEOUT','Isolated archive parsing timed out. The selected original and project are unchanged. Select the files separately or retry with a supported archive.'],['INBOUND_ARCHIVE_WORKER_FAILED','Isolated archive parser stopped.']]){
+ const t=projectStoreRuntime(),project=await t.store.createProject({commandId:'SUPPLIED-ZIP-READER-STOPPED'}),notices=[];
+ Object.assign(t.runtime,{current:project,engine:t.engine,core:t.core,projectStore:t.store,clone:t.copy,announce(text){notices.push(String(text));},render(){},recordMobileOperation:async()=>{},withStorageActivity:async()=>{throw Object.assign(new Error(message),{code,existingProjectsUnchanged:true});},reportActionFailure(error){throw typeof error==='string'?new Error(error):error;},persistReplacement:async next=>{t.runtime.current=await t.store.writeProject(next,{expectedProjectRevision:t.runtime.current.revision});}});
+ vm.runInContext(app.slice(app.indexOf('const artifactIdFor='),app.indexOf('async function digestFile('))+'\nglobalThis.register=registerStageFiles;',t.runtime,{filename:'app-core.js:file-intake-zip-reader-stopped'});
+ await t.runtime.register([new File([handBuiltDittoArchive()],'stopped.zip',{type:'application/zip'})]);
+ const saved=await t.store.readProject(project.job.JOB_ID),listing=Object.values(saved.projectData.userEntered.suppliedArchiveMembers||{})[0];
+ assert.equal(listing?.status,'BLOCKED','ZIP_INTAKE_READER_STOPPED_ORACLE: '+code);assert.equal(listing.blockedCode,code,'ZIP_INTAKE_READER_STOPPED_ORACLE: '+code);
+ assert.ok(notices.includes('artifact bytes saved and verified The ZIP stopped.zip was kept as one file, but its contents could not be listed because the isolated reader timed out or stopped. An independent review will be requested for it. To have it listed instead, withdraw this file at Stage 01 and attach it again.'),'ZIP_INTAKE_READER_STOPPED_NOTICE_ORACLE: '+code+' '+JSON.stringify(notices));
+ zipReaderStopRows.push({code,status:listing.status,notice:'WITHDRAW_AND_ATTACH_AGAIN'});
+}
+Object.assign(report,{zipReaderStopped:'PASS',zipReaderStopRows});
 console.log(JSON.stringify(report,null,2));
