@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {execFileSync} from 'node:child_process';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
-import {zipFixture} from './test-inbound-archive-parser.mjs';
+import {zipFixture,fixtureCrc32} from './test-inbound-archive-parser.mjs';
 import {createHash} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -296,4 +296,90 @@ for(const [name,[,,,oracle]] of Object.entries(zipIntakeFaults)){
  zipIntakeFaultRows.push({name,oracle,detected:true});
 }
 Object.assign(report,{suppliedZipIntake:'PASS',zipIntakeRows,zipIntakeFaults:zipIntakeFaultRows,iphoneCompressArchive:'NOT_AVAILABLE_IN_THIS_ENVIRONMENT'});
+// Side ruling 2026-11-17 (ZIP member names): Finder Compress (ditto) and Info-ZIP write UTF-8 member names without
+// general-purpose bit 11 or a 0x7075 Unicode-path extra. At Stage 01 intake such a name, when its bytes are valid UTF-8
+// and not plain ASCII, is read as UTF-8 exactly as stored, so a member keeps the name the person gave it. A flagged
+// name, a name with a Unicode-path extra and a name whose bytes are not UTF-8 keep their former reading, the returned-
+// response path is unchanged, and an ASCII-only archive lists exactly as before. Archives are built here at test time
+// in the two layouts and, on a Mac, also by the Mac's own ditto and zip; the fault restores the former reading.
+const zipNameFaults={
+ 'unflagged-utf8-read-as-cp437':['project-store.js','const unflaggedUtf8=inboundZipUnflaggedUtf8(bytes,flags,extras,intake);if(unflaggedUtf8!==null)return unflaggedUtf8;','','ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE']
+};
+const zipNameTree=[['café.txt','precomposed line\n'],['Résumé.txt','decomposed line\n'],['Shot 10.00.00 AM.txt','narrow space line\n']];
+const zipNameExtra=(id,payload)=>{const out=Buffer.alloc(4+payload.length);out.writeUInt16LE(id);out.writeUInt16LE(payload.length,2);Buffer.from(payload).copy(out,4);return out;};
+function zipNameArchives(){
+ // ditto: flags 0x0008 with data descriptors and only the 0x5855 extra; Info-ZIP: flags 0x0000 with 0x5455 and 0x7875.
+ const ux=zipNameExtra(0x5855,Buffer.alloc(8,1)),ut=zipNameExtra(0x5455,Buffer.from([1,0,0,0,0])),unix=zipNameExtra(0x7875,Buffer.from([1,4,0,0,0,0,4,0,0,0,0]));
+ const ditto=zipFixture([{path:'pack/',bytes:'',flags:0,attributes:(0x41ed4000)>>>0,extra:ux,comment:''},...zipNameTree.map(([name,text])=>({path:'pack/'+name,bytes:text,method:8,descriptor:true,flags:8,attributes:(0x81a44000)>>>0,extra:ux,comment:''}))],{comment:''}).bytes;
+ const infozip=zipFixture([{path:'pack/',bytes:'',flags:0,attributes:(0x41ed4000)>>>0,extra:Buffer.concat([ut,unix]),comment:''},...zipNameTree.map(([name,text])=>({path:'pack/'+name,bytes:text,method:8,flags:0,attributes:(0x81a44000)>>>0,extra:Buffer.concat([ut,unix]),comment:''}))],{comment:''}).bytes;
+ const out=[{id:'hand-built-ditto-names',filename:'ditto-names.zip',bytes:ditto},{id:'hand-built-infozip-names',filename:'infozip-names.zip',bytes:infozip}];
+ if(process.platform==='darwin'){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'clrt-zip-names-'));
+  try{
+   for(const [name,text] of zipNameTree){fs.mkdirSync(path.join(root,'pack'),{recursive:true});fs.writeFileSync(path.join(root,'pack',name),text);}
+   execFileSync('ditto',['-c','-k','--keepParent','pack',path.join(root,'ditto.zip')],{cwd:root,timeout:60000,killSignal:'SIGKILL',stdio:'ignore'});
+   execFileSync('zip',['-q','-r','-X',path.join(root,'zip.zip'),'pack'],{cwd:root,timeout:60000,killSignal:'SIGKILL',stdio:'ignore'});
+   out.push({id:'mac-ditto-names',filename:'mac-ditto-names.zip',bytes:fs.readFileSync(path.join(root,'ditto.zip'))},{id:'mac-zip-names',filename:'mac-zip-names.zip',bytes:fs.readFileSync(path.join(root,'zip.zip'))});
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+ }
+ return out;
+}
+async function suppliedZipNames(fault=null){
+ let options={};
+ if(fault!==null){const [file,before,after]=zipNameFaults[fault],text=fs.readFileSync(file,'utf8');assert.equal(text.split(before).length,2,'ZIP_NAME_FAULT_ANCHOR: '+fault);options={sourceOverrides:{[file]:text.replace(before,after)}};}
+ const t=projectStoreRuntime(options),project=await t.store.createProject({commandId:'SUPPLIED-ZIP-NAMES'}),notices=[];
+ Object.assign(t.runtime,{current:project,engine:t.engine,core:t.core,projectStore:t.store,clone:t.copy,announce(message){notices.push(String(message));},render(){},recordMobileOperation:async()=>{},withStorageActivity:async(label,run)=>run(),reportActionFailure(error){throw typeof error==='string'?new Error(error):error;},persistReplacement:async next=>{t.runtime.current=await t.store.writeProject(next,{expectedProjectRevision:t.runtime.current.revision});}});
+ vm.runInContext(app.slice(app.indexOf('const artifactIdFor='),app.indexOf('async function digestFile('))+'\nglobalThis.register=registerStageFiles;',t.runtime,{filename:'app-core.js:file-intake-zip-names'});
+ const archives=zipNameArchives(),cp437=Buffer.from([0x70,0x61,0x63,0x6b,0x2f,0x63,0x61,0x66,0x82,0x2e,0x74,0x78,0x74]),utf8Name=Buffer.from('pack/café.txt'),hasher=t.runtime.closedLoopHash;
+ const unicodePath=(nameBytes,alternate)=>{const crc=Buffer.alloc(4);crc.writeUInt32LE(fixtureCrc32(nameBytes));return zipNameExtra(0x7075,Buffer.concat([Buffer.from([1]),crc,Buffer.from(alternate)]));};
+ const controls=[
+  // [filename, archive bytes, expected status, expected raw member name or blocked code]
+  ['flagged-utf8.zip',zipFixture([{path:'pack/café.txt',bytes:'x\n',flags:0x800,comment:''}],{comment:''}).bytes,'ENUMERATED','pack/café.txt'],
+  ['cp437-with-unicode-path.zip',zipFixture([{path:'unused',nameBytes:cp437,bytes:'x\n',flags:0,extra:unicodePath(cp437,'pack/café.txt'),comment:''}],{comment:''}).bytes,'ENUMERATED','pack/café.txt'],
+  ['utf8-bytes-with-unicode-path.zip',zipFixture([{path:'unused',nameBytes:utf8Name,bytes:'x\n',flags:0,extra:unicodePath(utf8Name,'pack/café.txt'),comment:''}],{comment:''}).bytes,'BLOCKED','INBOUND_ARCHIVE_INVALID'],
+  ['true-cp437.zip',zipFixture([{path:'unused',nameBytes:cp437,bytes:'x\n',flags:0,comment:''}],{comment:''}).bytes,'ENUMERATED','pack/café.txt']
+ ];
+ await t.runtime.register([...archives.map(row=>new File([row.bytes],row.filename,{type:'application/zip'})),...controls.map(([name,bytes])=>new File([bytes],name,{type:''}))]);
+ const saved=await t.store.readProject(project.job.JOB_ID),manifest=t.engine.intakeCoverageManifest(saved),listings=saved.projectData.userEntered.suppliedArchiveMembers||{},inputVersion=saved.job.CURRENT_INPUT_VERSION||'UNKNOWN',rows=[];
+ const idOf=name=>t.engine.recordId(t.engine.records(saved,'artifacts').find(item=>t.engine.recordValue(item,'FILENAME')===name),'artifacts');
+ for(const row of archives){
+  const id=idOf(row.filename),listing=listings[id];
+  assert.equal(listing?.status,'ENUMERATED','ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' '+JSON.stringify(listing&&{status:listing.status,blockedCode:listing.blockedCode}));
+  const files=listing.members.filter(member=>member.kind==='FILE');
+  sameData(files.map(member=>member.rawFilename).sort(),zipNameTree.map(([name])=>'pack/'+name).sort(),'ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' raw names');
+  for(const [name,text] of zipNameTree){
+   const raw='pack/'+name,canonical=hasher.normalizeFilename(raw,{allowPath:true}).canonicalPath,member=files.find(item=>item.rawFilename===raw);
+   assert.equal(canonical,'pack/'+name.normalize('NFC'));
+   assert.equal(member?.canonicalPath,canonical,'ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' canonical path');
+   assert.equal(member.sha256,sha(Buffer.from(text)));assert.equal(member.text,text);
+   const unit=manifest.units.find(item=>item.kind==='SUPPLIED_ARCHIVE_MEMBER'&&item.artifactId===id&&item.memberIndex===member.index);
+   assert.equal(unit?.label,`Member ${canonical} of ${row.filename}`,'ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' unit label');
+   const expectedRaw=JSON.stringify({archiveArtifactId:id,index:member.index,rawFilename:raw,canonicalPath:canonical,byteSize:Buffer.byteLength(text),sha256:sha(Buffer.from(text)),crc32:fixtureCrc32(Buffer.from(text)),compressionMethod:member.compressionMethod,kind:'FILE',unitizationBasis:'VERIFIED_UTF8_PHYSICAL_LINES',mechanicallyCountablePages:1}),sourceLocation=`artifact.${id}/member.${member.index}`;
+   assert.equal(unit.rawValueText,expectedRaw,'ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' member unit value');
+   assert.equal(unit.unitId,`INPUT-UNIT-${hasher.sha256Value(t.copy({inputVersion,kind:'SUPPLIED_ARCHIVE_MEMBER',sourceLocation,rawValueSha256:hasher.sha256Value(expectedRaw)})).slice(0,20).toUpperCase()}`,'ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' member unit ID');
+   const line=manifest.units.filter(item=>item.kind==='SUPPLIED_ARCHIVE_MEMBER_CONTENT'&&item.artifactId===id&&item.memberIndex===member.index);
+   sameData(line.map(item=>item.label),[`${row.filename} member ${canonical}, page 1, line 1`],'ZIP_INTAKE_UNFLAGGED_UTF8_NAME_ORACLE: '+row.id+' line unit label');
+  }
+  rows.push({archive:row.id,status:listing.status,fileMembers:files.length,names:files.map(member=>member.rawFilename)});
+ }
+ for(const [name,,status,expected] of controls){
+  const listing=listings[idOf(name)];assert.equal(listing?.status,status,'ZIP_NAME_CONTROL_ORACLE: '+name);
+  if(status==='ENUMERATED')assert.equal(listing.members[0].rawFilename,expected,'ZIP_NAME_CONTROL_ORACLE: '+name);else assert.equal(listing.blockedCode,expected,'ZIP_NAME_CONTROL_ORACLE: '+name);
+  rows.push({archive:name,status,expected});
+ }
+ // The returned-response path keeps the CP437 reading of an unflagged name.
+ assert.equal((await t.store.extractInboundArchive(new Blob([zipFixture([{path:'pack/caf\u00e9.txt',bytes:'x\n',flags:0,comment:''}],{comment:''}).bytes]))).members[0]?.rawFilename,'pack/caf├⌐.txt','ZIP_NAME_RESPONSE_PATH_UNCHANGED_ORACLE');
+ return {t,rows};
+}
+const zipNameRun=await suppliedZipNames(),zipNameFaultRows=[];
+for(const [name,[,,,oracle]] of Object.entries(zipNameFaults)){
+ await assert.rejects(()=>suppliedZipNames(name),error=>String(error?.message).includes(oracle),'ZIP_NAME_INTENDED_SOURCE_FAULT_ORACLE: '+name);
+ zipNameFaultRows.push({name,oracle,detected:true});
+}
+// An ASCII-only archive lists exactly as the former reading listed it, so its member units are unchanged.
+{
+ const former=projectStoreRuntime({sourceOverrides:{'project-store.js':fs.readFileSync('project-store.js','utf8').replace(zipNameFaults['unflagged-utf8-read-as-cp437'][1],'')}}),list=async(store,bytes)=>(await store.extractInboundArchive(new Blob([bytes]),{intake:true})).members.map(({blob,...member})=>member);
+ for(const bytes of [handBuiltDittoArchive(),...toolArchives().map(row=>row.bytes)])sameData(await list(zipNameRun.t.store,bytes),await list(former.store,bytes),'ZIP_NAME_ASCII_UNCHANGED_ORACLE');
+}
+Object.assign(report,{zipNameDecoding:'PASS',zipNameRows:zipNameRun.rows,zipNameFaults:zipNameFaultRows});
 console.log(JSON.stringify(report,null,2));
