@@ -745,7 +745,7 @@ await storageRegression('prompt-context:historical-eligibility-and-backup-custod
 // File intake must retain its original project, revision, stage and byte owner
 // through every asynchronous boundary. Only the database I/O is substituted.
 vm.runInContext(app.match(/^const artifactIdFor=.*$/m)[0],storageRuntime);
-for(const name of ['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','registerStageFiles'])vm.runInContext(appFunction(name),storageRuntime);
+for(const name of ['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','suppliedLeadingWord','suppliedZipCandidate','suppliedArchiveMemberText','suppliedArchiveListing','registerStageFiles'])vm.runInContext(appFunction(name),storageRuntime);
 for(const count of [1,64,65,129])await storageRegression(`file-intake:bounded-registration:${count}`,async()=>{
   await vm.runInContext(`(async()=>{
     current=await makeStored('INTAKE-BATCH-'+${count});projects=[current];failures=[];
