@@ -24,6 +24,18 @@ const REGEX_REGISTRY_SHA256='329a75cbbd3f7c9cf899a13aad8ba3a49f945981b6d9e3e39b1
 const MAX_REGEX_UNBOUNDED_QUANTIFIERS=16;
 const NORMALIZATION_CONTRACT=Object.freeze({id:'closed-loop-test-ir-normalization/1',version:1,implementationOwner:'test-runtime.js',implementationFunction:'normalizeSpec',canonicalInputContract:'VALIDATED_EXPLICIT_DAG_OR_REGISTERED_LEGACY_AUTHORING_FORM',outputContract:'VALIDATED_EXPLICIT_CANONICAL_TEST_IR_DAG',buildIdentity:TEST_IR_LANGUAGE_VERSION,invalidationConsequences:'RECHECK_EXECUTABLE_SPEC_HASH_AND_CURRENT_OPERATION_REGISTRY; REAUTHOR_AND_REVIEW_STALE_DEFINITIONS; PRESERVE_RAW_AUTHOR_RESPONSE'});
 const PRIOR_OPERATION_REGISTRY_SHA256='21b4c97a596fecd7ec5dca7788ded488827ef71c0aee3a041f89bd19d0eede00';
+// Every earlier operation-registry identity a retained accepted definition may still carry. When a release changes
+// the current identity, the identity it replaces is added here with the exact operations whose meaning changed since
+// it, so definitions saved by an earlier live build keep their meaning or are refused; nothing here comes from project
+// data. 21b4c97a… keeps its original compatibility contract (the exclusions in priorRegistrySubset). aea1efab… is the
+// batch 1/2 build: from it to the current identity SELECT_JSON_PATH (array members, structured input only), SELECT_XML
+// (extracted element input), COUNT (collection limit) and the PARSE_JSON, PARSE_CSV and PARSE_XML error dispositions
+// changed, and an input-type failure became UNDETERMINED, so a definition from it is supported only when it uses none of
+// those operations and every binding it reads is an artifact loaded by LOAD_ARTIFACT, which no input-type check can fail.
+const PRIOR_OPERATION_REGISTRIES=Object.freeze([
+  Object.freeze({operationRegistrySha256:PRIOR_OPERATION_REGISTRY_SHA256,compatibility:'ORIGINAL_PRIOR_CONTRACT'}),
+  Object.freeze({operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',compatibility:'UNCHANGED_OPERATIONS_ON_ARTIFACT_BINDINGS',excludedOperations:Object.freeze(['SELECT_JSON_PATH','SELECT_XML','COUNT','PARSE_JSON','PARSE_CSV','PARSE_XML'])})
+]);
 
 /* Centralized implementation limits. These are support-contract limits, not claims
    about every browser or every possible project. Every boundary is fail-closed. */
@@ -615,8 +627,13 @@ function resolvedInputIssues(step,inputs){
   return issues;
 }
 
-function priorRegistrySubset(spec){
-  if(spec?.operationRegistrySha256!==PRIOR_OPERATION_REGISTRY_SHA256||!Array.isArray(spec.steps)||spec.steps.length>LIMITS.maxSteps)return false;
+function priorRegistrySubset(spec,bindings){
+  const prior=PRIOR_OPERATION_REGISTRIES.find(entry=>entry.operationRegistrySha256===spec?.operationRegistrySha256);
+  if(!prior||!Array.isArray(spec.steps)||spec.steps.length>LIMITS.maxSteps)return false;
+  if(prior.compatibility==='UNCHANGED_OPERATIONS_ON_ARTIFACT_BINDINGS'){
+    const artifactBinding=name=>Boolean(bindings)&&typeof bindings==='object'&&hasOwn(bindings,name)&&(typeof bindings[name]==='string'||Boolean(bindings[name])&&typeof bindings[name]==='object'&&(bindings[name].kind===undefined||bindings[name].kind==='ARTIFACT'));
+    return spec.steps.every(step=>typeof step?.op==='string'&&hasOwn(PORT_CONTRACTS,step.op)&&!prior.excludedOperations.includes(step.op)&&Object.entries(step.inputs||{}).every(([name,ref])=>!ref||typeof ref!=='object'||!hasOwn(ref,'bindingRef')||step.op==='LOAD_ARTIFACT'&&name==='binding'&&artifactBinding(ref.bindingRef)));
+  }
   return spec.steps.every(step=>{
     if(typeof step?.op!=='string'||!hasOwn(PORT_CONTRACTS,step.op)||['SELECT_JSON_PATH','ASSERT_GT','ASSERT_GTE','ASSERT_LT','ASSERT_LTE','PARSE_JSON','SELECT_XML','REGEX','ASSERT_MATCH'].includes(step.op))return false;
     const inputs=step.inputs||{};
@@ -626,7 +643,7 @@ function priorRegistrySubset(spec){
     return true;
   });
 }
-function validateDagSpec(spec,bindings,{allowPriorRegistry=false}={}){
+function validateDagSpec(spec,bindings,{allowPriorRegistry=false,priorRegistryBindings}={}){
   const issues=[];
   if(!spec||typeof spec!=='object'||Array.isArray(spec))return {valid:false,issues:['Test IR must be an object.']};
   if(Array.isArray(spec.steps)&&spec.steps.length>LIMITS.maxSteps)return {valid:false,issues:[`Test IR exceeds the ${LIMITS.maxSteps}-step limit.`]};
@@ -636,7 +653,7 @@ function validateDagSpec(spec,bindings,{allowPriorRegistry=false}={}){
   if(spec.version!==SPEC_VERSION)issues.push(`Unsupported Test IR version ${diagnosticLabel(spec.version)}.`);
   if(spec.languageVersion!==TEST_IR_LANGUAGE_VERSION)issues.push(`Unsupported Test IR language version ${diagnosticLabel(spec.languageVersion)}.`);
   if(spec.operationRegistryVersion!==OPERATION_REGISTRY_VERSION)issues.push(`Unsupported operation registry version ${diagnosticLabel(spec.operationRegistryVersion)}.`);
-  if(spec.operationRegistrySha256!==OPERATION_REGISTRY_SHA256&&!(allowPriorRegistry&&priorRegistrySubset(spec)))issues.push('Operation registry digest does not match the current registered semantics.');
+  if(spec.operationRegistrySha256!==OPERATION_REGISTRY_SHA256&&!(allowPriorRegistry&&priorRegistrySubset(spec,bindings===undefined?priorRegistryBindings:bindings)))issues.push('Operation registry digest does not match the current registered semantics.');
   if(!Array.isArray(spec.steps)||!spec.steps.length)issues.push('Test IR requires a nonempty steps array.');
   const ids=new Set(),prior=new Map();
   for(const [index,step] of (Array.isArray(spec.steps)?spec.steps:[]).entries()){
@@ -774,7 +791,7 @@ function normalizeSpec(spec,options={}){
   return normalized;
 }
 function normalizeTestSpec(test){
-  const spec=field(test,'EXECUTABLE_SPEC'),normalized=normalizeSpec(spec,{allowPriorRegistry:true}),stored=field(test,'EXECUTABLE_SPEC_SHA256');
+  const spec=field(test,'EXECUTABLE_SPEC'),normalized=normalizeSpec(spec,{allowPriorRegistry:true,priorRegistryBindings:field(test,'EXECUTABLE_INPUT_BINDINGS')}),stored=field(test,'EXECUTABLE_SPEC_SHA256');
   // Only a retained legacy definition with an exact application-owned prior
   // canonical hash can select this finite compatibility contract. No selector
   // or changed parser, regex, numeric comparison/decimal sort (including unused branches) may acquire changed semantics.
@@ -851,7 +868,7 @@ function snapshotCanonicalValue(value,seen=new Set(),depth=1){
 }
 async function execute({spec,artifacts={},canonicalBindings={},metadata={}}){
   canonicalBindings=Object.fromEntries(Object.entries(canonicalBindings).map(([name,entry])=>{if(!entry||typeof entry!=='object'||!hasOwn(entry,'value'))fail('INVALID_CANONICAL_BINDING',`Canonical binding ${name} must have its explicit transport value.`);return [name,{...entry,value:snapshotCanonicalValue(entry.value)}];}));
-  const normalized=normalizeSpec(spec,{allowPriorRegistry:true});const check=validateDagSpec(normalized,metadata.bindings,{allowPriorRegistry:true});if(!check.valid)fail('INVALID_TEST_IR',check.issues.join(' '));
+  const normalized=normalizeSpec(spec,{allowPriorRegistry:true,priorRegistryBindings:metadata.bindings});const check=validateDagSpec(normalized,metadata.bindings,{allowPriorRegistry:true});if(!check.valid)fail('INVALID_TEST_IR',check.issues.join(' '));
   const bindingCheck=validateBindings(metadata.bindings||Object.fromEntries([...Object.keys(artifacts),...Object.keys(canonicalBindings)].map(key=>[key,hasOwn(artifacts,key)?{kind:'ARTIFACT',artifactId:String(artifacts[key]?.artifactId||key)}:{kind:'CANONICAL_VALUE',canonicalKey:key}])));if(!bindingCheck.valid)fail('INVALID_BINDINGS',bindingCheck.issues.join(' '));
   for(const artifact of Object.values(artifacts||{}))if(artifact&&typeof artifact==='object')artifactTransports.add(artifact);
   const inputViews=new Map();let totalInputBytes=0;for(const artifact of Object.values(artifacts||{})){const bytes=bytesFrom(artifact);if(!bytes)continue;let views=inputViews.get(bytes.buffer);if(!views){views=new Set();inputViews.set(bytes.buffer,views);}const view=`${bytes.byteOffset}:${bytes.byteLength}`;if(!views.has(view)){views.add(view);totalInputBytes+=bytes.byteLength;}}

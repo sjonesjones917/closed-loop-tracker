@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto, createHash} from 'node:crypto';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
-import {verifyTestIrCanonicalOrder} from './test-test-ir-canonical-order.mjs';
+import {verifyTestIrCanonicalOrder,verifyPreviousLiveRegistryCompatibility} from './test-test-ir-canonical-order.mjs';
 import {verifyTestIrToleranceAliases} from './test-test-ir-tolerance-aliases.mjs';
 import {verifyTestIrNumericContract} from './test-test-ir-numeric-contract.mjs';
 
@@ -204,7 +204,14 @@ let toleranceAliasEquality;await check('Exact tolerance aliases normalize mathem
 let numericContract;await check('All shared decimal comparison and sorting consumers enforce their declared numeric domains',async()=>{numericContract=await verifyTestIrNumericContract(runtime,value=>{context.numericContractHashJson=JSON.stringify(value);return context.closedLoopHash.sha256Value(vm.runInContext('JSON.parse(numericContractHashJson)',context));});});
 const externalClaimControls=verificationObservations.filter(row=>row.violation==='externalAssertionsOverridingApplicationProof'),externalClaimCounts={attempted:externalClaimControls.length,rejected:externalClaimControls.filter(row=>row.observed.accepted===false).length,accepted:externalClaimControls.filter(row=>row.observed.accepted===true).length};
 verificationObservations.push({checkId:'RUNTIME-EXTERNAL-ASSERTION-NEGATIVE-POPULATION',requirementRefs:['specification/closed-loop-reliability-controlling-implementation-specification.txt:5519'],boundary:'Exactly the existing parsed JSON and artifact literal terminal-claim controls; no wider production population claim',expected:{attempted:2,rejected:2,accepted:0},observed:externalClaimCounts,passed:externalClaimCounts.attempted===2&&externalClaimCounts.rejected===2&&externalClaimCounts.accepted===0});
-let canonicalObjectOrder;await check('Canonical object order, parser order and retained registry identity stay consistent',async()=>{canonicalObjectOrder=await verifyTestIrCanonicalOrder(runtime,value=>{context.canonicalOrderHashJson=JSON.stringify(value);return context.closedLoopHash.sha256Value(vm.runInContext('JSON.parse(canonicalOrderHashJson)',context));});});
+let canonicalObjectOrder;await check('Canonical object order, parser order and retained registry identity stay consistent',async()=>{canonicalObjectOrder=await verifyTestIrCanonicalOrder(runtime,value=>{context.canonicalOrderHashJson=JSON.stringify(value);return context.closedLoopHash.sha256Value(vm.runInContext('JSON.parse(canonicalOrderHashJson)',context));});
+ // Built-in fault: a runtime that no longer accepts the previously live registry identity must fail the control.
+ const runtimeSource=fs.readFileSync(new URL('test-runtime.js',import.meta.url),'utf8'),previousLiveEntry="Object.freeze({operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',";
+ assert.equal(runtimeSource.split(previousLiveEntry).length,2,'The previously live registry fault must reach its one owner.');
+ const faultContext={console,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,URL,setTimeout,clearTimeout,Date,Math,Promise};faultContext.globalThis=faultContext;createVerifierRuntime(faultContext);
+ vm.runInContext(fs.readFileSync(new URL('hash.js',import.meta.url),'utf8'),faultContext,{filename:'hash.js'});vm.runInContext(runtimeSource.replace(previousLiveEntry,"Object.freeze({operationRegistrySha256:'"+'f'.repeat(64)+"',"),faultContext,{filename:'test-runtime.js'});
+ await assert.rejects(()=>verifyPreviousLiveRegistryCompatibility(faultContext.closedLoopTestRuntime,value=>{faultContext.canonicalOrderHashJson=JSON.stringify(value);return faultContext.closedLoopHash.sha256Value(vm.runInContext('JSON.parse(canonicalOrderHashJson)',faultContext));}),/PREVIOUS_LIVE_REGISTRY_UNCHANGED_OPERATIONS_ORACLE/,'PREVIOUS_LIVE_REGISTRY_FAULT_ORACLE: a runtime without the previously live registry passed.');
+ canonicalObjectOrder.previousLiveRegistryFaultDetected=true;});
 const report={canonicalObjectOrder,toleranceAliasEquality,numericContract,verifyTestRuntimeIntegrity:cases.every(item=>item.result==='PASS')?'PASS':'FAIL',runtimeSourceSha256:createHash('sha256').update(fs.readFileSync(new URL('test-runtime.js',import.meta.url))).digest('hex'),cases:cases.length,passed:cases.filter(item=>item.result==='PASS').length,failed:cases.filter(item=>item.result==='FAIL').length,results:cases,verificationObservations};
 const reportPath=process.argv.find(value=>value.startsWith('--integrity-report='))?.slice('--integrity-report='.length);
 if(reportPath)fs.writeFileSync(reportPath,JSON.stringify(report,null,2)+'\n');
