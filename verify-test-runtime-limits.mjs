@@ -28,6 +28,29 @@ assert.equal(runtime.validateResourceEnvelope({archiveExpansionBytes:runtime.LIM
 assert.equal(runtime.validateResourceEnvelope({archiveExpansionBytes:runtime.LIMITS.maxArchiveExpansionBytes+1}).valid,false);
 const resourceEnvelopeBoundaries=true;
 
+// The schema publishes its own copy of the Test IR limits because it loads before the runtime, and the regex
+// unbounded-quantifier limit sits outside the limits table. Both published values must equal what the runtime
+// enforces, so editing one copy cannot leave an agent told one limit and refused at another. A drift must be caught.
+const schemaSourceForLimits=fs.readFileSync(new URL('./workflow-schema.js',import.meta.url),'utf8');
+function publishedSchemaLimits(source=schemaSourceForLimits){
+ const schemaContext={console,crypto:webcrypto,TextEncoder,TextDecoder,dispatchEvent(){},Event:function Event(type){this.type=type;}};schemaContext.globalThis=schemaContext;createVerifierRuntime(schemaContext);
+ for(const file of ['workbook.js','hash.js'])vm.runInContext(fs.readFileSync(new URL('./'+file,import.meta.url),'utf8'),schemaContext,{filename:file});
+ vm.runInContext(source,schemaContext,{filename:'workflow-schema.js'});
+ return JSON.parse(JSON.stringify(schemaContext.closedLoopWorkflowSchema.TEST_IR.limits));
+}
+const enforcedLimits=JSON.parse(JSON.stringify(runtime.LIMITS));
+assert.deepEqual(publishedSchemaLimits(),enforcedLimits,'TEST_IR_LIMIT_COPIES_ORACLE: workflow-schema.js TEST_IR.limits differs from the enforced test-runtime.js LIMITS.');
+{
+ const before='workerTimeoutMs:5000,maxArchiveExpansionBytes:67108864})';assert.equal(schemaSourceForLimits.split(before).length,2,'TEST_IR_LIMIT_COPIES_FAULT_ANCHOR');
+ assert.notDeepEqual(publishedSchemaLimits(schemaSourceForLimits.replace(before,'workerTimeoutMs:5001,maxArchiveExpansionBytes:67108864})')),enforcedLimits,'TEST_IR_LIMIT_COPIES_INTENDED_FAULT_ORACLE');
+}
+const publishedUnboundedQuantifiers=runtime.authoringContract().regex.maxUnboundedQuantifiers;
+assert.equal(publishedUnboundedQuantifiers,16,'TEST_IR_REGEX_QUANTIFIER_LIMIT_ORACLE: the published unbounded-quantifier limit changed.');
+const quantifierIssues=count=>Array.from(runtime.validateSpec(spec([{op:'LOAD_ARTIFACT',binding:'PRODUCT'},{op:'READ_BYTES'},{op:'DECODE_UTF8'},{op:'ASSERT_MATCH',pattern:'a*'.repeat(count)}])).issues,String);
+assert.deepEqual(quantifierIssues(publishedUnboundedQuantifiers),[],'TEST_IR_REGEX_QUANTIFIER_LIMIT_ORACLE: a pattern at the published limit is refused.');
+assert.deepEqual(quantifierIssues(publishedUnboundedQuantifiers+1),['Step 3: Regex contains too many unbounded quantifiers.'],'TEST_IR_REGEX_QUANTIFIER_LIMIT_ORACLE: a pattern above the published limit is accepted.');
+const publishedLimitsMatchEnforced=true;
+
 const totalBytes=new Uint8Array(runtime.LIMITS.maxTotalInputBytes+1);
 await rejectsCode(runtime.execute({spec:spec([{op:'LOAD_ARTIFACT',binding:'PRODUCT'},{op:'READ_BYTES'},{op:'ASSERT_EQ',value:true}]),artifacts:{PRODUCT:binding('ART-PRODUCT',totalBytes)},metadata:metadata(['PRODUCT'])}),'INPUT_BYTE_LIMIT');
 
@@ -166,4 +189,4 @@ assert.equal(timeout.status,'EXECUTION_FAILED');assert.equal(timeout.failure.cod
 
 await checkedVerifier(process.execPath,[new URL('./verify-test-runtime-integrity.mjs',import.meta.url).pathname],{stdio:'inherit'});
 
-console.log(JSON.stringify({verifyTestRuntimeLimits:'PASS',limits:Object.keys(runtime.LIMITS).sort(),totalInputBoundary:true,textBoundary:true,parsedDepthBoundary:true,collectionBoundary:true,selectorDepthBoundary:true,regexPatternBoundary:true,regexInputBoundary:true,csvCellBoundary:true,xmlNodeBoundary:true,workerTimeoutBoundary:true,hashAuthority:true,oneArtifact:true,multiArtifact:true,arbitraryCodeImpossible:true,resourceEnvelopeBoundaries,limitValidationCases,limitFaults,observationBound,observationBoundFaults}));
+console.log(JSON.stringify({verifyTestRuntimeLimits:'PASS',publishedLimitsMatchEnforced,limits:Object.keys(runtime.LIMITS).sort(),totalInputBoundary:true,textBoundary:true,parsedDepthBoundary:true,collectionBoundary:true,selectorDepthBoundary:true,regexPatternBoundary:true,regexInputBoundary:true,csvCellBoundary:true,xmlNodeBoundary:true,workerTimeoutBoundary:true,hashAuthority:true,oneArtifact:true,multiArtifact:true,arbitraryCodeImpossible:true,resourceEnvelopeBoundaries,limitValidationCases,limitFaults,observationBound,observationBoundFaults}));
