@@ -430,3 +430,18 @@ Added Tuesday 2026-11-17 (US Central time). A check of all 116 findings against 
 - **Why this note.** The /20 contract text in `workflow-schema.js` (PROJECT_PROJECTION_DERIVATION_CONTRACT) does not describe this rule; this paragraph is its description.
 - **Not tested.** Only a project finished under /19 is covered by a fixture. A project finished under /18 and opened directly by this build has not been tested.
 - **Basis:** P1, P2. D61, D63.
+
+## 2026-11-17: projects saved by an earlier live build
+
+**Native results and test definitions from an earlier live build stay current.** A project saved by a build that has been live must open after an update. A finished project stays finished, and a project keeps its progress wherever the earlier result is what the current build would compute.
+
+- A native test result recorded by the application counts as current when its build identity is the current build or a build listed in `PREVIOUSLY_LIVE_BUILDS` (test-runtime.js), and every other identity field matches exactly.
+- For an earlier build, the definition may use no operation whose meaning changed since that build. For the batch 1/2 build it may read only artifact bindings.
+- A test definition saved under an earlier operation registry is supported only under the same conditions, through `PRIOR_OPERATION_REGISTRIES`.
+- Any other build identity or registry is refused as before. Nothing is taken from project data.
+
+**Release duty.** Every release must do three things before merging:
+
+- add the build identity of the build it replaces to `PREVIOUSLY_LIVE_BUILDS`, with the operations changed since that build;
+- add the replaced operation registry to `PRIOR_OPERATION_REGISTRIES`, when the release changes the current registry;
+- open a project saved by the live build and confirm it is not refused and a finished project stays finished.

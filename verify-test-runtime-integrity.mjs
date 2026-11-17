@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto, createHash} from 'node:crypto';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
-import {verifyTestIrCanonicalOrder,verifyPreviousLiveRegistryCompatibility} from './test-test-ir-canonical-order.mjs';
+import {verifyTestIrCanonicalOrder,verifyPreviousLiveRegistryCompatibility,verifyPreviouslyLiveBuildResults} from './test-test-ir-canonical-order.mjs';
 import {verifyTestIrToleranceAliases} from './test-test-ir-tolerance-aliases.mjs';
 import {verifyTestIrNumericContract} from './test-test-ir-numeric-contract.mjs';
 
@@ -208,10 +208,18 @@ let canonicalObjectOrder;await check('Canonical object order, parser order and r
  // Built-in fault: a runtime that no longer accepts the previously live registry identity must fail the control.
  const runtimeSource=fs.readFileSync(new URL('test-runtime.js',import.meta.url),'utf8'),previousLiveEntry="Object.freeze({operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',";
  assert.equal(runtimeSource.split(previousLiveEntry).length,2,'The previously live registry fault must reach its one owner.');
- const faultContext={console,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,URL,setTimeout,clearTimeout,Date,Math,Promise};faultContext.globalThis=faultContext;createVerifierRuntime(faultContext);
- vm.runInContext(fs.readFileSync(new URL('hash.js',import.meta.url),'utf8'),faultContext,{filename:'hash.js'});vm.runInContext(runtimeSource.replace(previousLiveEntry,"Object.freeze({operationRegistrySha256:'"+'f'.repeat(64)+"',"),faultContext,{filename:'test-runtime.js'});
- await assert.rejects(()=>verifyPreviousLiveRegistryCompatibility(faultContext.closedLoopTestRuntime,value=>{faultContext.canonicalOrderHashJson=JSON.stringify(value);return faultContext.closedLoopHash.sha256Value(vm.runInContext('JSON.parse(canonicalOrderHashJson)',faultContext));}),/PREVIOUS_LIVE_REGISTRY_UNCHANGED_OPERATIONS_ORACLE/,'PREVIOUS_LIVE_REGISTRY_FAULT_ORACLE: a runtime without the previously live registry passed.');
- canonicalObjectOrder.previousLiveRegistryFaultDetected=true;});
+ const faultRuntime=source=>{const faultContext={console,crypto:webcrypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,DataView,URL,setTimeout,clearTimeout,Date,Math,Promise};faultContext.globalThis=faultContext;createVerifierRuntime(faultContext);
+  vm.runInContext(fs.readFileSync(new URL('hash.js',import.meta.url),'utf8'),faultContext,{filename:'hash.js'});vm.runInContext(source,faultContext,{filename:'test-runtime.js'});
+  return [faultContext.closedLoopTestRuntime,value=>{faultContext.canonicalOrderHashJson=JSON.stringify(value);return faultContext.closedLoopHash.sha256Value(vm.runInContext('JSON.parse(canonicalOrderHashJson)',faultContext));}];};
+ await assert.rejects(()=>verifyPreviousLiveRegistryCompatibility(...faultRuntime(runtimeSource.replace(previousLiveEntry,"Object.freeze({operationRegistrySha256:'"+'f'.repeat(64)+"',"))),/PREVIOUS_LIVE_REGISTRY_UNCHANGED_OPERATIONS_ORACLE/,'PREVIOUS_LIVE_REGISTRY_FAULT_ORACLE: a runtime without the previously live registry passed.');
+ canonicalObjectOrder.previousLiveRegistryFaultDetected=true;
+ // Built-in faults: a runtime that drops a listed build, or accepts an unlisted one, must fail the build control.
+ const listedBuild="Object.freeze({runtimeBuildIdentity:'build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',",anyBuild="const build=PREVIOUSLY_LIVE_BUILDS.find(entry=>entry.runtimeBuildIdentity===identity?.runtimeBuildIdentity);";
+ for(const anchor of [listedBuild,anyBuild])assert.equal(runtimeSource.split(anchor).length,2,'A previously live build fault must reach its one owner.');
+ await assert.rejects(()=>verifyPreviouslyLiveBuildResults(...faultRuntime(runtimeSource.replace(listedBuild,"Object.freeze({runtimeBuildIdentity:'build-sha256-"+'f'.repeat(64)+"',"))),/PREVIOUS_LIVE_BUILD_RESULT_ORACLE previous-live-build-unchanged-operations/,'PREVIOUS_LIVE_BUILD_DROPPED_FAULT_ORACLE: a runtime without a listed build passed.');
+ canonicalObjectOrder.previousLiveBuildDroppedFaultDetected=true;
+ await assert.rejects(()=>verifyPreviouslyLiveBuildResults(...faultRuntime(runtimeSource.replace(anyBuild,"const build=PREVIOUSLY_LIVE_BUILDS.find(entry=>entry.runtimeBuildIdentity===identity?.runtimeBuildIdentity)||PREVIOUSLY_LIVE_BUILDS[0];"))),/PREVIOUS_LIVE_BUILD_RESULT_ORACLE previous-live-build-unknown-build/,'PREVIOUS_LIVE_BUILD_UNKNOWN_FAULT_ORACLE: a runtime that accepts an unlisted build passed.');
+ canonicalObjectOrder.unknownBuildFaultDetected=true;});
 const report={canonicalObjectOrder,toleranceAliasEquality,numericContract,verifyTestRuntimeIntegrity:cases.every(item=>item.result==='PASS')?'PASS':'FAIL',runtimeSourceSha256:createHash('sha256').update(fs.readFileSync(new URL('test-runtime.js',import.meta.url))).digest('hex'),cases:cases.length,passed:cases.filter(item=>item.result==='PASS').length,failed:cases.filter(item=>item.result==='FAIL').length,results:cases,verificationObservations};
 const reportPath=process.argv.find(value=>value.startsWith('--integrity-report='))?.slice('--integrity-report='.length);
 if(reportPath)fs.writeFileSync(reportPath,JSON.stringify(report,null,2)+'\n');
