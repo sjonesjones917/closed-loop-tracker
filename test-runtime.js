@@ -39,13 +39,15 @@ const PRIOR_OPERATION_REGISTRIES=Object.freeze([
 // Every earlier deployed build whose application-recorded native results stay current, by the build identity the
 // deployment gives it (build-static-site.mjs: SHA-256 of the deployed bundle). A result runs in test-worker.js, which
 // loads only hash.js and test-runtime.js; the worker bytes must still match exactly, and hash.js has changed only in
-// how it computes the same digests. So a listed build's result is what this build would compute when no operation it
-// declares changed meaning since that build (changedOperations) and, for a build whose input-type failures had another
-// outcome, every binding is an artifact read through LOAD_ARTIFACT. Nothing here comes from project data; any other
-// build identity is refused as before. A release adds the build it replaces here.
+// how it computes the same digests. So a listed build's result is what this build would compute when it completed with
+// a real outcome (a failed execution is re-run, since its failure class can differ between builds), its definition is on
+// an operation registry that build accepted (operationRegistries), no operation it declares changed meaning since that
+// build (changedOperations) and, for the batch 1/2 build, every binding is an artifact read through LOAD_ARTIFACT.
+// Nothing here comes from project data; any other build identity is refused as before. A release adds the build it
+// replaces here. Batch 1/2 is aac97bb6; batch 3 is 63806b68 (the same tree as 21a72521).
 const PREVIOUSLY_LIVE_BUILDS=Object.freeze([
-  Object.freeze({runtimeBuildIdentity:'build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',sourceCommit:'aac97bb6',operationRegistrySha256:'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',changedOperations:PRIOR_OPERATION_REGISTRIES[1].excludedOperations,artifactBindingsOnly:true}),
-  Object.freeze({runtimeBuildIdentity:'build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',sourceCommit:'63806b68',operationRegistrySha256:'790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',changedOperations:Object.freeze([]),artifactBindingsOnly:false})
+  Object.freeze({runtimeBuildIdentity:'build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',operationRegistries:Object.freeze(['aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',PRIOR_OPERATION_REGISTRY_SHA256]),changedOperations:PRIOR_OPERATION_REGISTRIES[1].excludedOperations,artifactBindingsOnly:true}),
+  Object.freeze({runtimeBuildIdentity:'build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',operationRegistries:Object.freeze(['790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',PRIOR_OPERATION_REGISTRY_SHA256]),changedOperations:Object.freeze([]),artifactBindingsOnly:false})
 ]);
 
 /* Centralized implementation limits. These are support-contract limits, not claims
@@ -646,7 +648,8 @@ function unchangedOperationsOnArtifactBindings(spec,bindings,changedOperations,a
 }
 function previouslyLiveBuildResult(test,normalized,identity){
   const build=PREVIOUSLY_LIVE_BUILDS.find(entry=>entry.runtimeBuildIdentity===identity?.runtimeBuildIdentity);
-  return Boolean(build)&&build.runtimeBuildIdentity!==RUNTIME_BUILD_ID&&unchangedOperationsOnArtifactBindings(normalized,field(test,'EXECUTABLE_INPUT_BINDINGS'),build.changedOperations,build.artifactBindingsOnly);
+  const completed=Array.isArray(identity?.executedStepIds)&&identity.executedStepIds.length>0&&identity.selectedResultStepId!==null&&identity.selectedResultStepId!==undefined;
+  return Boolean(build)&&build.runtimeBuildIdentity!==RUNTIME_BUILD_ID&&completed&&build.operationRegistries.includes(normalized.operationRegistrySha256)&&identity.operationRegistrySha256===normalized.operationRegistrySha256&&unchangedOperationsOnArtifactBindings(normalized,field(test,'EXECUTABLE_INPUT_BINDINGS'),build.changedOperations,build.artifactBindingsOnly);
 }
 function priorRegistrySubset(spec,bindings){
   const prior=PRIOR_OPERATION_REGISTRIES.find(entry=>entry.operationRegistrySha256===spec?.operationRegistrySha256);

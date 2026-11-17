@@ -87,8 +87,9 @@ export async function verifyPreviousLiveRegistryCompatibility(runtime,hashValue)
  return cases;
 }
 
-// A result an earlier live build recorded stays current only for a listed build identity, only when no operation it
-// declares changed meaning since that build and, for the batch 1/2 build, only on artifact bindings. Throws when a
+// A result an earlier live build recorded stays current only for a listed build identity, only when it completed with a
+// real outcome on a registry that build accepted, no operation it declares changed meaning since that build and, for the
+// batch 1/2 build, only on artifact bindings. Throws when a
 // listed build is refused or an unlisted one is accepted.
 export async function verifyPreviouslyLiveBuildResults(runtime,hashValue){
  const batch12='build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',batch3='build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',unknown='build-sha256-'+'2'.repeat(64),cases=[];
@@ -99,15 +100,23 @@ export async function verifyPreviouslyLiveBuildResults(runtime,hashValue){
  const counted=test(dag(current,[{stepId:'S001',op:'COUNT',inputs:{value:literal('VERIFIED')}},{stepId:'S002',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S001',output:'count'},expected:literal(8)}}]));
  const canonical=test(dag(current,[{stepId:'S001',op:'LOAD_ARTIFACT',inputs:{binding:{bindingRef:'VALUE'}}},{stepId:'S002',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S001',output:'artifact'},expected:literal(true)}}]),{VALUE:{kind:'CANONICAL_VALUE',canonicalKey:'VALUE'}});
  const NativeWorker=isolatedVerifierWorkerClass(),result=async(definition,canonicalBindings={})=>runtime.executeTest(definition,{},canonicalBindings,{Worker:NativeWorker});
- const results=new Map([[unchanged,await result(unchanged)],[counted,await result(counted)],[canonical,await result(canonical,{VALUE:{value:true}})]]);
+ const retainedPrior='21b4c97a596fecd7ec5dca7788ded488827ef71c0aee3a041f89bd19d0eede00';
+ const priorCounted=test(dag(retainedPrior,[{stepId:'S001',op:'COUNT',inputs:{value:literal('VERIFIED')}},{stepId:'S002',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S001',output:'count'},expected:literal(8)}}]));
+ const currentAssertion=test(dag(current,[{stepId:'S001',op:'ASSERT_EQ',inputs:{actual:literal('VERIFIED'),expected:literal('VERIFIED')}}]));
+ const unreadable=test(dag(previous,[{stepId:'S001',op:'LOAD_ARTIFACT',inputs:{binding:{bindingRef:'PRODUCT'}}},{stepId:'S002',op:'READ_BYTES',inputs:{artifact:{stepRef:'S001',output:'artifact'}}},{stepId:'S003',op:'DECODE_UTF8',inputs:{bytes:{stepRef:'S002',output:'bytes'}}},{stepId:'S004',op:'ASSERT_EQ',inputs:{actual:{stepRef:'S003',output:'text'},expected:literal('VERIFIED')}}]),{PRODUCT:{filename:'result.txt',source:'CURRENT_PRODUCT'}});
+ const results=new Map([[unchanged,await result(unchanged)],[counted,await result(counted)],[canonical,await result(canonical,{VALUE:{value:true}})],[priorCounted,await result(priorCounted)],[currentAssertion,await result(currentAssertion)],[unreadable,await result(unreadable)]]);
+ assert.equal(results.get(unreadable).determination,'UNDETERMINED','PREVIOUS_LIVE_BUILD_FAILED_EXECUTION_SETUP_ORACLE');
  const current_=(definition,build)=>{const recorded={...results.get(definition),runtimeBuildIdentity:build??results.get(definition).runtimeBuildIdentity};const checked=runtime.nativeExecutionIdentity(definition,recorded);return {valid:checked.valid,codes:checked.issues.map(issue=>issue.code+': '+issue.message)};};
- for(const definition of results.keys()){assert.equal(results.get(definition).determination,'SATISFIED');assert.equal(current_(definition).valid,true,'PREVIOUS_LIVE_BUILD_SAME_BUILD_CONTROL_ORACLE '+JSON.stringify(current_(definition).codes));}
+ for(const definition of results.keys()){if(definition!==unreadable)assert.equal(results.get(definition).determination,'SATISFIED');assert.equal(current_(definition).valid,true,'PREVIOUS_LIVE_BUILD_SAME_BUILD_CONTROL_ORACLE '+JSON.stringify(current_(definition).codes));}
  for(const [caseId,definition,build,valid] of [
   ['previous-live-build-unchanged-operations',unchanged,batch12,true],
   ['previous-live-build-batch3-current-registry',counted,batch3,true],
   ['previous-live-build-unknown-build',unchanged,unknown,false],
-  ['previous-live-build-changed-operation',counted,batch12,false],
-  ['previous-live-build-canonical-binding',canonical,batch12,false]
+  ['previous-live-build-changed-operation',priorCounted,batch12,false],
+  ['previous-live-build-canonical-binding',canonical,batch12,false],
+  ['previous-live-build-batch3-canonical-binding',canonical,batch3,true],
+  ['previous-live-build-failed-execution',unreadable,batch12,false],
+  ['previous-live-build-registry-not-in-build',currentAssertion,batch12,false]
  ]){const checked=current_(definition,build);assert.equal(checked.valid,valid,'PREVIOUS_LIVE_BUILD_RESULT_ORACLE '+caseId+' '+JSON.stringify(checked.codes));if(!valid)assert.deepEqual(plain(checked.codes),['NATIVE_EXECUTION_IDENTITY_MISMATCH: runtimeBuildIdentity does not match the accepted definition and loaded runtime.'],'PREVIOUS_LIVE_BUILD_REFUSAL_UNCHANGED_ORACLE '+caseId);cases.push({caseId,runtimeBuildIdentity:build,current:checked.valid});}
  return cases;
 }
