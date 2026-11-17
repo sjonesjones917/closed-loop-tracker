@@ -7,7 +7,7 @@ import {createStageOneIngestionFixture as seed,stageOneResponseEnvelope} from '.
 
 const CURRENT='67a5b2009ac2f05192e6a8c2c7e4d936b09b397018afc32ad098b09b461dcb5f';
 const REFERENCE='dfdc452cb2cd039a4ba32dc5f179e723f75797e34810d8b35035d14a9365cdf3';
-const HASH='e621498af5b581f6a38676dbc423b1898acb1299d2e9fbd7c216b2e7a31dd6a4';
+const HASH='5ca86f5271541a3ea961d36668db4335d2ec7158a242b3f417b073e1d65b2bec';
 const ADMITTED='const envelopeDigestScope=envelope&&rawText.length>=4096?hash.createCanonicalDigestScope(envelope):null;';
 const FORMER='const envelopeDigestScope=envelope?hash.createCanonicalDigestScope(envelope):null;';
 const sha=value=>createHash('sha256').update(value).digest('hex');

@@ -151,6 +151,56 @@ export async function verifyCanonicalArrayImplementationControls(source=fs.readF
  return {checkId:'canonical.array-implementation-objects',passed:true,cases,faults,caseCount:cases.length,synthetic:true,actualBrowser:false,fullNormalProducerClaimed:false,scopeLimit:'Actual canonical APIs reject observable implementation/custom array prototypes with native foreign/null-prototype data and memo fallback guards. Same-engine foreign native prototype recognition; no general Proxy detection, arbitrary foreign plain-object support, store/browser or full-clause claim.'};
 }
 
+// Repeated encoded text reuses its block compression (hash.js sha256TextSpan).
+// Every digest is compared with node:crypto over the same literal text on a
+// first, a second and later computations, so remembered runs are reused while
+// the answers are checked. A changed encoder must still reach the digest. The
+// same source with every fingerprint of one length made equal must stay exact,
+// and with the state comparison or the byte comparison then removed it must
+// give a wrong digest for the named case: those comparisons, not the
+// fingerprint, carry exactness.
+export function verifyRepeatedTextReuse(source=fs.readFileSync('hash.js','utf8'),{detectCounterexamples=true}={}){
+ const strict=(ok,name)=>assert(ok,'REPEATED_TEXT_REUSE_ORACLE: '+name),digest=value=>createHash('sha256').update(value).digest('hex'),cases=[],faults=[];
+ const Encoder=class extends TextEncoder{encode(value){return super.encode(value);}};
+ const context=createVerifierRuntime({TextEncoder:Encoder,TextDecoder,Uint8Array,Uint32Array,ArrayBuffer,DataView,Blob});createVerifierRuntime.loadScript(context,source,{filename:'hash.js:repeated-text'});
+ const h=context.closedLoopHash,line=(seed,length)=>{let out='';for(let i=0;out.length<length;i++)out+=String((i*2654435761+seed)>>>0).padStart(10,'0')+' ';return out.slice(0,length);};
+ const exact=(name,texts,repeats=5)=>{for(let round=0;round<repeats;round++)for(const [label,text]of texts)strict(h.sha256Text(text)===digest(text),name+' '+label+' computation '+(round+1));cases.push({name,texts:texts.length,repeats,passed:true});};
+ const block=line(1,16384);
+ // First, before any other run of 2048 bytes exists: the byte-comparison fault must be caught here.
+ exact('same-length-different-text',[['first',line(6,2048)],['second',line(7,2048)],['third',line(8,2048)]]);
+ exact('repeat-ascii',[['5000',line(2,5000)]]);
+ exact('repeat-multibyte',[['mixed',('Aé中🙂 '+line(3,60)).repeat(300)]]);
+ exact('repeat-three-chunks',[['40000',line(4,40000)]]);
+ exact('lengths-around-a-block',[1023,1024,1025,1087,1088,1089,1151,1152,1153,2047,2048,2049,16383,16384,16385,16447,16448,16449].map(length=>[String(length),line(5,length)]));
+ exact('same-bytes-later-state',[['twice',block+block],['thrice',block+block+block]]);
+ exact('shared-first-chunk',[['tail-a',block+line(9,3000)],['tail-b',block+line(10,3000)]]);
+ exact('interleaved-with-short-text',[['short','abc'],['long',line(11,9000)],['empty','']]);
+ {
+  const text=line(12,3000),value=createVerifierRuntime.loadScript(context,'(text)=>JSON.parse(text)')(JSON.stringify({b:[text,1,null],a:text})),canonical='{"a":'+JSON.stringify(text)+',"b":['+JSON.stringify(text)+',1,null]}';
+  for(let round=0;round<5;round++){strict(h.sha256Value(value)===digest(canonical),'value-digest computation '+(round+1));strict(h.stableStringify(value)===canonical,'value-text computation '+(round+1));}
+  cases.push({name:'repeat-value-digest',repeats:5,passed:true});
+ }
+ {
+  // A digest is of the bytes the encoder returned now, not of bytes remembered for the same text.
+  const text=line(13,6000),healthy=digest(text),flipped=new TextEncoder().encode(text);flipped[0]^=1;const native=Encoder.prototype.encode;
+  for(let round=0;round<4;round++)strict(h.sha256Text(text)===healthy,'changed-encoder healthy '+(round+1));
+  try{Encoder.prototype.encode=function(value){const bytes=new TextEncoder().encode(value);if(bytes.length)bytes[0]^=1;return bytes;};for(let round=0;round<4;round++)strict(h.sha256Text(text)===digest(flipped),'changed-encoder reaches digest '+(round+1));}
+  finally{Encoder.prototype.encode=native;}
+  for(let round=0;round<3;round++)strict(h.sha256Text(text)===healthy,'changed-encoder restored '+(round+1));
+  cases.push({name:'changed-encoder-reaches-digest',passed:true});
+ }
+ if(detectCounterexamples){
+  const fingerprint='fingerprint^=words[i];',state='for(let i=0;i<9;i++)if(entry[i]!==words[i])return false;',bytes='let i=17;const end=17+count;while(i<end&&entry[i]===words[i])i++;';
+  for(const anchor of [fingerprint,state,bytes])strict(source.split(anchor).length===2,'EXACT_FAULT_ANCHOR '+anchor);
+  const colliding=source.replace(fingerprint,''),rejected=(mutant,oracle)=>{let error;try{verifyRepeatedTextReuse(mutant,{detectCounterexamples:false});}catch(caught){error=caught;}return Boolean(error?.message.startsWith('REPEATED_TEXT_REUSE_ORACLE: '+oracle));};
+  // Control: equal fingerprints for every run of one length change nothing, because each reuse is still compared in full.
+  strict(verifyRepeatedTextReuse(colliding,{detectCounterexamples:false}).passed===true,'COLLIDING_FINGERPRINT_CONTROL');cases.push({name:'colliding-fingerprint-stays-exact',passed:true});
+  strict(rejected(colliding.replace(state,'if(entry[0]!==words[0])return false;'),'same-bytes-later-state '),'STATE_COMPARISON_REMOVED_COUNTEREXAMPLE');faults.push({name:'state-comparison-removed-under-equal-fingerprints',oracle:'same-bytes-later-state',detected:true});
+  strict(rejected(colliding.replace(bytes,'const end=17+count;let i=end;'),'same-length-different-text '),'BYTE_COMPARISON_REMOVED_COUNTEREXAMPLE');faults.push({name:'byte-comparison-removed-under-equal-fingerprints',oracle:'same-length-different-text',detected:true});
+ }
+ return {passed:true,cases,faults,caseCount:cases.length,synthetic:true,actualBrowser:false,boundary:'Actual hash.js text digests against node:crypto literals in an isolated synthetic runtime, repeated so remembered runs are reused, with a changed-encoder control and source faults for the two comparisons. No storage, import, browser, performance or release claim.'};
+}
+
 // Whole-subject registered preimages (inclusion [''] with omissions at most one
 // object below the root) are hashed from a private shallow view instead of a
 // canonical text/JSON.parse clone. Differential: every whole-subject kind of the
@@ -500,6 +550,7 @@ verificationObservations.push({checkId:canonicalArrayImplementationObjects.check
 const recordHashDistinction=verifyRecordHashDistinctionControls();
 const importDigestScopes=verifyCanonicalDigestScopeControls();
 const digestScopeNativeFallback=verifyDigestScopeNativeFallback();
+const repeatedTextReuse=verifyRepeatedTextReuse();
 const registeredWholeSubjectViews=verifyRegisteredWholeSubjectViews(undefined,{kinds:[...exactNumberContext.closedLoopHash.hashPreimageRegistry.values()]});
-console.log(JSON.stringify({completeRecordCarrierShapes,canonicalArrayImplementationObjects,canonicalPrefixSuppliers,sourceFamilyRecordHashDistinction,canonicalUtf8ByteObservation,recordHashDistinction,importDigestScopes,digestScopeNativeFallback,registeredWholeSubjectViews,verificationObservations,sha256Vectors:true,canonicalOrdering:true,integerLikeKeyOrdering:true,unicodeScalarOrdering:true,safeIntegerBoundaries:true,ambiguousValuesRejected:24,registeredHashPreimageFailureClosed:true,registeredSetSemantics:true,contentRecordPreimagesRegistered:true,unknownContentHashKindRejected:true,canonicalRecordPreimageRegistered:true,closedLoopIdStable:true,closedLoopIdCollisionChecked:true,sharedBuildIdentity,runtimeScriptCount:runtimeFiles.length,workerSharesBuildIdentity:true,stage04RepeatAttachmentControlAbsent:true}));
+console.log(JSON.stringify({completeRecordCarrierShapes,canonicalArrayImplementationObjects,canonicalPrefixSuppliers,sourceFamilyRecordHashDistinction,canonicalUtf8ByteObservation,recordHashDistinction,importDigestScopes,digestScopeNativeFallback,repeatedTextReuse,registeredWholeSubjectViews,verificationObservations,sha256Vectors:true,canonicalOrdering:true,integerLikeKeyOrdering:true,unicodeScalarOrdering:true,safeIntegerBoundaries:true,ambiguousValuesRejected:24,registeredHashPreimageFailureClosed:true,registeredSetSemantics:true,contentRecordPreimagesRegistered:true,unknownContentHashKindRejected:true,canonicalRecordPreimageRegistered:true,closedLoopIdStable:true,closedLoopIdCollisionChecked:true,sharedBuildIdentity,runtimeScriptCount:runtimeFiles.length,workerSharesBuildIdentity:true,stage04RepeatAttachmentControlAbsent:true}));
 await import('./verify-stage02-primitives.mjs');
