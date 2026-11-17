@@ -575,7 +575,15 @@ function stage04NormativeContextChallengeJourney(rt){
  assert.equal(e.gate(4,blockedTwin).complete,true,'STAGE04_BLOCKED_TWIN_ORACLE: '+e.gate(4,blockedTwin).reasons.join(' | '));
  const blockedChallenged=challenge(blockedDropped,'ACCEPTED');
  assert.equal(e.gate(4,blockedChallenged).complete,true,'STAGE04_BLOCKED_CHALLENGE_COMPLETION_ORACLE: '+e.gate(4,blockedChallenged).reasons.join(' | '));
- return {triggerRecorded:true,challengeRequired:true,acceptedChallengeCompletes:true,negativeFindingReconciles:true,mappedTwinNoChallenge:true,mappedAndContextNoChallenge:true,excludedClassesNoChallenge:true,exactDeliverableByOrigin:true,earlierAcceptanceUnchanged:true,reconciliationRecomputes:true,blockedDispositionChallenged:true,blockedMappedTwinNoChallenge:true};
+ // The challenge instruction names the blocked obligation; without the blocked trigger it carries no such sentence.
+ const blockedId=e.obligationManifest(blockedDropped).items.find(objective).obligationId,blockedSentence=`disposed ${blockedId} as blocked with no requirement: review every blocked disposition as well`;
+ assert.equal(pe.reserveAndBuildPromptRecord(copy(blockedDropped),4,{operation:'DISPOSITION_CHALLENGE'}).prompt.prompt.includes(blockedSentence),true,'STAGE04_BLOCKED_CHALLENGE_PROMPT_ORACLE: the challenge instruction does not name the blocked obligation');
+ assert.equal(pe.reserveAndBuildPromptRecord(copy(dropped),4,{operation:'DISPOSITION_CHALLENGE'}).prompt.prompt.includes('as blocked with no requirement'),false,'STAGE04_BLOCKED_CHALLENGE_PROMPT_CONTROL_ORACLE: an instruction without the blocked trigger changed');
+ // A negative finding on the blocked obligation routes to reconciliation, as for the context case.
+ const blockedRejected=challenge(blockedDropped,'REJECTED');
+ assert.equal(e.gate(4,blockedRejected).complete,false,'STAGE04_BLOCKED_CHALLENGE_FINDING_ORACLE: a negative challenge finding completed Stage 04');
+ assert.equal(e.operationalNextAction(e.clone(blockedRejected),4).operation,'RECONCILE_REQUIREMENTS','STAGE04_BLOCKED_CHALLENGE_FINDING_ORACLE: a negative finding must route to reconciliation');
+ return {triggerRecorded:true,challengeRequired:true,acceptedChallengeCompletes:true,negativeFindingReconciles:true,mappedTwinNoChallenge:true,mappedAndContextNoChallenge:true,excludedClassesNoChallenge:true,exactDeliverableByOrigin:true,earlierAcceptanceUnchanged:true,reconciliationRecomputes:true,blockedDispositionChallenged:true,blockedMappedTwinNoChallenge:true,blockedChallengeNamed:true,blockedNegativeFindingReconciles:true};
 }
 const stage04NormativeContextChallenge=stage04NormativeContextChallengeJourney(runtime);
 // Detecting controls: the same journey against the actual sources with one decision removed or reverted, in an isolated context.
@@ -588,6 +596,7 @@ for(const [name,file,before,after,oracle]of [
  ['context-replaced-version-read','workflow-engine.js',"const accounting=evaluateObligationAccounting(view),","const accounting=evaluateObligationAccounting(project),",/STAGE04_CONTEXT_RECONCILE_ORACLE/],
  ['blocked-trigger-not-observed','workflow-engine.js',"if(number===4&&stage04NormativeObligationRetainedAsContext(project,scope,'blocked'))triggers.push('NORMATIVE_OBLIGATION_BLOCKED');",'',/STAGE04_BLOCKED_TRIGGER_RECORD_ORACLE/],
  ['blocked-trigger-not-challenged','workflow-engine.js',"if(n===4&&author&&safe(author.omissionChallengeTriggers).includes('NORMATIVE_OBLIGATION_BLOCKED'))requested.add('DISPOSITION_CHALLENGE');",'',/STAGE04_BLOCKED_CHALLENGE_REQUIRED_ORACLE/],
+ ['blocked-challenge-not-named','prompt-engine.js',"if(!(author?.omissionChallengeTriggers||[]).includes('NORMATIVE_OBLIGATION_BLOCKED'))return '';","return '';",/STAGE04_BLOCKED_CHALLENGE_PROMPT_ORACLE/],
  ['context-class-ignored','workflow-engine.js',"STAGE01_CAPTURED_HUMAN_AUTHORITY:item=>['REQUIREMENT','CONSTRAINT','PROHIBITION','REQUESTED_OUTPUT','ACCEPTANCE_CONDITION','DECISION'].includes(item.classification)","STAGE01_CAPTURED_HUMAN_AUTHORITY:()=>true",/STAGE04_CONTEXT_CLASS_ORACLE/]
 ]){
  const context=createVerifierRuntime({TextEncoder,TextDecoder,Event:class Event{constructor(type){this.type=type;}},dispatchEvent:()=>true});
