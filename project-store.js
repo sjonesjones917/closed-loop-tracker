@@ -1977,7 +1977,12 @@ function legacyJobPointerProjection(project,{verifyDerived=true,verifyProjection
 async function migrateJobPointerProjection(prior,{project:next,repairs,projectionActivation=false,requiresProjectionActivation=false,varianceActivation=false,historyLabel=null},verifiedRead){
   if(requiresProjectionActivation&&!projectionActivation)throw storageError('Authenticated historical pointer repair requires explicit current projection activation.','PROJECT_INTEGRITY_FAILED');
   const engine=globalThis.closedLoopWorkflowEngine,archivedDefaults=archiveUnacceptedAgentJobDefaults(next,{sourceProjectSha256:prior.projectSha256});delete next.projectSha256;next.revision=Number(prior.revision)+1;
-  await observeProjectArtifactCustody(next);engine.reconcileReservationRevisions(next);if(repairs.length)engine.addHistory(next,'JOB_POINTER_PROJECTION_REPAIRED',{sourceProjectSha256:prior.projectSha256,repairs});if(projectionActivation)recordProjectionActivation(next,prior.projectSha256);if(varianceActivation)activateLegacyExpectedVarianceContracts(next,prior.projectSha256);engine.recalculate(next);assertProjectIntegrity(next,{prior});
+  await observeProjectArtifactCustody(next);
+  // An activation alone (the projection contract changing on open, nothing else) keeps each instruction that was exported,
+  // or whose reply was staged, at the prior revision current, and records that on its activation event; every other write
+  // expires it as before.
+  const keptOperationReservationIds=projectionActivation&&!repairs.length&&!archivedDefaults&&!varianceActivation?(next.projectData.operationReservations||[]).filter(row=>!row.invalidatedBy&&['EXPORTED','RESPONSE_STAGED'].includes(String(engine.recordValue(row,'STATUS')))&&Number(engine.recordValue(row,'RESERVATION_REVISION'))===Number(prior.revision)).map(row=>engine.recordId(row,'operationReservations')):[];
+  engine.reconcileReservationRevisions(next,{keep:new Set(keptOperationReservationIds)});if(repairs.length)engine.addHistory(next,'JOB_POINTER_PROJECTION_REPAIRED',{sourceProjectSha256:prior.projectSha256,repairs});if(projectionActivation)recordProjectionActivation(next,prior.projectSha256,keptOperationReservationIds.length?{previousRevision:Number(prior.revision),revision:next.revision,keptOperationReservationIds}:null);if(varianceActivation)activateLegacyExpectedVarianceContracts(next,prior.projectSha256);engine.recalculate(next);assertProjectIntegrity(next,{prior});
   const {projectSha256:digest,workSha256}=historyProjectDigests(next),integrity=verifiedProjectIntegrity(next,digest),preparedProof={read:verifiedRead,integrity,digest};
   const preparedHistory=await prepareHistoryCommit(next,prior,{label:historyLabel||(repairs.length?'Application identities repaired':varianceActivation?'Expected variance contracts established':projectionActivation?'Current projection provenance established':'Unaccepted Job defaults archived'),preserveActiveView:true,verifiedRead,verifiedDigests:[[next,digest,workSha256]],verifiedIntegrity:[verifiedRead,integrity]});
   fault('before-project-transaction');const tx=await openTransaction([PROJECTS,META],'readwrite');
@@ -2026,9 +2031,9 @@ function archiveLegacySourceApplicability(project,sourceProjectSha256){
  for(const carrier of ['agentData','acceptedData'])if(stage?.[carrier])delete stage[carrier][field];
  return true;
 }
-function recordProjectionActivation(project,sourceProjectSha256){
+function recordProjectionActivation(project,sourceProjectSha256,keptReservations=null){
  archiveLegacySourceApplicability(project,sourceProjectSha256);
- globalThis.closedLoopWorkflowEngine.addHistory(project,'APPLICATION_PROJECTION_DERIVATION_ACTIVATED',{sourceProjectSha256,previousDerivationId:project.projectData.applicationProjection?.receipt?.derivationId||null,derivationId:globalThis.closedLoopWorkflowSchema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id,historicalProvenanceClaimed:false});
+ globalThis.closedLoopWorkflowEngine.addHistory(project,'APPLICATION_PROJECTION_DERIVATION_ACTIVATED',{sourceProjectSha256,previousDerivationId:project.projectData.applicationProjection?.receipt?.derivationId||null,derivationId:globalThis.closedLoopWorkflowSchema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id,historicalProvenanceClaimed:false,...(keptReservations||{})});
 }
 function legacyExpectedVarianceSources(project){return globalThis.closedLoopWorkflowEngine.legacyExpectedVarianceSources(project);}
 function activateLegacyExpectedVarianceContracts(project,sourceProjectSha256){
