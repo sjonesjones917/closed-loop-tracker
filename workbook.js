@@ -369,9 +369,7 @@ const STAGE_OWNERSHIP=Object.freeze({
   "18": {
     "human": [],
     "humanDecision": [],
-    "agent": [
-      "RETURN_STAGE_FOR_EACH_FAILURE"
-    ],
+    "agent": [],
     "application": [
       "ITERATION_ID",
       "REGRESSION_TEST_SUCCESS",
@@ -391,6 +389,7 @@ const STAGE_OWNERSHIP=Object.freeze({
       "UNEXPLAINED_CORRECTNESS_AFFECTING_EXECUTION_VARIANCE",
       "ALL_CONDITIONS_SIMULTANEOUSLY_TRUE",
       "FAILED_CONDITIONS",
+      "RETURN_STAGE_FOR_EACH_FAILURE",
       "STAGE_DECISION",
       "DECISION_EVIDENCE"
     ]
@@ -425,9 +424,7 @@ const STAGE_OWNERSHIP=Object.freeze({
     "humanDecision": [
       "BASELINE_OWNER"
     ],
-    "agent": [
-      "BASELINE_PACKAGE_SEPARATED_FROM_WORKING_FILES"
-    ],
+    "agent": [],
     "application": [
       "BASELINE_ID",
       "SUPPORTING_CONFIRMATION_ITERATION",
@@ -438,6 +435,7 @@ const STAGE_OWNERSHIP=Object.freeze({
       "ALL_APPROVED_COMPONENTS_PRESENT",
       "ALL_IMMUTABLE_FILES_HASHED",
       "ANY_CHANGED_COMPONENT_RETAINS_BASELINE_STATUS",
+      "BASELINE_PACKAGE_SEPARATED_FROM_WORKING_FILES",
       "STAGE_DECISION",
       "DECISION_EVIDENCE"
     ]
@@ -678,9 +676,6 @@ const STAGE_OWNERSHIP=Object.freeze({
     "human": [],
     "humanDecision": [],
     "agent": [
-      "REGISTRY_STORAGE_LOCATION",
-      "REGISTRY_RETENTION_RULE",
-      "REGISTRY_HASH_OR_INTEGRITY_EVIDENCE",
       "CONTROLLING_EVIDENCE"
     ],
     "application": [
@@ -701,6 +696,9 @@ const STAGE_OWNERSHIP=Object.freeze({
       "TOTAL_RETIRED_REGRESSION_TESTS",
       "DEFECT_RECORDS_MISSING_REQUIRED_FIELDS",
       "CONFIRMED_DEFECTS_MISSING_REGRESSION_TESTS",
+      "REGISTRY_STORAGE_LOCATION",
+      "REGISTRY_RETENTION_RULE",
+      "REGISTRY_HASH_OR_INTEGRITY_EVIDENCE",
       "FINAL_REGISTRY_DETERMINATION"
     ]
   }

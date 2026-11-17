@@ -133,6 +133,22 @@ const storedFormerCurrent=(r,former)=>{const p=r.copy(former.p),record=r.engine.
  assert.deepEqual(former.pairs,[['ARTIFACT-AAA','alpha.txt'],['ARTIFACT-ZZZ','zeta.txt']],'TERMINAL_FILENAME_ORDER_INTENDED_FAULT_ORACLE: the former separately sorted filenames were not reproduced as misaligned.');
  assert.equal(storedFormerCurrent(restoredOwner,former),true,'TERMINAL_STORED_FILENAME_ORDER_ORACLE: a delivery record stored with the former filename order is no longer current.');
  assert.equal(storedFormerCurrent(runtime(storedFormerRefusedSource),former),false,'TERMINAL_STORED_FILENAME_ORDER_INTENDED_FAULT_ORACLE: refusing the former order was not detected.');
+ // Stages 18, 20 and 30 fill five application-owned summary fields from values the application already holds, and the
+ // baseline is never claimed separate from working files unless every baseline file is a checked stored copy. Removing a
+ // derivation or claiming separation without that check must be caught.
+ const returnStageOf={MANDATORY_REQUIREMENT_COVERAGE:6,MANDATORY_VERIFICATION_COVERAGE:12,REGRESSION_TEST_SUCCESS:15,CRITICAL_DEFECTS:14,MAJOR_DEFECTS:14,MANDATORY_PROPOSITION_REFUTATION:14,MANDATORY_UNRESOLVED_UNKNOWNS:5,KNOWN_CORRECTNESS_AFFECTING_CONTRADICTIONS:13,KNOWN_CORRECTNESS_AFFECTING_AMBIGUITIES:13,UNEXPLAINED_CORRECTNESS_AFFECTING_EXECUTION_VARIANCE:13};
+ const summaryFields=(r,project)=>{const summary={};for(const stage of [18,20,30])Object.assign(summary,JSON.parse(JSON.stringify(r.engine.deriveStageData(r.copy(project),stage))));return summary;};
+ const summaryHolds=(r,summary)=>Array.isArray(summary.FAILED_CONDITIONS)&&summary.FAILED_CONDITIONS.length>0&&summary.RETURN_STAGE_FOR_EACH_FAILURE===summary.FAILED_CONDITIONS.map(condition=>condition+': Stage '+String(returnStageOf[condition]).padStart(2,'0')).join('; ')&&Array.isArray(summary.BASELINE_FILE_RECORDS)&&summary.BASELINE_FILE_RECORDS.length===0&&summary.BASELINE_PACKAGE_SEPARATED_FROM_WORKING_FILES==='UNKNOWN'&&summary.REGISTRY_HASH_OR_INTEGRITY_EVIDENCE===r.engine.registryIntegrity(r.copy(filenameProject)).hash&&/IndexedDB/.test(summary.REGISTRY_STORAGE_LOCATION)&&/append-only/.test(summary.REGISTRY_RETENTION_RULE);
+ assert.equal(summaryHolds(restoredOwner,summaryFields(restoredOwner,filenameProject)),true,'FINAL_STAGE_SUMMARY_FIELDS_ORACLE: a Stage 18, 20 or 30 summary field is blank, wrong or claims an unchecked separation.');
+ const summaryProducers=Object.fromEntries(['STAGE.18.RETURN_STAGE_FOR_EACH_FAILURE','STAGE.20.BASELINE_PACKAGE_SEPARATED_FROM_WORKING_FILES','STAGE.30.REGISTRY_STORAGE_LOCATION','STAGE.30.REGISTRY_RETENTION_RULE','STAGE.30.REGISTRY_HASH_OR_INTEGRITY_EVIDENCE','STAGE.30.CONTROLLING_EVIDENCE'].map(key=>[key,restoredOwner.schema.FIELD_REGISTRY[key]?.producer]));
+ assert.deepEqual(summaryProducers,{'STAGE.18.RETURN_STAGE_FOR_EACH_FAILURE':'APPLICATION','STAGE.20.BASELINE_PACKAGE_SEPARATED_FROM_WORKING_FILES':'APPLICATION','STAGE.30.REGISTRY_STORAGE_LOCATION':'APPLICATION','STAGE.30.REGISTRY_RETENTION_RULE':'APPLICATION','STAGE.30.REGISTRY_HASH_OR_INTEGRITY_EVIDENCE':'APPLICATION','STAGE.30.CONTROLLING_EVIDENCE':'AGENT'},'FINAL_STAGE_SUMMARY_FIELD_OWNER_ORACLE');
+ const returnStageAnchor='FAILED_CONDITIONS:failed,RETURN_STAGE_FOR_EACH_FAILURE:',separationAnchor="String(x.sha256).toLowerCase();})?'YES':'UNKNOWN'});break;}";
+ for(const [name,anchor] of Object.entries({returnStageAnchor,separationAnchor}))assert.equal(workflowSource.split(anchor).length-1,1,`${name} must identify one production boundary.`);
+ const summaryMutant=runtime(workflowSource.replace(returnStageAnchor,'FAILED_CONDITIONS:failed,RETURN_STAGE_REMOVED:').replace(separationAnchor,"String(x.sha256).toLowerCase();})?'YES':'YES'});break;}"));
+ const mutantSummary=summaryFields(summaryMutant,filenameProject);
+ assert.equal(summaryHolds(restoredOwner,mutantSummary),false,'FINAL_STAGE_SUMMARY_FIELDS_INTENDED_FAULT_ORACLE');
+ assert.equal(mutantSummary.RETURN_STAGE_FOR_EACH_FAILURE,undefined,'FINAL_STAGE_SUMMARY_FIELDS_INTENDED_FAULT_ORACLE: the removed Stage 18 derivation was not reproduced.');
+ assert.equal(mutantSummary.BASELINE_PACKAGE_SEPARATED_FROM_WORKING_FILES,'YES','FINAL_STAGE_SUMMARY_FIELDS_INTENDED_FAULT_ORACLE: the unchecked separation claim was not reproduced.');
 }
 
 console.log(JSON.stringify({schema:'terminal-cycle-owning-control/1',checks:[
