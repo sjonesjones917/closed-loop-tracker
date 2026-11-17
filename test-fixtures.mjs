@@ -227,7 +227,7 @@ export function stage04AcceptanceFixture(runtime,jobId='JOB-BROWSER-PROOF-PERSIS
 // realms. Keep its bounded dependency list beside its owner, not at each caller.
 // Optional Stage 4 accumulation/response builders remain explicit at call sites.
 export function stage04AcceptanceFixtureSource(){
-  return [scalarFor,recordProposal,evidence,acceptPrerequisite,stage01AcceptanceFixture,boundedSearchProposal,registerFixtureSourceSearchCapability,stage02AcceptanceFixture,stage04AcceptanceFixture].map(fn=>fn.toString()).join('\n');
+  return [scalarFor,recordProposal,evidence,acceptPrerequisite,stage01AcceptanceFixture,boundedSearchProposal,registerFixtureSourceSearchCapability,stage02AcceptanceFixture,stage04AcceptanceFixture,stage04DispositionChallengeRecords,acceptStage04DispositionChallenge].map(fn=>fn.toString()).join('\n');
 }
 
 export function stage04AcceptanceEnvelope(runtime,p,pr){
@@ -236,6 +236,16 @@ export function stage04AcceptanceEnvelope(runtime,p,pr){
   const records={requirements:[recordProposal(schema,'requirements',{tempKey:'req',overrides:{OBLIGATION:target.text,REQUIREMENT_TYPE:'FUNCTIONAL',MANDATORY_OPTIONAL_STATUS:'MANDATORY',USER_INPUT_RELATIONSHIP:target.obligationId,APPLICABILITY:'APPLICABLE',OBSERVABLE_SATISFACTION_CONDITION:'Required content is present.',INTENDED_VERIFICATION_METHOD:'DETERMINISTIC_AND_INDEPENDENT_CONTENT_REVIEW',EXPECTED_EVIDENCE:'Canonical verification evidence',FAILURE_CONDITION:'Required content absent',SEVERITY:'MAJOR'}})],propositions:[recordProposal(schema,'propositions',{tempKey:'prop',relationships:{REQUIREMENT_ID:{tempKey:'req'}},overrides:{PROPOSITION_TEXT:target.text,SUBJECT_AND_SCOPE_DESCRIPTION:'The current checklist and requirement scope.',SATISFACTION_MEANING:'The required verified content is present.',FAILURE_MEANING:'The required verified content is absent.'}})]};
   const stageEvidence=[evidence('stage-4'),...manifest.items.filter(item=>item.obligationId!==target.obligationId).map((item,i)=>({temporaryKey:`context-${i}`,kind:'OBLIGATION_DISPOSITION',description:'Preserved fixture context',authorityType:'AGENT_CLAIM',location:'Stage 04 obligation accounting',content:JSON.stringify({obligationId:item.obligationId,disposition:'retained nonnormative context',reason:'Preserved descriptive context for this checklist fixture.'})}))];
   return {schema:schema.RESPONSE_SCHEMA,contractProfileId:schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:4,operation:pr.operation,promptIdentity:{instructionId:pr.instructionId,bodySha256:pr.bodySha256,contractSha256:pr.contractSha256,contextSignature:pr.contextSignature},...(pr.transportBindingRequired?{packageId:pr.packageId,operationReservationId:pr.operationReservationId,challengeNonce:pr.challengeNonce}:{}),scope:pr.scope,responseType:'DATA_PROPOSAL',humanInputRequests:[],stageData:{},records,evidence:stageEvidence,unresolved:[],warnings:[],attachments:[]};
+}
+
+// Specification 9.6: this shared accounting keeps statements the Stage 01 capture classed REQUIREMENT (the job title and
+// objective) and the accepted exact deliverable as retained context, so Stage 04 asks for the independent
+// DISPOSITION_CHALLENGE. This is the agent reply that answers it; it adds no human step.
+export function stage04DispositionChallengeRecords(schema){
+  return {semanticChallenges:[recordProposal(schema,'semanticChallenges',{tempKey:'independent-disposition-review',overrides:{FINDINGS:'Each statement retained as context is descriptive or carried by the accepted checklist requirement; no obligation is lost.',DISPOSITION:'ACCEPTED',REASONING:'The independent reviewer compared every authored disposition with the exact supplied statements and the accepted requirement.'}})]};
+}
+export function acceptStage04DispositionChallenge(runtime,project){
+  return acceptPrerequisite(runtime,project,4,{operation:'DISPOSITION_CHALLENGE',records:stage04DispositionChallengeRecords(runtime.schema)}).project;
 }
 
 // Accumulate real failed-response and replacement-instruction records. The first

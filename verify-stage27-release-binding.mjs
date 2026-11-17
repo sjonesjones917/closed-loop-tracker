@@ -4,11 +4,13 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {reservedReleasePrerequisiteFixture,acceptReservedSemanticFixture,reviewReleaseAuditsFixture,assertReleaseSemanticPrerequisites} from './test-release-semantic-fixture.mjs';
+import {recordProposal,evidence} from './test-fixtures.mjs';
 
 if(!globalThis.crypto)Object.defineProperty(globalThis,'crypto',{value:webcrypto,configurable:true});
 if(!globalThis.Event)globalThis.Event=class Event{constructor(type){this.type=type;}};
 if(!globalThis.dispatchEvent)globalThis.dispatchEvent=()=>true;
-for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'])createVerifierRuntime.loadScript(globalThis,fs.readFileSync(file,'utf8'),{filename:file});
+const runtimeFiles=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'];
+for(const file of runtimeFiles)createVerifierRuntime.loadScript(globalThis,fs.readFileSync(file,'utf8'),{filename:file});
 
 const core=globalThis.closedLoopCore;
 const engine=globalThis.closedLoopWorkflowEngine;
@@ -173,4 +175,108 @@ for(const normativeClass of ['MANDATORY','CONDITIONAL','UNKNOWN']){
  releaseProofShapeCases.push({caseId:'RELEASE-PROOF-DECLARATION-'+normativeClass,result:'PASS',affirmativeEvidence:false});
 }
 
-console.log(JSON.stringify({stage27ReleaseBinding:'PASS',releaseProofShapeCases,invalidFixtures:2,repairedFixtures:2,releasePrecedence:'PASS',idempotency:'PASS',optionalAdvisoryNonGating:'PASS',truthfulOperatorText:'PASS',applicationOwnedActionText:'PASS',structuredActionPurity:'PASS',registeredDerivationReceipt:'PASS',selectedCanonicalSourceIdentity:'PASS',missingReceiptRejected:'PASS',historyOnlyChangeCurrent:'PASS',sameAggregateSourceChangeStale:'PASS',derivationCases:['registered-contract-and-selected-audits','missing-receipt','history-only-stability','same-aggregate-source-change'],digest:hash.sha256Value('stage27-release-binding-v6')}));
+// Stage 27 ADVISORY_REVIEW is optional and non-gating, so it accepts only a
+// DATA_PROPOSAL. A BLOCKED, HUMAN_INPUT_REQUIRED or EXECUTION_FAILED reply is
+// refused before the operator can accept it and creates no blocker, question
+// or execution failure; every other external operation keeps all four types.
+const ADVISORY_RESPONSE_TYPE_MESSAGE=type=>`Response type ${type} is not permitted for Stage 27 ADVISORY_REVIEW; it is optional and non-gating and accepts only DATA_PROPOSAL. Record concerns in releaseGateReviews.`;
+function advisoryEnvelope(rt,p,responseType){
+  const {prompt}=rt.prompts.reserveAndBuildPromptRecord(p,27,{operation:'ADVISORY_REVIEW'});
+  const envelope={schema:rt.schema.RESPONSE_SCHEMA,contractProfileId:rt.schema.CONTRACT_PROFILE_ID,jobId:p.job.JOB_ID,stage:27,operation:'ADVISORY_REVIEW',promptIdentity:{instructionId:prompt.instructionId,bodySha256:prompt.bodySha256,contractSha256:prompt.contractSha256,contextSignature:prompt.contextSignature},packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce,scope:prompt.scope,responseType,humanInputRequests:[],stageData:{},records:{},evidence:[evidence('stage27-advisory-review')],unresolved:[],warnings:[],attachments:[]};
+  if(responseType==='DATA_PROPOSAL')envelope.records={releaseGateReviews:[recordProposal(rt.schema,'releaseGateReviews',{tempKey:'advisory'})]};
+  if(responseType==='BLOCKED')envelope.unresolved=[{temporaryKey:'blocked',kind:'MISSING_EVIDENCE',description:'Release evidence looks incomplete.',whyBlocking:'The advisory reviewer saw missing evidence.',affectedStageFields:[],affectedRecords:[],blocking:true}];
+  if(responseType==='EXECUTION_FAILED')envelope.unresolved=[{temporaryKey:'failed',kind:'TOOL_FAILURE',description:'The review tool failed.',whyBlocking:'No review could run.',affectedStageFields:[],affectedRecords:[],blocking:true}];
+  if(responseType==='HUMAN_INPUT_REQUIRED')envelope.humanInputRequests=[{temporaryKey:'q',question:'Should the release wait?',whyRequired:'The advisory reviewer wants an owner decision.',answerType:'TEXT',affectedStageFields:[],affectedRecords:[],allowedValues:[],blocking:true}];
+  return {prompt,prepared:rt.ingestion.prepare(p,{stage:27,text:JSON.stringify(envelope),promptRecord:prompt,transport:{packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce}})};
+}
+const releaseState=p=>{const q=engine.clone(p),{checkedAt:_checkedAt,...gate}=engine.gate(27,q),metrics=engine.releaseMetrics(q);return hash.stableStringify({gate,determination:metrics.determination,blockerIds:metrics.blockerIds,openBlockers:engine.openBlockers(q,27).map(row=>engine.recordId(row,'blockers'))});};
+const advisoryResponseTypeCases=[];
+{
+  const op=schema.STAGE_OPERATION_REGISTRY['27:ADVISORY_REVIEW'];
+  assert.deepEqual([...op.responseTypes],['DATA_PROPOSAL'],'ADVISORY_RESPONSE_TYPE_REGISTRY_ORACLE');
+  assert.deepEqual([...schema.operationContract(27,'ADVISORY_REVIEW').responseTypes],['DATA_PROPOSAL'],'ADVISORY_RESPONSE_TYPE_CONTRACT_ORACLE');
+  const others=Object.entries(schema.STAGE_OPERATION_REGISTRY).filter(([key,item])=>item.acceptsExternalResponse&&key!=='27:ADVISORY_REVIEW');
+  assert(others.length>0,'ADVISORY_RESPONSE_TYPE_POPULATION_ORACLE');
+  for(const [key,item]of others){
+    assert.deepEqual([...item.responseTypes],[...schema.RESPONSE_TYPES],`External operation ${key} lost a permitted response type.`);
+    const [stage,operation]=key.split(':');assert.deepEqual([...prompts.responseContractDescriptor(Number(stage),operation).responseTypes],[...schema.RESPONSE_TYPES],`Published contract for ${key} lost a permitted response type.`);
+  }
+  assert.deepEqual([...prompts.responseContractDescriptor(27,'ADVISORY_REVIEW').responseTypes],['DATA_PROPOSAL'],'ADVISORY_PUBLISHED_RESPONSE_TYPE_ORACLE');
+  const base=reservedReleasePrerequisiteFixture(runtime,'JOB-STAGE27-ADVISORY-RESPONSE-TYPES');
+  const {prompt:advisoryPrompt}=advisoryEnvelope(runtime,engine.clone(base),'DATA_PROPOSAL');
+  assert(advisoryPrompt.prompt.includes('Return DATA_PROPOSAL only; record concerns, missing evidence or blockers in releaseGateReviews'),'ADVISORY_INSTRUCTION_RESPONSE_TYPE_ORACLE');
+  assert.equal(advisoryPrompt.promptEngineVersion,'closed-loop-prompt-engine/instruction-wording-20261116','The Stage 27 advisory instruction changed without a new prompt generation step.');
+  // Control: the same reply refused by the existing response-type check.
+  const control=advisoryEnvelope(runtime,engine.clone(base),'NOT_A_RESPONSE_TYPE').prepared;
+  assert.deepEqual(control.validation.issues.map(item=>item.code),['INVALID_RESPONSE_TYPE'],'ADVISORY_REFUSAL_CONTROL_ORACLE');
+  const before=releaseState(control.project);
+  for(const responseType of ['BLOCKED','HUMAN_INPUT_REQUIRED','EXECUTION_FAILED']){
+    const p=engine.clone(base),counts=q=>['blockers','questions','executionFailures','acceptedChanges','responseProposals'].map(name=>(q.projectData[name]||[]).length).join(',');
+    const prior=counts(p),{prepared}=advisoryEnvelope(runtime,p,responseType);
+    assert.equal(prepared.validation.valid,false,`Stage 27 advisory ${responseType} was admitted.`);
+    assert.deepEqual(prepared.validation.issues.map(item=>[item.code,item.path,item.message]),[['INVALID_RESPONSE_TYPE','/responseType',ADVISORY_RESPONSE_TYPE_MESSAGE(responseType)]],`Stage 27 advisory ${responseType} refusal changed.`);
+    assert.equal(prepared.proposal?.status==='PENDING_OPERATOR_REVIEW',false,`Stage 27 advisory ${responseType} became acceptable.`);
+    const after=prepared.project||p;
+    assert.equal(engine.openBlockers(after,27).length,engine.openBlockers(base,27).length,`Stage 27 advisory ${responseType} created a blocker.`);
+    assert.equal(counts(after).split(',').slice(0,4).join(','),prior.split(',').slice(0,4).join(','),`Stage 27 advisory ${responseType} created a blocker, question, failure or accepted change.`);
+    assert.equal(releaseState(after),before,`Stage 27 advisory ${responseType} changed the gate or release determination.`);
+    advisoryResponseTypeCases.push({caseId:'ADVISORY-REFUSED-'+responseType,result:'PASS'});
+  }
+  {
+    const p=engine.clone(base),{prepared}=advisoryEnvelope(runtime,p,'DATA_PROPOSAL');
+    assert.equal(prepared.validation.valid,true,'ADVISORY_DATA_PROPOSAL_ORACLE: '+JSON.stringify(prepared.validation.issues));
+    const committed=ingestion.commit(prepared.project,prepared.proposal.proposalId,{replacementConfirmation:ingestion.acceptanceImpact(prepared.project,prepared.proposal.proposalId)});
+    assert.equal(committed.acceptedChange.responseType,'DATA_PROPOSAL');
+    assert.equal(engine.releaseBinding(engine.clone(committed.project)).evidenceDigest,engine.releaseBinding(engine.clone(prepared.project)).evidenceDigest,'An accepted advisory review changed the release binding.');
+    assert.deepEqual(JSON.parse(releaseState(committed.project)).blockerIds,JSON.parse(before).blockerIds,'An accepted advisory review changed release blockers.');
+    advisoryResponseTypeCases.push({caseId:'ADVISORY-DATA-PROPOSAL-ACCEPTED',result:'PASS'});
+  }
+  {
+    // A BLOCKED advisory proposal stored by a build without this refusal is
+    // revalidated at acceptance and fails as a stale proposal.
+    const removed="  else if(stageNumber===27&&expectedOperation==='ADVISORY_REVIEW'&&!safe(operationContract?.responseTypes).includes(envelope.responseType))";
+    const source=fs.readFileSync('response-ingestion.js','utf8');assert.equal(source.split(removed).length,2,'ADVISORY_PRIOR_BUILD_FIXTURE_ORACLE');
+    const prior=createVerifierRuntime.withNativeGlobal({crypto:globalThis.crypto,Event:globalThis.Event,dispatchEvent:()=>true,console,setTimeout,clearTimeout,queueMicrotask,TextEncoder,TextDecoder});
+    for(const file of runtimeFiles)createVerifierRuntime.loadScript(prior,file==='response-ingestion.js'?source.replace(removed,'  else if(false)'):fs.readFileSync(file,'utf8'),{filename:file});
+    const priorRuntime={core:prior.closedLoopCore,engine:prior.closedLoopWorkflowEngine,schema:prior.closedLoopWorkflowSchema,prompts:prior.closedLoopPromptEngine,ingestion:prior.closedLoopResponseIngestion};
+    const p=priorRuntime.engine.clone(base),{prepared}=advisoryEnvelope(priorRuntime,p,'BLOCKED');
+    assert.equal(prepared.validation.valid,true,'ADVISORY_PRIOR_BUILD_PENDING_ORACLE: '+JSON.stringify(prepared.validation.issues));
+    const stored=JSON.parse(JSON.stringify(prepared.project)),storedBefore=releaseState(stored);
+    assert.throws(()=>ingestion.commit(stored,prepared.proposal.proposalId,{replacementConfirmation:ingestion.acceptanceImpact(stored,prepared.proposal.proposalId)}),error=>error.code==='STALE_PROPOSAL'&&safe(error.issues).some(item=>item.code==='INVALID_RESPONSE_TYPE'),'A stored advisory BLOCKED proposal was accepted.');
+    assert.equal(engine.openBlockers(stored,27).length,engine.openBlockers(base,27).length,'A refused stored advisory proposal created a blocker.');
+    assert.equal(releaseState(stored),storedBefore,'A refused stored advisory proposal changed the release state.');
+    advisoryResponseTypeCases.push({caseId:'ADVISORY-STORED-BLOCKED-STALE',result:'PASS'});
+  }
+  {
+    // The generated advisory prompt and its published contract name no reply
+    // type the ingestion refuses: every rule follows the operation's own list.
+    // Only the release-state sentence may use the word BLOCKED, as a state.
+    const refusedNames=rt=>{
+      const p=rt.engine.clone(base),{prompt}=rt.prompts.reserveAndBuildPromptRecord(p,27,{operation:'ADVISORY_REVIEW'}),descriptor=rt.prompts.responseContractDescriptor(27,'ADVISORY_REVIEW'),permitted=[...rt.schema.operationContract(27,'ADVISORY_REVIEW').responseTypes];
+      const text=(JSON.stringify(prompt)+JSON.stringify(descriptor)).split('ACCEPTED, REJECTED, or BLOCKED release result').join(''),refused=value=>rt.schema.RESPONSE_TYPES.filter(type=>!permitted.includes(type)&&new RegExp('\\b'+type+'\\b').test(value));
+      // The download package's action contracts come from the shared handoff policy.
+      const policy=rt.engine.handoffActionPolicy(p,prompt),actionText=JSON.stringify(policy.actionContracts)+JSON.stringify(policy.instruction);
+      return {permitted:[...permitted],ruleTypes:[...Object.keys(descriptor.envelope?.responseTypeRules||{})],named:[...refused(text)],actionContracts:policy.actionContracts.length,actionNamed:[...refused(actionText)]};
+    };
+    const current=refusedNames(runtime);
+    assert.deepEqual(current.permitted,['DATA_PROPOSAL'],'ADVISORY_PROMPT_PERMITTED_TYPES_ORACLE');
+    assert.deepEqual(current.ruleTypes,['DATA_PROPOSAL'],'ADVISORY_PROMPT_RESPONSE_TYPE_RULES_ORACLE');
+    assert.deepEqual(current.named,[],'ADVISORY_PROMPT_NAMES_REFUSED_TYPE_ORACLE: '+current.named.join(', '));
+    assert.equal(current.actionContracts,1,'ADVISORY_PACKAGE_ACTION_CONTRACT_PRESENT_ORACLE');
+    assert.deepEqual(current.actionNamed,[],'ADVISORY_PACKAGE_ACTION_NAMES_REFUSED_TYPE_ORACLE: '+current.actionNamed.join(', '));
+    // Built-in fault: restoring the shared reply-type, stop and recovery text
+    // for this operation must be caught.
+    const guard="  if(types.length!==1||types[0]!=='DATA_PROPOSAL')return null;";
+    const source=fs.readFileSync('prompt-engine.js','utf8');assert.equal(source.split(guard).length,2,'ADVISORY_PROMPT_FAULT_FIXTURE_ORACLE');
+    const policyGuard="replyTypes.length===1&&replyTypes[0]==='DATA_PROPOSAL'?",engineSource=fs.readFileSync('workflow-engine.js','utf8');assert.equal(engineSource.split(policyGuard).length,2,'ADVISORY_PACKAGE_FAULT_FIXTURE_ORACLE');
+    const faulty=createVerifierRuntime.withNativeGlobal({crypto:globalThis.crypto,Event:globalThis.Event,dispatchEvent:()=>true,console,setTimeout,clearTimeout,queueMicrotask,TextEncoder,TextDecoder});
+    for(const file of runtimeFiles)createVerifierRuntime.loadScript(faulty,file==='prompt-engine.js'?source.replace(guard,'  return null;'):file==='workflow-engine.js'?engineSource.replace(policyGuard,'false?'):fs.readFileSync(file,'utf8'),{filename:file});
+    const faultResult=refusedNames({core:faulty.closedLoopCore,engine:faulty.closedLoopWorkflowEngine,schema:faulty.closedLoopWorkflowSchema,prompts:faulty.closedLoopPromptEngine,ingestion:faulty.closedLoopResponseIngestion}),caught=faultResult.named;
+    assert.deepEqual([...faultResult.actionNamed],['BLOCKED'],'ADVISORY_PACKAGE_FAULT_NOT_CAUGHT: '+faultResult.actionNamed.join(', '));
+    assert.deepEqual([...caught],['HUMAN_INPUT_REQUIRED','BLOCKED','EXECUTION_FAILED'],'ADVISORY_PROMPT_FAULT_NOT_CAUGHT: '+caught.join(', '));
+    advisoryResponseTypeCases.push({caseId:'ADVISORY-PROMPT-NAMES-ONLY-PERMITTED-TYPES',result:'PASS',faultCaught:true});
+  }
+}
+function safe(value){return Array.isArray(value)?value:[];}
+
+console.log(JSON.stringify({stage27ReleaseBinding:'PASS',advisoryResponseTypeCases,releaseProofShapeCases,invalidFixtures:2,repairedFixtures:2,releasePrecedence:'PASS',idempotency:'PASS',optionalAdvisoryNonGating:'PASS',truthfulOperatorText:'PASS',applicationOwnedActionText:'PASS',structuredActionPurity:'PASS',registeredDerivationReceipt:'PASS',selectedCanonicalSourceIdentity:'PASS',missingReceiptRejected:'PASS',historyOnlyChangeCurrent:'PASS',sameAggregateSourceChangeStale:'PASS',derivationCases:['registered-contract-and-selected-audits','missing-receipt','history-only-stability','same-aggregate-source-change'],digest:hash.sha256Value('stage27-release-binding-v6')}));

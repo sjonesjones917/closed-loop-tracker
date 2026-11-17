@@ -309,7 +309,7 @@ verify();
 }
 // One current response mode: an older success cannot hide a newer rejection.
 {
- const runtime=createVerifierRuntime({...inactiveMobileAcceptance,safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>null,acceptedLaneChanges:()=>[{changeId:'OLD-CHANGE'}],stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false,returnedFileCorrectionPending:()=>false,returnedFileSlotsMarkup:()=>''});
+ const runtime=createVerifierRuntime({...inactiveMobileAcceptance,engine:{stageChangeCertainty:()=>({canonicalStateChanged:false,acceptedChange:null,downstreamInvalidated:[]})},safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>null,acceptedLaneChanges:()=>[{changeId:'OLD-CHANGE'}],stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false,returnedFileCorrectionPending:()=>false,returnedFileSlotsMarkup:()=>''});
  const source=(app.match(/^function (?:latestResponseAttempt|latestResponseValidation|interactionModeMarkup)\([^\n]+/gm)||[]).join('\n');
  vm.runInContext(source+'\nglobalThis.mode=interactionModeMarkup;',runtime);
  for(let stage=1;stage<=30;stage++){
@@ -333,7 +333,7 @@ verify();
  const returnedFilesMode=modeSource=>{
   const slots='<section id="returned-file-slots"></section>',waiting=/cannot be processed until the listed returned files are selected into their named attachment slots/,otherModes=/One final JSON response file is now required|Do not import a final response file yet|Response accepted|Return a corrected final JSON|already recorded/;
   const state={accepted:[{changeId:'OLD-CHANGE'}],proposal:null,slots,awaiting:false};
-  const runtime=createVerifierRuntime({...inactiveMobileAcceptance,safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>state.proposal,acceptedLaneChanges:()=>state.accepted,stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false,returnedFileCorrectionPending:()=>state.awaiting,returnedFileSlotsMarkup:()=>state.slots});
+  const runtime=createVerifierRuntime({...inactiveMobileAcceptance,engine:{stageChangeCertainty:()=>({canonicalStateChanged:false,acceptedChange:null,downstreamInvalidated:[]})},safe:x=>Array.isArray(x)?x:[],esc:String,operatorLaneMatches:(x,n)=>Number(x.stage)===n&&x.operation==='COMPLETE',currentNextAction:()=>({}),pendingProposal:()=>state.proposal,acceptedLaneChanges:()=>state.accepted,stageLocked:()=>null,canonicalCurrentStage:()=>1,reviewerOperation:()=>false,returnedFileCorrectionPending:()=>state.awaiting,returnedFileSlotsMarkup:()=>state.slots});
   vm.runInContext(modeSource+'\nglobalThis.mode=interactionModeMarkup;',runtime);
   for(let stage=1;stage<=30;stage++){
    Object.assign(state,{accepted:[{changeId:'OLD-CHANGE'}],proposal:null,slots,awaiting:false});

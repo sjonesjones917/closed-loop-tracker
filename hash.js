@@ -247,9 +247,96 @@ function sha256Blocks(state,bytes,offset,end){
   state[0]=h0;state[1]=h1;state[2]=h2;state[3]=h3;state[4]=h4;state[5]=h5;state[6]=h6;state[7]=h7;
   return offset;
 }
+// Repeated encoded text. An import digests the same records thousands of
+// times, so most text reaching update() was compressed earlier in the same
+// session. Block compression is a pure function of the eight state words
+// before it and the block bytes, so the state after a run of whole blocks is
+// remembered under exactly that input and copied back only when a later run
+// equals it in every state word and every byte; the fingerprint only finds
+// the candidate. The text is still serialised, encoded and handed to update()
+// as before, and partial blocks, padding and the digest text are computed as
+// before. A run is taken here only when it is encoded text of this digest and
+// reading its length and bytes provably runs no replaceable code; every other
+// source keeps the block loop in update(). Only natives captured at load are
+// called and the bytes are read once into private memory. Remembered runs are
+// bounded in count and in bytes: the least recently used ones are retired.
+const SHA256_SPAN_MIN_BYTES=1024,SHA256_SPAN_MAX_BYTES=49152,SHA256_SPAN_MESSAGE_BYTES=1048576,SHA256_SPAN_MAX_RUNS=8192,SHA256_SPAN_MAX_STORED_BYTES=33554432;
+const sha256Span=(()=>{
+  try{
+    const typed=Object.getPrototypeOf(Uint8Array.prototype),getter=name=>Object.getOwnPropertyDescriptor(typed,name).get;
+    const natives=Object.freeze({apply:Reflect.apply,descriptor:Object.getOwnPropertyDescriptor,prototypeOf:Object.getPrototypeOf,hasOwn:Object.hasOwn,Bytes:Uint8Array,Words:Int32Array,Map,bytePrototype:Uint8Array.prototype,typedPrototype:typed,tag:getter(Symbol.toStringTag),length:getter('length'),buffer:getter('buffer'),byteOffset:getter('byteOffset'),set:typed.set,mapGet:Map.prototype.get,mapSet:Map.prototype.set,mapDelete:Map.prototype.delete,mapClear:Map.prototype.clear,mapKeys:Map.prototype.keys,keysNext:Object.getPrototypeOf(new Map().keys()).next});
+    const probe=new Uint8Array(8);
+    for(const name of ['apply','descriptor','prototypeOf','hasOwn','tag','length','buffer','byteOffset','set','mapGet','mapSet','mapDelete','mapClear','mapKeys','keysNext'])if(typeof natives[name]!=='function')return null;
+    return natives.apply(natives.tag,probe,[])==='Uint8Array'&&natives.apply(natives.length,probe,[])===8&&natives.apply(natives.byteOffset,probe,[])===0?natives:null;
+  }catch{return null;}
+})();
+// The private copy and every remembered run share one layout of 32-bit words:
+// [byte count, state before x8, state after x8, the run's bytes as words].
+// sha256SpanRuns maps a fingerprint of the state before and the bytes to one
+// run, least recently used first.
+let sha256SpanWords=null,sha256SpanBytes=null,sha256SpanSeen=null,sha256SpanRuns=null,sha256SpanCount=0,sha256SpanStored=0;
+function sha256SpanEqual(entry,words,count){
+  if(entry===undefined)return false;
+  for(let i=0;i<9;i++)if(entry[i]!==words[i])return false;
+  let i=17;const end=17+count;while(i<end&&entry[i]===words[i])i++;
+  return i===end;
+}
+function sha256SpanRemember(n,fingerprint,entry,size){
+  const apply=n.apply,runs=sha256SpanRuns,replaced=apply(n.mapGet,runs,[fingerprint]);
+  if(replaced!==undefined){apply(n.mapDelete,runs,[fingerprint]);sha256SpanCount--;sha256SpanStored-=replaced[0];}
+  apply(n.mapSet,runs,[fingerprint,entry]);sha256SpanCount++;sha256SpanStored+=size;
+  while(sha256SpanCount>SHA256_SPAN_MAX_RUNS||sha256SpanStored>SHA256_SPAN_MAX_STORED_BYTES){
+    const oldest=apply(n.keysNext,apply(n.mapKeys,runs,[]),[]).value,retired=apply(n.mapGet,runs,[oldest]);
+    if(retired===undefined){apply(n.mapClear,runs,[]);sha256SpanCount=0;sha256SpanStored=0;break;}
+    apply(n.mapDelete,runs,[oldest]);sha256SpanCount--;sha256SpanStored-=retired[0];
+  }
+}
+// Returns the offset after the whole blocks of bytes[offset,length) once state
+// holds their compression, or -1 when the run is not taken here and update()
+// must run its own block loop. The state is written only on the way out.
+function sha256TextSpan(state,blocks,offset,bytes){
+  const n=sha256Span;if(n===null||typeof offset!=='number')return -1;
+  const apply=n.apply;
+  // These getters answer undefined for a Proxy or any other value and run none of its code.
+  if(apply(n.tag,bytes,[])!=='Uint8Array')return -1;
+  const length=apply(n.length,bytes,[]),size=length-offset-(length-offset&63);
+  if(!(offset>=0)||(offset|0)!==offset||size<SHA256_SPAN_MIN_BYTES||size>SHA256_SPAN_MAX_BYTES)return -1;
+  if(apply(n.tag,blocks,[])!=='Uint8Array'||apply(n.length,blocks,[])<length||apply(n.tag,state,[])!=='Uint32Array'||apply(n.length,state,[])<8)return -1;
+  // update() reads bytes.length around its block loop. That read must be the
+  // captured getter, found on the captured prototypes with nothing before it.
+  if(n.descriptor(bytes,'length')!==undefined||n.prototypeOf(bytes)!==n.bytePrototype||n.descriptor(n.bytePrototype,'length')!==undefined||n.prototypeOf(n.bytePrototype)!==n.typedPrototype)return -1;
+  const lengthDescriptor=n.descriptor(n.typedPrototype,'length');
+  if(lengthDescriptor===undefined||!n.hasOwn(lengthDescriptor,'get')||lengthDescriptor.get!==n.length)return -1;
+  if(sha256SpanWords===null){sha256SpanWords=new n.Words(17+(SHA256_SPAN_MAX_BYTES>>2));sha256SpanBytes=new n.Bytes(apply(n.buffer,sha256SpanWords,[]),68,SHA256_SPAN_MAX_BYTES);sha256SpanSeen=new n.Words(8192);sha256SpanRuns=new n.Map();}
+  const words=sha256SpanWords,count=size>>2,end=17+count;
+  // One read of the run into private memory: the fingerprint, the comparison
+  // and a first compression all use this copy, never the source again.
+  apply(n.set,sha256SpanBytes,[new n.Bytes(apply(n.buffer,blocks,[]),apply(n.byteOffset,blocks,[])+offset,size)]);
+  words[0]=size;words[1]=state[0]|0;words[2]=state[1]|0;words[3]=state[2]|0;words[4]=state[3]|0;words[5]=state[4]|0;words[6]=state[5]|0;words[7]=state[6]|0;words[8]=state[7]|0;
+  // The fingerprint covers the state before (words 1 to 8) and the bytes (from word 17).
+  let fingerprint=size;
+  for(let i=1;i<end;i=i===8?17:i+1){fingerprint^=words[i];fingerprint^=fingerprint<<13;fingerprint^=fingerprint>>>17;fingerprint^=fingerprint<<5;}
+  const entry=apply(n.mapGet,sha256SpanRuns,[fingerprint]);
+  if(sha256SpanEqual(entry,words,count)){
+    // Reused: now the most recently used run.
+    apply(n.mapDelete,sha256SpanRuns,[fingerprint]);apply(n.mapSet,sha256SpanRuns,[fingerprint,entry]);
+    state[0]=entry[9];state[1]=entry[10];state[2]=entry[11];state[3]=entry[12];state[4]=entry[13];state[5]=entry[14];state[6]=entry[15];state[7]=entry[16];
+    return offset+size;
+  }
+  sha256Blocks(state,sha256SpanBytes,0,size);
+  // Remember a run on its second sighting, so text seen once is never stored.
+  const slot=fingerprint&8191;
+  if(sha256SpanSeen[slot]!==fingerprint){sha256SpanSeen[slot]=fingerprint;return offset+size;}
+  const stored=new n.Words(end);
+  for(let i=0;i<9;i++)stored[i]=words[i];
+  stored[9]=state[0]|0;stored[10]=state[1]|0;stored[11]=state[2]|0;stored[12]=state[3]|0;stored[13]=state[4]|0;stored[14]=state[5]|0;stored[15]=state[6]|0;stored[16]=state[7]|0;
+  for(let i=17;i<end;i++)stored[i]=words[i];
+  sha256SpanRemember(n,fingerprint,stored,size);
+  return offset+size;
+}
 function createSha256(){
   const h=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
-  const pending=new Uint8Array(64),encoder=new TextEncoder();let pendingSize=0,totalBytes=0,finished=false;
+  const pending=new Uint8Array(64),encoder=new TextEncoder();let pendingSize=0,totalBytes=0,finished=false,textBytes=null;
   function update(bytes){
     if(finished)throw new Error('SHA-256 already finalized.');totalBytes+=bytes.length;
     let offset=0;
@@ -262,14 +349,18 @@ function createSha256(){
     // with the same RangeError after the same in-range blocks.
     const buffer=bytes.buffer,byteOffset=bytes.byteOffset,byteLength=bytes.byteLength,view=new DataView(buffer,byteOffset,byteLength);
     if(offset+64<=bytes.length){
-      const blocks=new Uint8Array(buffer,byteOffset,byteLength);
-      do{if(blocks[offset+63]===undefined)view.getUint32(offset+60,false);offset=sha256Blocks(h,blocks,offset,offset+64);}while(offset+64<=bytes.length);
+      // Encoded text of this digest, within its first SHA256_SPAN_MESSAGE_BYTES,
+      // may reuse a remembered run of whole blocks. sha256TextSpan answers -1
+      // for every source it cannot prove plain; the loop below then runs as before.
+      const blocks=new Uint8Array(buffer,byteOffset,byteLength),reused=textBytes!==null&&textBytes===bytes&&totalBytes<=SHA256_SPAN_MESSAGE_BYTES?sha256TextSpan(h,blocks,offset,bytes):-1;
+      if(reused>=0)offset=reused;
+      else do{if(blocks[offset+63]===undefined)view.getUint32(offset+60,false);offset=sha256Blocks(h,blocks,offset,offset+64);}while(offset+64<=bytes.length);
     }
     if(offset<bytes.length){pending.set(bytes.subarray(offset));pendingSize=bytes.length-offset;}
   }
   function updateText(value){
     const text=String(value);
-    for(let start=0;start<text.length;){let end=Math.min(start+16384,text.length);if(end<text.length&&text.charCodeAt(end-1)>=0xD800&&text.charCodeAt(end-1)<=0xDBFF)end--;update(encoder.encode(text.slice(start,end)));start=end;}
+    for(let start=0;start<text.length;){let end=Math.min(start+16384,text.length);if(end<text.length&&text.charCodeAt(end-1)>=0xD800&&text.charCodeAt(end-1)<=0xDBFF)end--;textBytes=encoder.encode(text.slice(start,end));try{update(textBytes);}finally{textBytes=null;}start=end;}
   }
   function digest(){
     if(finished)throw new Error('SHA-256 already finalized.');

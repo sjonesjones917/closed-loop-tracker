@@ -108,6 +108,22 @@ function selectedReservation(runtime,project,prompt){
 }
 function assertRetainedAudit(before,after){for(const family of auditFamilies){const prior=before.projectData[family],next=after.projectData[family];assert(Array.isArray(prior)&&Array.isArray(next)&&next.length>=prior.length,'SCOPE_RETAINED_AUDIT_ORACLE: '+family+' length');assert.equal(digest(next.slice(0,prior.length)),digest(prior),'SCOPE_RETAINED_AUDIT_ORACLE: '+family+' prefix');}}
 function blockedEnvelope(runtime,project,prompt){const manifest=runtime.prompts.promptFileManifest(prompt);return {schema:runtime.schema.RESPONSE_SCHEMA,contractProfileId:runtime.schema.CONTRACT_PROFILE_ID,jobId:project.job.JOB_ID,stage:Number(prompt.stage),operation:prompt.operation,promptIdentity:manifest.promptIdentity,packageId:manifest.packageId,operationReservationId:manifest.operationReservationId,challengeNonce:manifest.challengeNonce,scope:{...manifest.scope},responseType:'BLOCKED',humanInputRequests:[],stageData:{},records:{},evidence:[],unresolved:[{temporaryKey:'scope-control',kind:'MISSING_CAPABILITY',description:'Controlled blocked scope fixture',whyBlocking:'Scope identity validation only; no external work is claimed.',affectedStageFields:[],affectedRecords:[],blocking:true}],warnings:[],attachments:[]};}
+// Stage 27 ADVISORY_REVIEW is optional and non-gating and accepts only a
+// DATA_PROPOSAL, so its conforming scope control is a minimal advisory data
+// reply. Every other reserved operation keeps the blocked control above.
+const dataOnlyControl=prompt=>Number(prompt.stage)===27&&prompt.operation==='ADVISORY_REVIEW';
+function advisoryDataEnvelope(runtime,project,prompt){
+ const definition=runtime.schema.RECORD_SCHEMAS.releaseGateReviews,fields={};
+ assert(definition&&Number(definition.stage)===27,'SCOPE_ADVISORY_CONTROL_FIXTURE_ORACLE: Stage 27 review family');
+ for(const name of definition.required){const field=definition.fieldDefinitions[name];if(field?.producer!==runtime.schema.PRODUCER.AGENT)continue;assert.equal(field.valueType,'STRING','SCOPE_ADVISORY_CONTROL_FIXTURE_ORACLE: '+name);fields[name]=`Controlled advisory scope fixture ${name}`;}
+ assert(Object.keys(fields).length>0,'SCOPE_ADVISORY_CONTROL_FIXTURE_ORACLE: agent fields');
+ return {...blockedEnvelope(runtime,project,prompt),responseType:'DATA_PROPOSAL',records:{releaseGateReviews:[{tempKey:'scope-control',fields,relationships:{},evidenceRefs:['scope-control-evidence']}]},evidence:[{temporaryKey:'scope-control-evidence',kind:'WORKFLOW_EVIDENCE',description:'Controlled advisory scope fixture evidence',location:'test-scope-rejection-preservation.mjs',content:'Scope identity validation only; no external review is claimed.'}],unresolved:[]};
+}
+function controlEnvelope(runtime,project,prompt){
+ const permitted=[...(runtime.schema.STAGE_OPERATION_REGISTRY[Number(prompt.stage)+':'+prompt.operation]?.responseTypes||[])];
+ if(dataOnlyControl(prompt)){assert.deepEqual(permitted,['DATA_PROPOSAL'],'SCOPE_CONTROL_RESPONSE_TYPE_ORACLE: Stage 27 advisory data only');return advisoryDataEnvelope(runtime,project,prompt);}
+ assert(permitted.includes('BLOCKED'),'SCOPE_CONTROL_RESPONSE_TYPE_ORACLE: blocked control permitted');return blockedEnvelope(runtime,project,prompt);
+}
 function assertRejected(runtime,before,input,prompt,result,raw,baseline){
  assert.equal(digest(input),baseline.input,'SCOPE_INPUT_PROJECT_ORACLE');assert.equal(result.project.revision,before.revision,'SCOPE_CANONICAL_STATE_ORACLE: revision');assert.equal(result.proposal,null,'SCOPE_NO_NEW_PROPOSAL_ORACLE');
  assert.equal(digest(result.project.projectData.responseProposals),baseline.proposals,'SCOPE_PRIOR_PROPOSALS_ORACLE');
@@ -157,7 +173,7 @@ export function createReservedScopeRejectionProof(){
   const reservation=selectedReservation(runtime,project,prompt);assert(['RESERVED','EXPORTED','ORPHANED','RESUMED','RESPONSE_STAGED'].includes(value(reservation,'STATUS')),'SCOPE_CURRENT_RESERVATION_STATUS_ORACLE');
   assertProjection(runtime,project);
   const before={input:digest(project),canonical:digest(protectedProject(project,prompt.operationReservationId)),reservation:digest(normalizedReservation(reservation)),proposals:digest(project.projectData.responseProposals),gates:digest(gates(project))};
-  const envelope=blockedEnvelope(runtime,project,prompt),transport={authority:'NONAUTHORITATIVE_TEXT_FALLBACK',packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce};
+  const envelope=controlEnvelope(runtime,project,prompt),transport={authority:'NONAUTHORITATIVE_TEXT_FALLBACK',packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce};
   let control=runtime.ingestion.prepare(project,{stage:Number(prompt.stage),text:JSON.stringify(envelope),promptRecord:prompt,transport});
   assert.equal(control.validation.valid,true,'SCOPE_CURRENT_CONTROL_ORACLE: '+JSON.stringify(control.validation.issues));assert.equal(control.validation.errorCount,0,'SCOPE_CURRENT_CONTROL_ORACLE: zero errors');assert(!control.validation.issues.some(issue=>issue.severity==='ERROR'),'SCOPE_CURRENT_CONTROL_ORACLE: no error issue');assert(control.proposal,'SCOPE_CURRENT_CONTROL_PROPOSAL_ORACLE');assert.equal(control.proposal.status,'PENDING_OPERATOR_REVIEW','SCOPE_CURRENT_CONTROL_PROPOSAL_ORACLE: status');control=null;
   assert.equal(digest(project),before.input,'SCOPE_INPUT_PROJECT_ORACLE: conforming control');
@@ -167,6 +183,7 @@ export function createReservedScopeRejectionProof(){
    assert.equal(digest(omit(changed,['/scope/'+key])),digest(omit(envelope,['/scope/'+key])),'SCOPE_SINGLE_KEY_MUTATION_ORACLE: exact other envelope members');
    const raw=JSON.stringify(changed),result=runtime.ingestion.prepare(project,{stage,text:raw,promptRecord:prompt,transport}),path='/scope/'+key;
    assert.equal(result.validation.valid,false,'SCOPE_REJECTION_ORACLE: '+name);assert(result.validation.issues.some(issue=>issue.code==='STALE_SCOPE'&&issue.path===path),'SCOPE_REJECTION_ORACLE: exact '+path+' '+JSON.stringify(result.validation.issues));assert(!result.validation.issues.some(issue=>issue.code==='WRONG_VALUE_TYPE'&&issue.path===path),'SCOPE_TYPED_STALE_ORACLE: '+name);
+   assert.equal(changed.responseType,envelope.responseType,'SCOPE_SINGLE_KEY_MUTATION_ORACLE: control response type');assert(!result.validation.issues.some(issue=>issue.code==='INVALID_RESPONSE_TYPE'),'SCOPE_REJECTION_REASON_ORACLE: '+name+' refused for scope, not response type '+JSON.stringify(result.validation.issues));
    const after=assertRejected(runtime,project,project,prompt,result,raw,before);
    if(!faults.length)faults.push(...detectingControls(runtime,project,project,prompt,result,raw,before));
    assert.equal(digest(source),sourceBefore,'SCOPE_LIFECYCLE_CALLER_PRESERVED_ORACLE');

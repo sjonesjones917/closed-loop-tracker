@@ -74,6 +74,8 @@ export async function prepareMixedRecoveryFixture(makeStage04Fixture,makeStage04
  for(const file of prepared.project.projectData.rawResponses.find(row=>row.rawResponseId===prepared.rawRecord.rawResponseId).files){const saved=await store.getArtifact(file.artifactId);assert(saved&&saved.byteSize===file.size&&await globalThis.closedLoopHash.sha256Bytes(saved.blob)===file.sha256,'source bytes require current pre-acceptance custody');}
  const committed=runtime.ingestion.commit(prepared.project,prepared.proposal.proposalId,{operator:'SYNTHETIC_MIXED_RECOVERY',replacementConfirmation:runtime.ingestion.acceptanceImpact(prepared.project,prepared.proposal.proposalId)});
  accepted=await store.writeProject(committed.project,{expectedProjectRevision:prepared.project.revision,expectedStateSha256:prepared.project.projectSha256});
+ // The shared accounting keeps possibly normative statements as context: the independent disposition challenge answers it.
+ {const before=accepted;accepted=await store.writeProject(acceptStage04DispositionChallenge(runtime,engine.clone(before)),{expectedProjectRevision:before.revision,expectedStateSha256:before.projectSha256});}
  assert(engine.gate(4,accepted).complete,'accepted Stage04 must be current and complete');
  const sourceEvidence=engine.recordsForCurrentScope(accepted,'evidenceRecords').find(row=>engine.recordValue(row,'SOURCE_ID')===sourceId&&engine.recordValue(row,'ATTACHMENT_ID')&&engine.recordValue(row,'ATTACHMENT_ID')!=='UNKNOWN');
  assert(sourceEvidence,'actual acceptance must bind source and returned artifact through canonical evidence');

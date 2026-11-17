@@ -27,7 +27,16 @@ const appFunction=name=>{const match=new RegExp(`(?:async )?function ${name}\\(`
 const artifactIdFor=source.split('\n').find(line=>line.startsWith('const artifactIdFor='));assert.ok(artifactIdFor);
 Object.assign(runtime,{core,engine,schema:runtime.closedLoopWorkflowSchema,safe:engine.safe,announce:()=>{},render:()=>{},recordMobileOperation:async()=>{},failures:[]});
 runtime.reportActionFailure=error=>runtime.failures.push(String(error?.message||error));
-vm.runInContext(artifactIdFor+'\n'+['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','registerStageFiles'].map(appFunction).join('\n')+'\nglobalThis.intake=registerStageFiles;',runtime);
+// Stage 01 intake is loaded owner by owner. Every application function the loaded owners call must be loaded here or
+// supplied by this runtime, so a new intake helper cannot leave intake failing with "is not defined" while this
+// fixture reads only a vague custody failure. Leaving one owner out must be caught. The Stage 21 product lookup is
+// called only for Stage 21 files and is not reached by this Stage 01 fixture.
+const intakeOwners=['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','suppliedLeadingWord','suppliedZipCandidate','suppliedArchiveMemberText','suppliedArchiveListing','registerStageFiles'];
+const appTopLevelFunctions=new Set(Array.from(source.matchAll(/^(?:async )?function (\w+)\(/gm),match=>match[1]));
+const unloadedIntakeOwners=names=>{const code=names.map(appFunction).join('\n');return [...new Set(Array.from(code.matchAll(/(?<![\w.$])(\w+)\(/g),match=>match[1]))].filter(name=>appTopLevelFunctions.has(name)&&!names.includes(name)&&name!=='currentStageProduct'&&!(name in runtime));};
+assert.deepEqual(unloadedIntakeOwners(intakeOwners),[],'STAGE_01_INTAKE_OWNERS_ORACLE: an application function that Stage 01 intake calls is not loaded.');
+assert.deepEqual(unloadedIntakeOwners(intakeOwners.filter(name=>name!=='suppliedZipCandidate')),['suppliedZipCandidate'],'STAGE_01_INTAKE_OWNERS_INTENDED_FAULT_ORACLE');
+vm.runInContext(artifactIdFor+'\n'+intakeOwners.map(appFunction).join('\n')+'\nglobalThis.intake=registerStageFiles;',runtime);
 const intakeProject=async jobId=>{let project=core.createBlankState(jobId);engine.ensureShape(project);engine.recalculate(project);project=await store.writeProject(project,{expectedProjectRevision:0,incrementRevision:false,createOnly:true});runtime.current=project;runtime.projects=[project];runtime.failures=[];return project;};
 const inputFile=name=>{const blob=new Blob(['Exact retained input bytes é🙂'],{type:'text/plain'});Object.defineProperty(blob,'name',{value:name});return blob;};
 const faultProject=await intakeProject('UI-POST-COMMIT-FILE');await runtime.intake([inputFile('fault.txt')]);
