@@ -1,32 +1,20 @@
 name: Verify and deploy the single reliability app
 
+# Hosted runs are paused. Exclude every branch and tag, including names with slashes.
+# Do not add PR, manual, scheduled or reusable triggers without owner review.
+# Keep repository Actions disabled as well, since past commits have different triggers.
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      mobile_acceptance_target_json:
-        description: Pinned physical-iPhone acceptance target JSON for the exact currently deployed main commit
-        required: false
-        type: string
-      mobile_acceptance_evidence_json:
-        description: Physical-iPhone mobile-acceptance-evidence JSON bound to the submitted target
-        required: false
-        type: string
-      visual_baseline_evidence_json:
-        description: Frozen visual baseline and exact-main comparison JSON; see README Repository visual acceptance submission
-        required: false
-        type: string
+    branches-ignore: ['**']
+    tags-ignore: ['**']
 
 permissions:
   contents: read
 
+# Use one group across all refs if triggers are deliberately restored in the future.
 concurrency:
-  group: pages-${{ github.ref }}
-  # Verify the latest PR revision promptly; main deployments remain serialized.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: clrt-verification-and-deployment
+  cancel-in-progress: false
 
 jobs:
   foundation:
@@ -435,6 +423,7 @@ jobs:
     needs: foundation
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         group: [core, history, creation, counterpart]
     permissions:
