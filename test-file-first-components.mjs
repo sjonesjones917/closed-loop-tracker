@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import {runVerifier} from './verify-conformance-regressions.mjs';
 export class VerifierInfrastructureError extends Error{constructor(message){super(message);this.name='VerifierInfrastructureError';}}
 export const FILE_FIRST_COMPONENT_BOUNDARY='\n__CLOSED_LOOP_FILE_FIRST_COMPONENT_BOUNDARY__\n';
-// These are verifier-process watchdogs, not product I/O or UI deadlines. Keep
-// the default and ingestion routes unchanged. Each fault matrix opts in by
-// name; its serial component allocation is 300s, plus at most four existing
-// 5s cleanup graces, inside its own independently bounded coordinator.
-const matrixComponentTimeouts=Object.freeze([30000,120000,120000,30000]);
+// These are verifier-process watchdogs. Ingestion runs core and handoff
+// together, then recovery and lifecycle individually. Real handoff and
+// lifecycle fixtures each take over 30s on the local release machine.
+// Each fault matrix opts in to its own serial allocation by name.
+// Keep the same five-minute serial allocation. Handoff and core each
+// need a full minute under load. Recovery and lifecycle retain 90s each.
+const matrixComponentTimeouts=Object.freeze([60000,90000,90000,60000]);
 const componentPolicies=Object.freeze({
  default:Object.freeze({workers:4,exclusiveLifecycle:false,timeouts:Object.freeze([30000,30000,30000,30000])}),
- ingestion:Object.freeze({workers:2,exclusiveLifecycle:true,timeouts:Object.freeze([30000,30000,30000,30000])}),
+ ingestion:Object.freeze({workers:2,exclusiveLifecycle:true,timeouts:Object.freeze([60000,60000,60000,60000])}),
  'creation-fault-matrix':Object.freeze({workers:1,exclusiveLifecycle:false,timeouts:matrixComponentTimeouts}),
  'io-fault-matrix':Object.freeze({workers:1,exclusiveLifecycle:false,timeouts:matrixComponentTimeouts}),
  'acceptance-fault-matrix':Object.freeze({workers:1,exclusiveLifecycle:false,timeouts:matrixComponentTimeouts})

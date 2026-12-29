@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import fs from 'node:fs';
-import {projectStoreRuntime as mapRuntime} from './test-project-store-runtime.mjs';
+import {projectStoreRuntime as mapRuntime,rejectNextProjectCommitForQuota} from './test-project-store-runtime.mjs';
 
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const runtimeWithSources=(sourceOverrides={})=>mapRuntime({sourceOverrides});
@@ -171,34 +171,29 @@ export async function verifyBackupExtensionBindingControls({sourceOverrides={}}=
   await expectStagedRejection(mutatingGuard,jobId,recoveryBlob,inheritedStagingId,'replaceable-validator-owned-descriptor-mutation',error=>error.code==='SOURCE_ARCHIVE_INTEGRITY_FAILED');
   cases.push({caseId:'replaceable-validator-cannot-mutate-owned-descriptor-after-map-key-verification',passed:true,failMechanism:'instrumented schema validator changes operational false to true after returning valid; import rejects before commit and preserves exact staged input and all prior durable state'});
 
-  const projectStoreSource=sourceOverrides['project-store.js']??fs.readFileSync(new URL('./project-store.js',import.meta.url),'utf8'),capacityAnchor='maxRetainedFileBytes:1024*1024*1024';
-  assert.equal(projectStoreSource.split(capacityAnchor).length-1,1,'BACKUP_EXTENSION_CAPACITY_CONFIGURATION_ANCHOR_ORACLE');
-  const capacityReference=projectStoreRuntime();await capacityReference.store.importPackage(baselineBlob);
-  const baselineHistory=await capacityReference.store.historyList(jobId),retainedFileByteLimit=baselineHistory.retainedFileBytes;
-  assert(Number.isSafeInteger(retainedFileByteLimit)&&retainedFileByteLimit>0,'BACKUP_EXTENSION_CAPACITY_POSITIVE_LIMIT_PRECONDITION_ORACLE');
-  const limitedProjectStoreSource=projectStoreSource.replace(capacityAnchor,'maxRetainedFileBytes:'+retainedFileByteLimit);
-  const faultControl=projectStoreRuntime({'project-store.js':limitedProjectStoreSource}),faultControlBefore=await completeMapStateFingerprint(faultControl);
-  faultControl.runtime.__closedLoopStorageFault='before-import-transaction';
-  try{await assert.rejects(faultControl.store.importPackage(baselineBlob),error=>error.code==='INJECTED_STORAGE_FAILURE','BACKUP_EXTENSION_CAPACITY_LIVE_FAULT_CONTROL_ORACLE');}finally{delete faultControl.runtime.__closedLoopStorageFault;}
-  assert.equal(await completeMapStateFingerprint(faultControl),faultControlBefore,'BACKUP_EXTENSION_CAPACITY_LIVE_FAULT_ATOMICITY_ORACLE');
-
-  const capacityGuard=projectStoreRuntime({'project-store.js':limitedProjectStoreSource}),capacityImported=await capacityGuard.store.importPackage(baselineBlob),capacityHistory=await capacityGuard.store.historyList(jobId);
+  const capacityGuard=projectStoreRuntime(),capacityImported=await capacityGuard.store.importPackage(baselineBlob),capacityHistory=await capacityGuard.store.historyList(jobId);
+  const baselineRetainedBytes=capacityHistory.retainedFileBytes;
+  assert(Number.isSafeInteger(baselineRetainedBytes)&&baselineRetainedBytes>0,'BACKUP_EXTENSION_RETAINED_BYTES_PRECONDITION_ORACLE');
   const originalSources=Object.entries(capacityHistory.sourceArchives||{}).filter(([,row])=>row.kind==='ORIGINAL_PROJECT_SOURCE');
   assert(originalSources.length>0,'BACKUP_EXTENSION_CAPACITY_ORIGINAL_DESCRIPTOR_CONTROL_ORACLE');
   assert(Object.keys(capacityHistory.sourceArchiveReferences||{}).length>0,'BACKUP_EXTENSION_CAPACITY_REFERENCE_CONTROL_ORACLE');
   assert.equal(Object.values(capacityHistory.sourceArchives||{}).some(row=>row.kind==='ORIGINAL_PACKAGE_EXTENSION_SOURCE'),false,'BACKUP_EXTENSION_CAPACITY_BASELINE_NO_EXTENSION_ORACLE');
-  assert.equal(capacityHistory.retainedFileBytes,retainedFileByteLimit,'BACKUP_EXTENSION_CAPACITY_EXACT_LIMIT_CONTROL_ORACLE');
   const capacityExtension=rootOnlyPackage(baseline),capacityStaged=await capacityGuard.store.stageBackupImport({jobId,blob:capacityExtension.blob,rawFilename:'capacity-extension.closed-loop.gz',mediaType:'application/gzip',expectedProjectRevision:capacityImported.revision,expectedStateSha256:capacityImported.projectSha256});
   const capacityCompleteBefore=await completeMapStateFingerprint(capacityGuard),capacityDurableBefore=await durableSnapshot(capacityGuard,jobId),capacityPendingBefore=await capacityGuard.store.readPendingBackupImport(jobId),capacityPendingBytesBefore=Buffer.from(await capacityPendingBefore.blob.arrayBuffer());
-  capacityGuard.runtime.__closedLoopStorageFault='before-import-transaction';
-  try{await assert.rejects(capacityGuard.store.importPackage(capacityExtension.blob,{pendingBackupImport:{jobId,stagingId:capacityStaged.stagingId}}),error=>error.code==='HISTORY_LIMIT_REACHED','BACKUP_EXTENSION_CAPACITY_BEFORE_DESIGNATED_WRITE_TRANSACTION_ORACLE');}finally{delete capacityGuard.runtime.__closedLoopStorageFault;}
+  rejectNextProjectCommitForQuota(capacityGuard.runtime,jobId);
+  await assert.rejects(capacityGuard.store.importPackage(capacityExtension.blob,{pendingBackupImport:{jobId,stagingId:capacityStaged.stagingId}}),error=>error.name==='QuotaExceededError','BACKUP_EXTENSION_QUOTA_ABORT_ORACLE');
   assert.equal(await completeMapStateFingerprint(capacityGuard),capacityCompleteBefore,'BACKUP_EXTENSION_CAPACITY_COMPLETE_STATE_ORACLE');
   assert.deepEqual(await durableSnapshot(capacityGuard,jobId),capacityDurableBefore,'BACKUP_EXTENSION_CAPACITY_DURABLE_STATE_ORACLE');
   const capacityPendingAfter=await capacityGuard.store.readPendingBackupImport(jobId);assert.equal(capacityPendingAfter.stagingId,capacityStaged.stagingId,'BACKUP_EXTENSION_CAPACITY_STAGING_ID_ORACLE');assert.deepEqual(Buffer.from(await capacityPendingAfter.blob.arrayBuffer()),capacityPendingBytesBefore,'BACKUP_EXTENSION_CAPACITY_STAGING_BYTES_ORACLE');
   const capacityHistoryAfter=await capacityGuard.store.historyList(jobId);for(const [key,row]of originalSources)assert.deepEqual(plain(capacityHistoryAfter.sourceArchives[key]),plain(row),'BACKUP_EXTENSION_CAPACITY_ORIGINAL_DESCRIPTOR_UNCHANGED_ORACLE');
-  cases.push({caseId:'extension-capacity-rejects-before-designated-import-write-transaction',passed:true,faultControlLive:true,capacityWonBeforeDesignatedWriteTransaction:true,completeStatePreserved:true,pendingStagingPreserved:true,retainedFileByteLimit,sourceArchiveReferenceCount:Object.keys(capacityHistory.sourceArchiveReferences||{}).length,originalSourceDescriptorCount:originalSources.length});
+  await capacityGuard.store.importPackage(capacityExtension.blob,{pendingBackupImport:{jobId,stagingId:capacityStaged.stagingId}});
+  assert.equal(await capacityGuard.store.readPendingBackupImport(jobId),null);
+  const retryHistory=await capacityGuard.store.historyList(jobId);
+  assert(retryHistory.retainedFileBytes>baselineRetainedBytes);
+  assert(Object.values(retryHistory.sourceArchives).some(row=>row.kind==='ORIGINAL_PACKAGE_EXTENSION_SOURCE'));
+  cases.push({caseId:'extension-quota-abort-preserves-staged-bytes-for-retry',passed:true,retryRetainedExtension:true,quotaAbortedCommit:true,completeStatePreserved:true,pendingStagingPreserved:true,baselineRetainedBytes,sourceArchiveReferenceCount:Object.keys(capacityHistory.sourceArchiveReferences||{}).length,originalSourceDescriptorCount:originalSources.length});
 
-  return {schema:'backup-extension-binding-controls/1',result:'PASS',synthetic:true,actualBrowser:false,normativeRequirementId:'NREQ-1096a56af1ea51fc0081ded2d594896f',sourceLine:3182,sourceLineSha256:'f26b6320858ddb23e5e792e64b9e34eb1be607e6bc4197cfe9ee2659c73a1697',boundary:'Production project-store import, History source archive, export and staged rejection owners through the existing project-runtime Map transaction adapter. The capacity case changes only project-store maxRetainedFileBytes to the exact retained bytes observed after a successful reference import, then exercises the resulting production import logic. No native IndexedDB, browser, prompt, executable, or whole-clause claim.',sourceOverridesApplied:Object.keys(sourceOverrides).sort(),cases};
+  return {schema:'backup-extension-binding-controls/1',result:'PASS',synthetic:true,actualBrowser:false,normativeRequirementId:'NREQ-1096a56af1ea51fc0081ded2d594896f',sourceLine:3182,sourceLineSha256:'f26b6320858ddb23e5e792e64b9e34eb1be607e6bc4197cfe9ee2659c73a1697',boundary:'Production project-store import, History source archive, export and staged rejection owners through the existing project-runtime Map transaction adapter. The adapter aborts the extension import commit with QuotaExceededError. A retry of the same staged bytes retains the extension. No native IndexedDB, browser, prompt, executable, or whole-clause claim.',sourceOverridesApplied:Object.keys(sourceOverrides).sort(),cases};
 }
 
 

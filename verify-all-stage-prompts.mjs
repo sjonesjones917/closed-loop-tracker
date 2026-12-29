@@ -5,9 +5,38 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const assert=(v,m)=>{if(!v)throw new Error(m)};
 globalThis.Event=globalThis.Event||class Event{constructor(type){this.type=type;}};globalThis.dispatchEvent=globalThis.dispatchEvent||(()=>true);
-for(const f of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'])createVerifierRuntime.loadScript(globalThis,fs.readFileSync(f,'utf8'),{filename:f});
+const runtimeFiles=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'];
+for(const f of runtimeFiles)createVerifierRuntime.loadScript(globalThis,fs.readFileSync(f,'utf8'),{filename:f});
 const core=globalThis.closedLoopCore,schema=globalThis.closedLoopWorkflowSchema,engine=globalThis.closedLoopWorkflowEngine,prompts=globalThis.closedLoopPromptEngine;
 assert(core&&schema&&engine&&prompts,'prompt runtime load failed');
+
+// Count the real canonical serializations used to package an oversized authorized member.
+{
+  const runtime=createVerifierRuntime.withNativeGlobal({Event:class Event{},dispatchEvent(){}});
+  let standaloneMembers=0,contextFiles=0;
+  for(const file of runtimeFiles){
+    if(file==='prompt-engine.js'){
+      const original=runtime.closedLoopHash;
+      runtime.closedLoopHash=Object.freeze({...original,stableStringify(value){
+        if(value?.schema==='closed-loop-untrusted-data/1'&&value.byteLength>65536)standaloneMembers++;
+        if(value?.schema==='closed-loop-prompt-context/1')contextFiles++;
+        return original.stableStringify(value);
+      }});
+    }
+    createVerifierRuntime.loadScript(runtime,fs.readFileSync(file,'utf8'),{filename:file});
+  }
+  const project=runtime.closedLoopCore.createBlankState('JOB-OVERSIZED-CONTEXT');
+  const text=Array.from({length:9000},(_,i)=>'資料 '+i.toString(36)+'🙂').join('\n');
+  project.job.EXACT_USER_OBJECTIVE_VERBATIM=text;
+  runtime.closedLoopWorkflowEngine.ensureShape(project);
+  runtime.closedLoopWorkflowEngine.recalculate(project);
+  const owner=runtime.closedLoopPromptEngine,record=owner.buildPromptRecord(1,project,{operation:'COMPLETE'});
+  const files=owner.materializePromptContextFiles(record,project);
+  const member=files.flatMap(file=>JSON.parse(file.text).members).find(entry=>entry.value===text);
+  assert(member?.byteLength===Buffer.byteLength(text)&&member.sha256===runtime.closedLoopHash.sha256Text(text),'Oversized prompt member lost its authentic text.');
+  assert(contextFiles>0&&standaloneMembers===0,'Oversized prompt member was serialized separately before attachment.');
+}
+
 assert(Object.keys(prompts.procedures).length===30,'Every one of 30 stages must have an explicit prompt procedure.');
 for(let s=1;s<=30;s++){const p=String(prompts.procedures[s]||'');assert(p.length>120,`Stage ${s} procedure is not substantive.`);assert(!p.includes('Perform only Stage '+String(s).padStart(2,'0')+' —'),`Stage ${s} still uses generic fallback.`);}
 const operationMarkers={17:{EXECUTE_RUN:'Stage 17 EXECUTE_RUN',VERIFY:'Stage 17 VERIFY',COMPARE:'Stage 17 COMPARE',ROOT_CAUSE:'Stage 17 ROOT_CAUSE',REGRESSION:'Stage 17 REGRESSION',CORRECT:'Stage 17 CORRECT'},19:{EXECUTE_RUN:'Stage 19 EXECUTE_RUN',VERIFY:'Stage 19 VERIFY',COMPARE:'Stage 19 COMPARE',REGRESSION_VERIFY:'Stage 19 REGRESSION_VERIFY'}};

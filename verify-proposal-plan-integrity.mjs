@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {stage04AcceptanceFixture,stage04AcceptanceEnvelope} from './test-fixtures.mjs';
 globalThis.dispatchEvent=()=>{};
 for(const file of ['workbook','hash','workflow-schema','test-runtime','workflow-engine','prompt-engine','response-ingestion']){
- let source=fs.readFileSync(file+'.js','utf8');if(file==='response-ingestion'&&process.env.CLOSED_LOOP_PROPOSAL_PLAN_FAULT==='1'){const anchor='assertProposalPlan(project,proposal,latest,raw);';assert.ok(source.includes(anchor));source=source.replace(anchor,'/* Deliberate disposable precommit fault. */');}createVerifierRuntime.loadScript(globalThis,source,{filename:file+'.js'});
+ let source=fs.readFileSync(file+'.js','utf8');if(file==='response-ingestion'&&process.env.CLOSED_LOOP_PROPOSAL_PLAN_FAULT==='1'){const anchor='assertProposalPlan(project,proposal,latest,raw,ownedPlan);';assert.ok(source.includes(anchor));source=source.replace(anchor,'/* Deliberate disposable precommit fault. */');}createVerifierRuntime.loadScript(globalThis,source,{filename:file+'.js'});
 }
 const runtime={core:closedLoopCore,schema:closedLoopWorkflowSchema,engine:closedLoopWorkflowEngine,prompts:closedLoopPromptEngine,ingestion:closedLoopResponseIngestion}, {engine,prompts,ingestion}=runtime;
 const project=stage04AcceptanceFixture(runtime,'DISPOSABLE-PROPOSAL-PLAN'),prompt=prompts.buildPromptRecord(4,project,engine.preparePromptContext(project,4,{operation:'COMPLETE'}).options);project.projectData.generatedPrompts.push(prompt);
@@ -28,6 +28,39 @@ for(const [name,mutate] of [
  assert.equal(ingestion.commit(prepared.project,prepared.proposal.proposalId).acceptedChange.status,'COMMITTED','Removing the violation did not restore acceptance');cases.push({name,rejected:true,repairedAccepted:true});
 }
 if(process.env.CLOSED_LOOP_PROPOSAL_PLAN_FAULT!=='1'){
+ const largeEnvelope=structuredClone(envelope);
+ // A structured handoff may contain whitespace up to its file capacity while
+ // each individual Stage 04 evidence field has its own semantic length bound.
+ const raw=JSON.stringify(largeEnvelope)+' \r\n\t'.repeat(262144);
+ const large=ingestion.prepare(project,{stage:4,text:raw,promptRecord:prompt});
+ assert.equal(large.validation.valid,true,JSON.stringify(large.validation.issues));
+ const accepted=ingestion.commit(large.project,large.proposal.proposalId);
+ assert.equal(accepted.acceptedChange.status,'COMMITTED');
+ const forged=engine.clone(large.project),candidate=forged.projectData.responseProposals.at(-1);
+ candidate.envelope.records.requirements[0].fields.OBSERVABLE_SATISFACTION_CONDITION+='!';
+ assert.throws(()=>ingestion.commit(forged,candidate.proposalId),error=>error.code==='PROPOSAL_RESPONSE_MISMATCH');
+ const at='2026-01-01T00:00:00.000Z',saved=accepted.project,documents=saved.projectData;
+ const projectInput=()=>engine.applicationProjectionInput(saved,at);
+ const cold=projectInput();
+ let edited;
+ const selected=[documents.rawResponses,documents.generatedOutputs,documents.responseProposals,documents.extractionManifests];
+ const scoped=closedLoopHash.createCanonicalDigestScope(selected);
+ assert.ok(scoped);
+ try{closedLoopHash.withCanonicalDigestScope(scoped,()=>{
+   assert.deepEqual(projectInput(),cold);
+   assert.deepEqual(projectInput(),cold);
+   documents.generatedOutputs.at(-1).output+='x';
+   edited=projectInput();
+   assert.notEqual(edited.sourceProjections.nonrecordProjectData.generatedOutputs,cold.sourceProjections.nonrecordProjectData.generatedOutputs);
+   const latest=documents.rawResponses.at(-1);
+   const bytes=latest.completeRawResponse;
+   latest.completeRawResponse=bytes+'\uD800';
+   try{assert.throws(projectInput,/unpaired UTF-16 high surrogate/);}
+   finally{latest.completeRawResponse=bytes;}
+ },new WeakSet(selected));}finally{closedLoopHash.disposeCanonicalDigestScope(scoped);}
+ assert.deepEqual(projectInput(),edited);
+ cases.push({name:'large-response-exact-acceptance-and-projection-revalidation',rejectedAlteredEnvelope:true,rejectedMalformedText:true});
+
  const fault=(await runVerifier(process.execPath,[import.meta.filename],{encoding:'utf8',env:{...process.env,CLOSED_LOOP_PROPOSAL_PLAN_FAULT:'1'},maxBuffer:8*1024*1024}));assertDetectedFault(fault,'PROPOSAL_PLAN_ORACLE','Bypassed precommit comparison escaped detection');assert.match(fault.stderr,/PROPOSAL_PLAN_ORACLE/,'Fault failed for an unrelated reason');cases.push({name:'bypassed-precommit-implementation',detected:true});
 }
 console.log(JSON.stringify({proposalPlanIntegrity:'PASS',synthetic:true,environment:'Production workflow and ingestion with synthetic Stage 01–04 prerequisites; no browser or external-actor claim',cases},null,2));

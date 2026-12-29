@@ -11,7 +11,7 @@ import {evidenceFingerprint,readExecutionReceipts,aggregateExecutedEvidence,requ
 
 const hash=globalThis.closedLoopHash;
 export const manifestName='closed-loop-deployment-manifest.json';
-export const runtimePaths=['index.html','workbook.js','hash.js','workflow-schema.js','test-runtime.js','test-worker.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','TEST_PROJECT.json','.nojekyll'];
+export const runtimePaths=['index.html','workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','test-worker.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','TEST_PROJECT.json','.nojekyll'];
 export const foundationProofSteps=[
   'Syntax','Schema, ownership, and single-architecture proof','Deployment manifest, build identity, and reproducibility',
   'Complete 30-stage canonical data-route closure','Contract-profile migration','Stage 01 agent response contract alignment',
@@ -265,7 +265,7 @@ export function validateSite(directory){
   const manifest=readJson(path.join(directory,manifestName)),unsigned={...manifest};delete unsigned.manifestDigest;
   requireValue(manifest.schema==='closed-loop-deployment-manifest/1','Invalid deployment manifest schema.');
   requireValue(manifest.manifestDigest?.hashAlgorithm==='SHA-256'&&manifest.manifestDigest.digest===hash.sha256Value(unsigned),'Deployment manifest digest mismatch.');
-  requireValue(manifest.canonicalOrigin==='https://sjonesjones917.github.io'&&manifest.canonicalHost==='sjonesjones917.github.io'&&manifest.canonicalBasePath==='/closed-loop-tracker/'&&manifest.deploymentEnvironment==='github-pages','Wrong deployment origin or environment.');
+  requireValue(manifest.canonicalOrigin==='https://closed-loop-tracker.sjones-jones917.workers.dev'&&manifest.canonicalHost==='closed-loop-tracker.sjones-jones917.workers.dev'&&manifest.canonicalBasePath==='/closed-loop-tracker/'&&manifest.deploymentEnvironment==='cloudflare-workers-static-assets','Wrong deployment origin or environment.');
   requireValue(manifest.noCrossOriginRedirect===true&&manifest.permittedRuntimeOrigin==='SAME_ORIGIN_ONLY','Invalid deployment origin policy.');
   requireValue(Array.isArray(manifest.runtimeResources)&&JSON.stringify(manifest.runtimeResources.map(r=>r.path).sort())===JSON.stringify([...runtimePaths].sort()),'Incomplete or duplicate runtime resource graph.');
   for(const resource of manifest.runtimeResources){

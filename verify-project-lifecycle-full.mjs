@@ -7,14 +7,14 @@ import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import {scalarFor,recordProposal,acceptPrerequisite,stage01AcceptanceFixture,boundedSearchProposal,registerFixtureSourceSearchCapability,stage04AcceptanceFixture,evidence,accumulatedStage04Fixture,stage04AcceptanceFixtureSource} from './test-fixtures.mjs';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
-import {projectStoreRuntime,storageBroadcastNetwork,bindProjectActivationUi,adaptProjectStoreSource} from './test-project-store-runtime.mjs';
+import {projectStoreRuntime,storageBroadcastNetwork,bindProjectActivationUi,adaptProjectStoreSource,syntheticStringKeyRange} from './test-project-store-runtime.mjs';
 // These focused fixtures exercise ordinary projects outside device acceptance mode.
 // History is exercised by verify-recoverable-history and the browser recovery gate.
 const inactiveMobileAcceptance={captureCurrentView:async()=>{},captureView:()=>null,recordCommittedBoundary:async()=>{},APPLICATION_SESSION_ID:'LIFECYCLE-TEST',initializeHistoryNavigation:async()=>{},focusAfterAction:node=>node?.focus(),mobileSessionCurrent:()=>false,recordMobileExport:async()=>{},recordMobileOperation:async()=>{},recordMobileValidation:async()=>{},mobileBackupSelection:async()=>null,recordMobileBackupRestore:async()=>{}};
 
 // Supply host facilities explicitly; never alter VM or String built-ins.
 const exportBoundariesOnly=process.argv.includes('--export-boundaries-only');
-const lifecycleContext=context=>createVerifierRuntime({setTimeout,clearTimeout,AbortController,...context});
+const lifecycleContext=context=>createVerifierRuntime({setTimeout,clearTimeout,AbortController,IDBKeyRange:syntheticStringKeyRange,...context});
 let blockedUpgradeError;
 const assert=(value,message)=>{if(!value)throw new Error(message);};
 const app=fs.readFileSync('app-core.js','utf8'),store=fs.readFileSync('project-store.js','utf8'),ingestion=fs.readFileSync('response-ingestion.js','utf8'),engineSource=fs.readFileSync('workflow-engine.js','utf8'),pages=fs.readFileSync('.github/workflows/pages.yml','utf8'),html=fs.readFileSync('index.html','utf8'),browserExtra=fs.readFileSync('verify-browser-extra.mjs','utf8');
@@ -261,7 +261,9 @@ assert(delivered.at(-1).name==='after-navigation','An interrupted export left su
 const packageDownloads=[],packageRequests=[];let activePackages=0,maxActivePackages=0,rejectNextPackage=false;
 const packageRuntime=lifecycleContext({...inactiveMobileAcceptance,withStorageActivity:async(_label,operation)=>operation(),current:{job:{JOB_ID:'PACKAGE-A'}},setTimeout,announce:()=>{},render:()=>{},refreshProjectStorage:async()=>{},$:()=>null,document:{querySelectorAll:()=>[],createElement:()=>({click(){packageDownloads.push({filename:this.download,href:this.href});}})},URL:{createObjectURL:blob=>`blob:${blob.jobId}`,revokeObjectURL:()=>{}},projectStore:{storageHealth:async()=>({}),exportPackage:async jobId=>{packageRequests.push(jobId);activePackages++;maxActivePackages=Math.max(maxActivePackages,activePackages);await new Promise(resolve=>setTimeout(resolve,10));activePackages--;if(rejectNextPackage){rejectNextPackage=false;throw new Error('CONTROLLED_PACKAGE_EXPORT_FAILURE');}return {jobId};}}});
 const packageStart=app.indexOf('let pendingBackupAction=');assert(packageStart>=0,'Complete export helpers are unavailable.');
-vm.runInContext('let storageHealthRefresh=null;'+storageHealthSource+app.slice(packageStart,app.indexOf('async function verifyStoredFilesNow()',packageStart))+'\nglobalThis.exportCompletePackage=downloadProjectPackage;',packageRuntime);
+// The export names its download through the application's own download-name policy (safeDownloadName, defined beside esc).
+const downloadNameStart=app.indexOf('safeDownloadName=');assert(downloadNameStart>=0,'Download-name policy is unavailable.');const downloadNameSource='const '+app.slice(downloadNameStart,app.indexOf('\n',downloadNameStart))+'\n';
+vm.runInContext('let storageHealthRefresh=null;'+downloadNameSource+storageHealthSource+app.slice(packageStart,app.indexOf('async function verifyStoredFilesNow()',packageStart))+'\nglobalThis.exportCompletePackage=downloadProjectPackage;',packageRuntime);
 const originalExport=packageRuntime.exportCompletePackage();packageRuntime.current={job:{JOB_ID:'PACKAGE-B'}};const otherBackup=packageRuntime.exportCompletePackage('backup');packageRuntime.current={job:{JOB_ID:'PACKAGE-C'}};
 await Promise.all([originalExport,otherBackup]);
 assert(packageDownloads.map(x=>x.filename).join(',')==='PACKAGE-A.closed-loop.json.gz,PACKAGE-B.backup.closed-loop.json.gz',`Project navigation renamed exported bytes: ${JSON.stringify(packageDownloads)}`);
@@ -483,7 +485,7 @@ const storageRead=(value,parseJson=parseStorageJson)=>{if(value===undefined)retu
 storageRuntime.openStorageTransaction=async(names,mode)=>{
   const selected=Array.isArray(names)?names:[names],pending=new Map(selected.map(name=>[name,new Map(storageRows.get(name)||[])]));
   storageAccess.push({kind:'transaction',names:selected,mode});
-  return {objectStore:name=>({get:key=>{storageAccess.push({kind:'get',name,key});return {result:storageRead(pending.get(name).get(key))};},getAllKeys:()=>{storageAccess.push({kind:'getAllKeys',name});return {result:[...pending.get(name).keys()].sort()};},getAll:()=>{storageAccess.push({kind:'getAll',name});return {result:[...pending.get(name).values()].map(row=>storageRead(row))};},index:indexName=>({openKeyCursor:()=>{storageAccess.push({kind:'indexKeys',name,indexName});const keys=[...pending.get(name).values()].map(row=>row[indexName]).filter(Boolean).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));const req={};let i=0;const advance=()=>{req.result=i<keys.length?{key:keys[i++],continue:()=>queueMicrotask(advance)}:null;req.onsuccess?.();};queueMicrotask(advance);return req;},getAll:key=>{storageAccess.push({kind:'indexGetAll',name,indexName,key});return {result:[...pending.get(name).values()].filter(row=>String(row[indexName])===String(key)).map(row=>storageRead(row))};}}),count:()=>({result:pending.get(name).size}),put:row=>{storageAccess.push({kind:'put',name,key:row.jobId||row.key||row.artifactId});pending.get(name).set(name==='projects'?row.jobId:name==='artifacts'?row.artifactId:row.key,structuredClone(row));},delete:key=>pending.get(name).delete(key)}),commit(){if(mode==='readwrite')for(const [name,rows] of pending)storageRows.set(name,rows);},abort(){}};
+  return {objectStore:name=>({get:key=>{storageAccess.push({kind:'get',name,key});return {result:storageRead(pending.get(name).get(key))};},getAllKeys:range=>{storageAccess.push({kind:'getAllKeys',name,range});return {result:[...pending.get(name).keys()].filter(key=>range===undefined||range.includes(key)).sort()};},getAll:()=>{storageAccess.push({kind:'getAll',name});return {result:[...pending.get(name).values()].map(row=>storageRead(row))};},index:indexName=>({openKeyCursor:()=>{storageAccess.push({kind:'indexKeys',name,indexName});const keys=[...pending.get(name).values()].map(row=>row[indexName]).filter(Boolean).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));const req={};let i=0;const advance=()=>{req.result=i<keys.length?{key:keys[i++],continue:()=>queueMicrotask(advance)}:null;req.onsuccess?.();};queueMicrotask(advance);return req;},getAll:key=>{storageAccess.push({kind:'indexGetAll',name,indexName,key});return {result:[...pending.get(name).values()].filter(row=>String(row[indexName])===String(key)).map(row=>storageRead(row))};}}),count:()=>({result:pending.get(name).size}),put:row=>{storageAccess.push({kind:'put',name,key:row.jobId||row.key||row.artifactId});pending.get(name).set(name==='projects'?row.jobId:name==='artifacts'?row.artifactId:row.key,structuredClone(row));},delete:key=>pending.get(name).delete(key)}),commit(){if(mode==='readwrite')for(const [name,rows] of pending)storageRows.set(name,rows);},abort(){}};
 };
 for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js']){
   let source=fs.readFileSync(file,'utf8');
@@ -658,7 +660,7 @@ await storageRegression('diagnostics:complete-exports-do-not-wait-for-health',as
   const downloads=[],errors=[],status={textContent:''};let release,entered,healthCalls=0,active=0,maxActive=0;
   const reached=new Promise(resolve=>entered=resolve),held=new Promise(resolve=>release=resolve);
   const runtime=lifecycleContext({...inactiveMobileAcceptance,withStorageActivity:async(_label,operation)=>operation(),current:{job:{JOB_ID:'DIAGNOSTICS-EXPORT'}},setTimeout,announce:()=>{},render:()=>{},refreshProjectStorage:async()=>{},$:selector=>selector==='#storage-status'?status:null,console:{error:()=>{}},document:{querySelectorAll:()=>[],createElement:()=>({click(){downloads.push(this.download);}})},URL:{createObjectURL:()=> 'blob:verified-package',revokeObjectURL(){}},projectStore:{storageHealth:async()=>{healthCalls++;entered();await held;throw new Error('CONTROLLED_DIAGNOSTICS_FAILURE');},exportPackage:async()=>{active++;maxActive=Math.max(maxActive,active);await new Promise(resolve=>setTimeout(resolve,0));active--;return {};}}});
-  vm.runInContext('let storageHealthRefresh=null;'+storageHealthSource+app.slice(packageStart,app.indexOf('async function verifyStoredFilesNow()',packageStart))+';globalThis.exportCompletePackage=downloadProjectPackage;',runtime);
+  vm.runInContext('let storageHealthRefresh=null;'+downloadNameSource+storageHealthSource+app.slice(packageStart,app.indexOf('async function verifyStoredFilesNow()',packageStart))+';globalThis.exportCompletePackage=downloadProjectPackage;',runtime);
   let completed=0;const first=runtime.exportCompletePackage().then(()=>completed++,e=>errors.push(e)),second=runtime.exportCompletePackage('backup').then(()=>completed++,e=>errors.push(e));
   await reached;await new Promise(resolve=>setTimeout(resolve,25));const whileHeld={downloads:downloads.length,completed};release();await Promise.all([first,second]);await new Promise(resolve=>setTimeout(resolve,0));
   assert(whileHeld.downloads===2&&whileHeld.completed===2,`Optional storage diagnostics stalled verified exports: ${JSON.stringify(whileHeld)}.`);
@@ -745,7 +747,7 @@ await storageRegression('prompt-context:historical-eligibility-and-backup-custod
 // File intake must retain its original project, revision, stage and byte owner
 // through every asynchronous boundary. Only the database I/O is substituted.
 vm.runInContext(app.match(/^const artifactIdFor=.*$/m)[0],storageRuntime);
-for(const name of ['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','registerStageFiles'])vm.runInContext(appFunction(name),storageRuntime);
+for(const name of ['logicalFilePath','storeArtifactFile','suppliedUtf8BomPrefix','suppliedLeadingWord','suppliedZipCandidate','suppliedArchiveMemberText','suppliedArchiveListing','registerStageFiles'])vm.runInContext(appFunction(name),storageRuntime);
 for(const count of [1,64,65,129])await storageRegression(`file-intake:bounded-registration:${count}`,async()=>{
   await vm.runInContext(`(async()=>{
     current=await makeStored('INTAKE-BATCH-'+${count});projects=[current];failures=[];
@@ -815,10 +817,13 @@ await storageRegression('file-intake:post-commit-render-failure-keeps-bytes',asy
 await storageRegression('storage-refresh:navigation-cannot-replace-totals',async()=>{
   vm.runInContext(appFunction('refreshProjectStorage'),storageRuntime);
   await vm.runInContext(`(async()=>{globalThis.refreshA=await makeStored('REFRESH-A');globalThis.refreshB=await makeStored('REFRESH-B');current=refreshA;projectStorage={artifactCount:72,byteSize:1200};})()`,storageRuntime);
-  let reached,release;const entered=new Promise(resolve=>reached=resolve),held=new Promise(resolve=>release=resolve),original=storageRuntime.projectStore.listArtifacts;
-  storageRuntime.projectStore.listArtifacts=async id=>{reached();await held;return original(id);};
-  const pending=vm.runInContext('refreshProjectStorage()',storageRuntime);await entered;storageRuntime.current=storageRuntime.refreshB;release();await pending;
-  storageRuntime.projectStore.listArtifacts=original;
+  let reached,release;const entered=new Promise(resolve=>reached=resolve),held=new Promise(resolve=>release=resolve),original=storageRuntime.projectStore.storedArtifactSummary;
+  storageRuntime.projectStore.storedArtifactSummary=async id=>{reached();await held;return original(id);};
+  const pending=vm.runInContext('refreshProjectStorage()',storageRuntime);
+  try{
+    await Promise.race([entered,pending.then(()=>{throw Error('Storage refresh completed without reading the current project inventory.');})]);
+    storageRuntime.current=storageRuntime.refreshB;release();await pending;
+  }finally{release();storageRuntime.projectStore.storedArtifactSummary=original;}
   assert(storageRuntime.projectStorage.artifactCount===72,'A completed refresh replaced another project\'s displayed file totals.');
   storageRuntime.refreshProjectStorage=async()=>{};
 });
@@ -1000,11 +1005,16 @@ for(const failHealth of [false,true])await storageRegression('diagnostics:startu
 // Execute both contexts of the same production owner and simulate a lost worker
 // acknowledgement after its real transaction logic commits to the test database.
 const workerNotifications=storageBroadcastNetwork();
-let dropWorkerReply=false,workerExecutions=0,lastStorageWorker;
+let dropWorkerReply=false,workerExecutions=0,forwardedBackupProgress=0,lastStorageWorker;
 class StoreWorkerFixture{
   constructor(url){
     this.stopped=false;let listener;
-    const worker=lifecycleContext({...inactiveMobileAcceptance,BroadcastChannel:workerNotifications.Channel,Blob,Uint8Array,ArrayBuffer,DataView,TextEncoder,TextDecoder,ReadableStream,CompressionStream,DecompressionStream,Response,URL,URLSearchParams,crypto:globalThis.crypto,btoa,atob,setTimeout,console,Event:globalThis.Event,dispatchEvent:()=>true,location:new URL(url),openStorageTransaction:storageRuntime.openStorageTransaction,addEventListener:(type,callback)=>{if(type==='message')listener=callback;},postMessage:message=>{if(this.stopped)return;if(dropWorkerReply){dropWorkerReply=false;this.onerror?.({message:'CONTROLLED_LOST_COMMITTED_REPLY'});}else this.onmessage?.({data:storageRead(message)});}});
+    const worker=lifecycleContext({...inactiveMobileAcceptance,BroadcastChannel:workerNotifications.Channel,Blob,Uint8Array,ArrayBuffer,DataView,TextEncoder,TextDecoder,ReadableStream,CompressionStream,DecompressionStream,Response,URL,URLSearchParams,crypto:globalThis.crypto,btoa,atob,setTimeout,console,Event:globalThis.Event,dispatchEvent:()=>true,location:new URL(url),openStorageTransaction:storageRuntime.openStorageTransaction,addEventListener:(type,callback)=>{if(type==='message')listener=callback;},postMessage:message=>{
+      if(this.stopped)return;
+      if(dropWorkerReply&&message.ok===true){dropWorkerReply=false;this.onerror?.({message:'CONTROLLED_LOST_COMMITTED_REPLY'});return;}
+      if(dropWorkerReply&&message.backupProgress)forwardedBackupProgress++;
+      this.onmessage?.({data:storageRead(message)});
+    }});
     const parseWorkerJson=vm.runInContext('text=>JSON.parse(text)',worker);
     worker.workerRead=value=>storageRead(value,parseWorkerJson);
     worker.importScripts=(...urls)=>{for(const url of urls){const file=String(url).split('?')[0];vm.runInContext(fs.readFileSync(file,'utf8'),worker,{filename:file});}};
@@ -1076,7 +1086,9 @@ await storageRegression('storage-worker:atomic-abort-and-import-recovery',async(
   storageRuntime.__closedLoopStorageFault='before-transaction-commit';let error;
   try{await vm.runInContext(`makeStored('WORKER-ABORT')`,storageRuntime);}catch(e){error=e;}finally{delete storageRuntime.__closedLoopStorageFault;}
   assert(error?.code==='INJECTED_STORAGE_FAILURE'&&!(await storageRuntime.projectStore.readProject('WORKER-ABORT')),'Worker acknowledged a partially committed save.');
+  const before=workerExecutions,progressBefore=forwardedBackupProgress;
   dropWorkerReply=true;const restored=await storageRuntime.projectStore.importPackage(storageRuntime.goodBackup);
+  assert(!dropWorkerReply&&forwardedBackupProgress>progressBefore&&workerExecutions===before+1,'A committed import must forward progress, lose only its final acknowledgment and recover without executing again.');
   assert(restored.job.JOB_ID==='BACKUP-CLOSURE'&&(await storageRuntime.projectStore.listArtifacts(restored.job.JOB_ID)).some(row=>row.filename==='required.txt'),'Worker lost a committed import and its bytes after response failure.');
 });
 assert(lifecycleFailures.length===0,JSON.stringify(lifecycleFailures,null,2));

@@ -32,4 +32,20 @@ const claimed=copy(p);claimed.stages[1].status='COMPLETE';claimed.stages[1].agen
 const recalculated=copy(p);engine.recalculate(recalculated);nongating(recalculated,'recalculation preserves historical non-gating state');
 const saved=await store.writeProject(p,{expectedProjectRevision:0,incrementRevision:false,createOnly:true}),loaded=await store.readProject(saved.job.JOB_ID);nongating(loaded,'storage reload preserves historical non-gating state');
 assert.deepEqual(loaded.projectData.migrationArchives,p.projectData.migrationArchives);
+// The legacy path stays visible: a lasting notice on the Overview and on Stage 01
+// whenever the project carries the LEGACY_NON_GATING marker, never otherwise.
+{
+ const LEGACY_NOTICE='This project was converted from an earlier format. Records from before the conversion are kept as history and do not count toward any stage. Work accepted from now on follows the current rules.';
+ vm.runInContext(extract('function legacyFormatNoticeMarkup(','\nfunction overview('),runtime);
+ const notice=project=>{runtime.current=project;return String(vm.runInContext('legacyFormatNoticeMarkup()',runtime));};
+ for(const [label,project] of [['imported',p],['recalculated',recalculated],['reloaded',loaded]])assert(notice(project).includes(LEGACY_NOTICE),'LEGACY_NOTICE_ORACLE: '+label);
+ const current=core.createBlankState('JOB-CURRENT-PROFILE-NOTICE');engine.ensureShape(current);
+ assert.equal(schema.validateContractProfile(current).valid,true,'LEGACY_NOTICE_CONTROL_ORACLE: the control must carry the current profile.');
+ assert.equal(notice(current),'','LEGACY_NOTICE_ORACLE: a current-profile project must not show the conversion notice.');
+ assert(extract('function overview(','\nconst jobFields=').includes('${legacyFormatNoticeMarkup()}${nextActionMarkup(true)}'),'LEGACY_NOTICE_OVERVIEW_ORACLE');
+ const stageOne=extract('function humanStageMarkup(','/* Stages 10, 20 and 28');
+ assert.equal(stageOne.split('return `${legacyFormatNoticeMarkup()}').length,3,'LEGACY_NOTICE_STAGE01_ORACLE: both Stage 01 branches must lead with the notice.');
+ assert.equal(JSON.stringify(loaded.projectData.contractProfileMigration),JSON.stringify(p.projectData.contractProfileMigration),'Rendering the notice changed the stored marker.');
+ cases.push('the conversion notice shows on the Overview and Stage 01 for a legacy project only');
+}
 console.log(JSON.stringify({retainedLegacyBoundary:'PASS',cases,sourceRule:'specification §13 lines1002–1010; historical evidence is not current authority'},null,2));

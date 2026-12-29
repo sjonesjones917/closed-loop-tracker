@@ -100,7 +100,7 @@ function instrumentCaptureAudit(source){
  }
  source=replaceOnce(source,'if(pair)checkpointDigestPairs.add(pair);\n  // With a bound pair','if(pair){checkpointDigestPairs.add(pair);globalThis.__privateSite?.(\'checkpointPair\',pair.snapshot);}\n  // With a bound pair');
  source=replaceOnce(source,'rootCertificates.add(root);unverifiedWriteRoots.add(root);return root;','globalThis.__privateSite?.(\'rootCertificate\',root.snapshot);globalThis.__privateSite?.(\'rootCertificateProject\',root.project);rootCertificates.add(root);unverifiedWriteRoots.add(root);return root;');
- source=replaceOnce(source,'const candidateDigest=projectSha256(candidate),candidateProof=verifiedProjectIntegrity(candidate,candidateDigest);','const candidateDigest=projectSha256(candidate),candidateProof=verifiedProjectIntegrity(candidate,candidateDigest);globalThis.__privateSite?.(\'mutationCandidate\',candidateProof.snapshot);');
+ source=replaceOnce(source,'const candidateProof=verifiedProjectIntegrity(candidate,candidateDigest);','const candidateProof=verifiedProjectIntegrity(candidate,candidateDigest);globalThis.__privateSite?.(\'mutationCandidate\',candidateProof.snapshot);');
  source=replaceOnce(source,'const digest=pair?pair.projectSha256:projectSha256(next),integrity=verifiedProjectIntegrity(next,digest);\n  await persistProjectPromptFiles(','const digest=pair?pair.projectSha256:projectSha256(next),integrity=verifiedProjectIntegrity(next,digest);globalThis.__privateSite?.(\'canonicalEncodeSource\',integrity.snapshot);\n  await persistProjectPromptFiles(');
  source=replaceOnce(source,'globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS','globalThis.__captureState=()=>({commit:Boolean(recentOperationalCommitRead),receipt:Boolean(recentOperationalCommitRead)&&capturedIntegrityProofs.has(recentOperationalCommitRead),row:Boolean(recentOperationalCommitRead?.row)&&capturedValueProofs.has(recentOperationalCommitRead.row),journal:recentOperationalCommitRead?.journal?capturedValueProofs.has(recentOperationalCommitRead.journal):null});globalThis.__privateRead=readProjectForTransaction;globalThis.__readCaptured=value=>capturedIntegrityProofs.has(value);globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS');
  return source;
@@ -129,6 +129,9 @@ export async function verifyCapturedReceiptStoreAudit({source=read('project-stor
  p=await r.store.writeProject(p,{expectedProjectRevision:p.revision});
  assert.deepEqual(captureState(r),{commit:true,receipt:true,row:false,journal:null},'CAPTURED_RECEIPT_CANONICAL_COMMIT_ORACLE');cases.push('canonical-commit-captured');
  const canonical=r.copy(p);canonical.job.JOB_TITLE='Captured audit second '+'retained content '.repeat(200);r.engine.recalculate(canonical);p=await r.store.writeProject(canonical,{expectedProjectRevision:p.revision});
+ assert.equal(observed.get('mutationCandidate')||0,0,'Changed writes copied an unused full-project candidate proof');
+ p=await r.store.writeProject(p,{expectedProjectRevision:p.revision});
+ assert.equal(observed.get('mutationCandidate'),1,'No-op write must still bind the actual copied target');
  for(const view of ['Records','Workflow']){const next=r.copy(p);next.activeView=view;p=await r.store.writeProject(next,{operational:true,expectedProjectRevision:p.revision,expectedStateSha256:p.projectSha256});
   assert.deepEqual(captureState(r),{commit:true,receipt:true,row:true,journal:true},'CAPTURED_RECEIPT_OPERATIONAL_COMMIT_ORACLE '+view);}
  cases.push('operational-commit-captured');

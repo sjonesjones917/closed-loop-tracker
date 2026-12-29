@@ -93,19 +93,23 @@ export async function verifyCanonicalReadProof(options={}){
 // check. Its decoder independently rejects bad bytes even if this earlier
 // preparer hash is omitted. Exercise this exact private owner separately;
 // this is a Node function boundary, never a corrupt-command admission claim.
-async function verifyRetainedPartHashOwner(source,r,fixture,caseId){
+async function verifyRetainedPartHashOwner(sourceOverrides,fixture,caseId){
+ const source=sourceOverrides['project-store.js'];
  const begin='  async function retainValue(sha256,blob){',end='\n  const unusableRoots=',start=source.indexOf(begin),finish=source.indexOf(end,start);
  assert(start>=0&&finish>start&&source.indexOf(begin,start+1)<0,'PRIVATE_RETAINED_HASH_SOURCE_BOUNDARY_ORACLE');
- const body=source.slice(start,finish),historyKeyLine=source.match(/^const historyKey=.*;$/m)?.[0],historyFileKeyLine=source.match(/^const historyFileKey=.*;$/m)?.[0],storageErrorLine=source.match(/^const storageError=.*;$/m)?.[0];
- assert(historyKeyLine&&historyFileKeyLine&&storageErrorLine,'PRIVATE_RETAINED_HASH_DEPENDENCY_SOURCE_ORACLE');
- const create=new Function('hash','Blob','state','newFiles','retainedFiles','metaGet','verifiedValues','jobId',historyKeyLine+'\n'+historyFileKeyLine+'\n'+storageErrorLine+'\n'+body+'\nreturn retainValue;');
+ // Run the exact body inside a separate copy of the store so loadScopedFiles
+ // and the other private dependencies resolve in their production closure.
+ const body=source.slice(start,finish),anchor='globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS';
+ assert.equal(source.split(anchor).length,2,'PRIVATE_RETAINED_HASH_DEPENDENCY_SOURCE_ORACLE');
+ const expose='globalThis.__createRetainedHashOwner=(state,newFiles,retainedFiles,metaGet,verifiedValues,jobId)=>{\n'+body+'\nreturn retainValue;\n};\n';
+ const r=projectStoreRuntime({sourceOverrides:{...sourceOverrides,'project-store.js':source.replace(anchor,()=>expose+anchor)}}),create=r.runtime.__createRetainedHashOwner;
  assert.equal(fixture.originalBlob.size,fixture.byteSize,'PRIVATE_RETAINED_HASH_VALID_SIZE_ORACLE');assert.equal(await r.runtime.closedLoopHash.sha256Bytes(fixture.originalBlob),fixture.sha256,'PRIVATE_RETAINED_HASH_VALID_DIGEST_ORACLE');
  const controls=[];
  for(const name of ['valid','missing-blob','wrong-size','same-size-corrupt']){
   const row={sha256:fixture.sha256,...(name==='missing-blob'?{}:{blob:name==='valid'?fixture.originalBlob:name==='wrong-size'?new Blob(['X']):fixture.corruptBlob})};
   if(name==='wrong-size')assert.notEqual(row.blob.size,fixture.byteSize,'PRIVATE_RETAINED_HASH_WRONG_SIZE_PREREQUISITE');
   if(name==='same-size-corrupt'){assert.equal(row.blob.size,fixture.byteSize);assert.notEqual(await r.runtime.closedLoopHash.sha256Bytes(row.blob),fixture.sha256);}
-  const state={files:{[fixture.sha256]:{byteSize:fixture.byteSize}}},values=new Set(),read=async key=>{assert.equal(key,'recovery:'+fixture.jobId+':bytes:'+fixture.sha256);return row;},owner=create(r.runtime.closedLoopHash,Blob,state,[],[],read,values,fixture.jobId);
+  const state={files:{[fixture.sha256]:{byteSize:fixture.byteSize}}},values=new Set(),read=async key=>{assert.equal(key,'recovery:'+fixture.jobId+':bytes:'+fixture.sha256);return row;},owner=create(state,[],[],read,values,fixture.jobId);
   if(name==='valid'){await owner(fixture.sha256,null);assert.equal(values.has(fixture.sha256),true);controls.push({caseId:name,result:'PASS',accepted:true});}
   else{await assert.rejects(()=>owner(fixture.sha256,null),error=>error.code==='HISTORY_FILE_INTEGRITY_FAILED','PRIVATE_READ_REJECTION_ORACLE '+caseId+' private retainValue '+name);assert.equal(values.size,0);controls.push({caseId:name,result:'PASS',error:'HISTORY_FILE_INTEGRITY_FAILED'});}
  }
@@ -115,7 +119,7 @@ async function verifyPrivateReadProof({sourceOverrides={},fault=null,caseFilter=
  const runtimeFiles=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
  sourceOverrides={...Object.fromEntries(runtimeFiles.map(file=>[file,fs.readFileSync(file,'utf8')])),...sourceOverrides};
  if(fault==='digest-label-only'){const source=sourceOverrides['project-store.js']??fs.readFileSync('project-store.js','utf8'),anchor='!privateCopyMatches(verifiedRead.row,row)||!privateCopyMatches(verifiedRead.journal,journal)';assert.equal(source.split(anchor).length,2,'PRIVATE_READ_FAULT_ANCHOR_ORACLE');sourceOverrides={...sourceOverrides,'project-store.js':source.replace(anchor,'verifiedRead.row?.projectSha256!==row?.projectSha256||verifiedRead.journal?.value?.sha256!==journal?.value?.sha256')};}
- if(fault==='omit-retained-prompt-context-copy'){const source=sourceOverrides['project-store.js'],anchor='globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(candidate,next);';assert.equal(source.split(anchor).length,2,'CANONICAL_RETAINED_CONTEXT_FAULT_ANCHOR_ORACLE');sourceOverrides={...sourceOverrides,'project-store.js':source.replace(anchor,'')};}
+ if(fault==='omit-retained-prompt-context-copy'){const source=sourceOverrides['project-store.js'],anchor='promptCopyOwner?.copyRetainedPromptContextFiles?.(candidate,next);';assert.equal(source.split(anchor).length,2,'CANONICAL_RETAINED_CONTEXT_FAULT_ANCHOR_ORACLE');sourceOverrides={...sourceOverrides,'project-store.js':source.replace(anchor,'')};}
  if(fault==='omit-retained-part-rehash'){const source=sourceOverrides['project-store.js']??fs.readFileSync('project-store.js','utf8'),anchor='await hash.sha256Bytes(retained.blob)!==sha256';assert.equal(source.split(anchor).length,2,'PRIVATE_READ_RETAINED_FAULT_ANCHOR_ORACLE');sourceOverrides={...sourceOverrides,'project-store.js':source.replace(anchor,'false')};}
  const {seed,project,text,copy}=await operationalProofSeed(sourceOverrides,{retainedContext:commands.includes('canonical')});
  const frozenRows=new Map([...seed.rows].map(([name,rows])=>[name,new Map([...rows].map(([key,row])=>[key,copy(row)]))])),jobId=project.job.JOB_ID,journalKey='responseOperations:'+jobId,results=[],retainedHashOwners=[];
@@ -159,7 +163,7 @@ async function verifyPrivateReadProof({sourceOverrides={},fault=null,caseFilter=
    results.push({caseId:command+':'+scenario,result:'PASS',exactRawBytes:true,changedViewRetained:true,...(command==='canonical'?{retainedPromptContextBytes:true}:{}),...(scenario==='equivalent-alias-topology'?{aliasTopologyChanged:true}:{})});
   }else{
    await assert.rejects(execute,error=>error.code===code,'PRIVATE_READ_REJECTION_ORACLE '+command+':'+scenario);assert.equal(injected,true,'PRIVATE_READ_INJECTION_REACHED_ORACLE');assert.deepEqual(r.rows,expectedStorage,'PRIVATE_READ_NO_OVERWRITE_ORACLE '+command+':'+scenario);
-   if(scenario==='corrupt-retained-project-part')retainedHashOwners.push(await verifyRetainedPartHashOwner(sourceOverrides['project-store.js'],r,retainedPartFixture,command+':'+scenario));
+   if(scenario==='corrupt-retained-project-part')retainedHashOwners.push(await verifyRetainedPartHashOwner(sourceOverrides,retainedPartFixture,command+':'+scenario));
    results.push({caseId:command+':'+scenario,result:'PASS',error:code,injected:true,failedWritePreservedState:true});
   }
  }
@@ -460,9 +464,64 @@ export async function verifyStartupRecoveryHookIsolation({sourceOverrides={},cas
  return {schema:'startup-recovery-hook-isolation/1',checkId:'store.startup-recovery-hook-isolation',result:'PASS',synthetic:true,actualBrowser:false,nativeIndexedDB:false,actualStorageAdapter:true,actualStorageWorker:false,fullClauseProof:false,sourceSha256,caseCount:cases.length,cases,boundary:'Public selected recovery and refreshed/cold reads through isolated transaction adapter; no native browser or whole-clause claim'};
 }
 
+// A different accepted-change count can rule out a no-op, while every later
+// candidate field must still pass the original canonical checks.
+export async function verifyWriteCandidateDigestControls({sourceOverrides={}}={}){
+ const storeSource=sourceOverrides['project-store.js']??fs.readFileSync('project-store.js','utf8');
+ const hashSource=sourceOverrides['hash.js']??fs.readFileSync('hash.js','utf8'),blocks='function sha256Blocks(state,bytes,offset,end){';
+ assert.equal(hashSource.split(blocks).length,2);
+ const checkpoint='  if(options.skipUnchanged&&candidateDigest!==null&&prior?.projectSha256===candidateDigest){';
+ assert.equal(storeSource.split(checkpoint).length,2);
+ const r=projectStoreRuntime({storageWorker:false,sourceOverrides:{...sourceOverrides,'hash.js':hashSource.replace(blocks,blocks+'if(globalThis.__candidateBlocks!==undefined)globalThis.__candidateBlocks+=(end-offset)/64;'),'project-store.js':storeSource.replace(checkpoint,'  globalThis.__writeCandidateMeasurements?.push({acceptedCount,candidateDigest});\n'+checkpoint)}});
+ const h=r.runtime.closedLoopHash;
+ // A nonuniform multi-chunk string includes scalar pairs, quotation marks and
+ // combining marks. A shorter nested array at another path cannot witness a change.
+ const text=('abc123🙂"e\u0301'+'xyz').repeat(4097);
+ const value=r.copy({projectData:{acceptedChanges:[1,2],other:{acceptedChanges:[]},response:text}});
+ const measure=(p,n)=>h.sha256ValueUnlessArrayLengthDiffers(p,'projectData','acceptedChanges',n);
+ r.runtime.__candidateBlocks=0;assert.equal(measure(value,1),null);const differentBlocks=r.runtime.__candidateBlocks;
+ r.runtime.__candidateBlocks=0;const full=measure(value,2),fullBlocks=r.runtime.__candidateBlocks;delete r.runtime.__candidateBlocks;
+ assert.equal(full,h.sha256Value(value));assert(fullBlocks>500&&differentBlocks<fullBlocks);
+ const trapped=r.copy(value),rows=trapped.projectData;
+ trapped.projectData=new Proxy(rows,{get:(target,key)=>key==='acceptedChanges'?[]:target[key]});
+ assert.equal(trapped.projectData.acceptedChanges.length,0);
+ assert.equal(measure(trapped,2),h.sha256Value(trapped));assert.equal(measure(trapped,0),null);
+ const scope=h.createCanonicalDigestScope(value);
+ try{assert.equal(h.withCanonicalDigestScope(scope,()=>measure(value,1)),full);}finally{h.disposeCanonicalDigestScope(scope);}
+ const missing=r.copy({projectData:{other:{acceptedChanges:[1,2]},response:text}});
+ assert.equal(measure(missing,1),h.sha256Value(missing));
+ for(const bad of ['\ud800',Number.MAX_SAFE_INTEGER+1,-0,undefined]){
+  const malformed=r.copy({...value,revision:bad});
+  let expected;try{h.sha256Value(malformed);}catch(error){expected=error.message;}
+  assert(expected);assert.throws(()=>measure(malformed,1),error=>error.message===expected);
+ }
+ const receiver={...h,sha256Value:()=> 'changed hash binding'};
+ assert.equal(receiver.sha256ValueUnlessArrayLengthDiffers(value,'projectData','acceptedChanges',1),'changed hash binding');
+ await r.store.ready;
+ let p=await r.store.createProject({commandId:'CANONICAL-CANDIDATE-DIGEST'});
+ r.runtime.__writeCandidateMeasurements=[];
+ const unchanged=await r.store.writeProject(r.copy(p),{expectedProjectRevision:p.revision});
+ assert.equal(unchanged.projectSha256,p.projectSha256);assert.equal(unchanged.revision,p.revision);
+ assert.deepEqual(r.runtime.__writeCandidateMeasurements.map(x=>[x.acceptedCount,x.candidateDigest]),[[p.projectData.acceptedChanges.length,p.projectSha256]]);
+ const rewritten=r.copy(p);rewritten.job.JOB_TITLE='Changed, retaining the revision';
+ const sameRevision=await r.store.writeProject(rewritten,{expectedProjectRevision:p.revision,incrementRevision:false});
+ assert.equal(sameRevision.revision,p.revision);assert.notEqual(sameRevision.projectSha256,p.projectSha256);
+ p=sameRevision;
+ const changed=r.copy(p);changed.projectData.acceptedChanges.push({stage:1,changeId:'CANDIDATE-DIGEST-SUPERSEDED',status:'SUPERSEDED'});
+ const committed=await r.store.writeProject(changed,{expectedProjectRevision:p.revision});
+ const observed=r.runtime.__writeCandidateMeasurements.at(-1);
+ assert.equal(observed.acceptedCount,p.projectData.acceptedChanges.length);assert.equal(observed.candidateDigest,null);
+ assert.equal(committed.revision,p.revision+1);assert.notEqual(committed.projectSha256,p.projectSha256);p=committed;
+ const malformed=r.copy(p);malformed.projectData.acceptedChanges.push({});malformed.revision=Number.MAX_SAFE_INTEGER+1;
+ await assert.rejects(r.store.writeProject(malformed,{expectedProjectRevision:p.revision}),/non-safe-integer JSON number at \$\.revision/);
+ const saved=await r.store.readProject(p.job.JOB_ID);
+ assert.equal(saved.revision,p.revision);assert.equal(saved.projectSha256,p.projectSha256);
+ return {passed:true,differentBlocks,fullBlocks};
+}
 // A no-op save may preserve the measured source identity only when its actual
 // context-copy destination is still that value, including across persistence.
 export async function verifyCanonicalNoopHookIsolation({sourceOverrides={},caseFilter=null,fault=null}={}){
+ if(!fault&&!caseFilter)await verifyWriteCandidateDigestControls({sourceOverrides});
  const files=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'],frozen={...Object.fromEntries(files.map(file=>[file,fs.readFileSync(file,'utf8')])),...sourceOverrides},sourceSha256=Object.fromEntries(files.map(file=>[file,createHash('sha256').update(frozen[file]).digest('hex')]));let source=frozen['project-store.js'];
  if(fault){
   assert(['omit-target-value-binding','capture-after-prompt-persistence','omit-final-prepared-clone-check'].includes(fault),'CANONICAL_NOOP_HOOK_KNOWN_FAULT_ORACLE');

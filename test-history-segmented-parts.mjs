@@ -363,27 +363,24 @@ async function storeCases(source){
    await refusal(()=>read(early),'HISTORY_VERSION_MISMATCH',MEASURED,'SEGMENTED_PROJECT_BYTES_BEFORE_RESTORE_ORACLE read');await refusal(()=>exported(early),'HISTORY_VERSION_MISMATCH',MEASURED,'SEGMENTED_PROJECT_BYTES_BEFORE_RESTORE_ORACLE export');
    cases.push({name:'refusal:project-bytes-stripped',read:ACCOUNTING,export:IDENTITY});cases.push({name:'refusal:project-bytes-before-restore',code:'HISTORY_VERSION_MISMATCH',message:MEASURED});
 }
-  const total=roots.reduce((n,entry)=>n+entry.projectBytes,0),limitAnchor='maxRestoredProjectBytes:32*1024*1024*1024';
-  assert.equal(source.split(limitAnchor).length,2,'SEGMENTED_LIMIT_ANCHOR');
-  const limited={'project-store.js':source.replace(limitAnchor,'maxRestoredProjectBytes:'+(total+1024))},r=cloneRuntime(pristine,limited),before={project:r.copy(await r.store.readProject(jobId)),history:r.copy(await r.store.historyList(jobId))};
-  const grown=r.copy(before.project);grown.vendorExtension.records.push(r.copy(record(7777)));r.engine.recalculate(grown);
-  await refusal(()=>r.store.writeProject(grown,{expectedProjectRevision:before.project.revision}),'HISTORY_LIMIT_REACHED','History storage limit reached. The current project and every retained version are preserved. Export a complete backup before continuing in a new project.','SEGMENTED_DECODE_WORK_LIMIT_ORACLE write');
-  assert.deepEqual(r.copy(await r.store.readProject(jobId)),before.project,'SEGMENTED_DECODE_WORK_LIMIT_ORACLE: the project is unchanged');assert.deepEqual(r.copy(await r.store.historyList(jobId)),before.history,'SEGMENTED_DECODE_WORK_LIMIT_ORACLE: History is unchanged');
-  const small=projectStoreRuntime({storageWorker:false,sourceOverrides:{'project-store.js':source.replace(limitAnchor,'maxRestoredProjectBytes:'+(total-1))}}),pristineBackup=await pristine.store.exportPackage(jobId);
-  await refusal(()=>small.store.importPackage(pristineBackup),'HISTORY_LIMIT_REACHED','History storage limit reached. The current project and every retained version are preserved. Export a complete backup before continuing in a new project.','SEGMENTED_DECODE_WORK_LIMIT_ORACLE import');
-  assert.equal(small.rows.get('meta').get(jobKey(jobId)),undefined,'SEGMENTED_DECODE_WORK_LIMIT_ORACLE: a refused import leaves no History');
-  // A backup whose /2 versions omit projectBytes is refused, in this build
-  // and in one whose limit refuses the honest backup.
+  const total=roots.reduce((n,entry)=>n+entry.projectBytes,0);
+  const r=cloneRuntime(pristine,overrides),before=await r.store.readProject(jobId),grown=r.copy(before);
+  grown.vendorExtension.records.push(r.copy(record(7777)));r.engine.recalculate(grown);
+  await r.store.writeProject(grown,{expectedProjectRevision:before.revision});
+  assert.ok((await r.store.historyList(jobId)).entries.reduce((n,entry)=>n+(entry.projectBytes||0),0)>total);
+  const pristineBackup=await pristine.store.exportPackage(jobId),fresh=projectStoreRuntime({storageWorker:false,sourceOverrides:overrides});
+  await fresh.store.importPackage(pristineBackup);
+  assert.equal((await fresh.store.historyList(jobId)).entries.length,(await pristine.store.historyList(jobId)).entries.length);
+  // Per-version byte accounting remains mandatory at every project size.
   {const archive=JSON.parse(gunzipSync(Buffer.from(await pristineBackup.arrayBuffer())).toString('utf8'));let removed=0;
    for(const entry of archive.recovery.entries)if(entry.projectParts?.schema===V2&&Object.hasOwn(entry,'projectBytes')){delete entry.projectBytes;removed++;}
    assert.ok(removed>=2,'SEGMENTED_PROJECT_BYTES_REQUIRED_FIXTURE');delete archive.packageSha256;archive.packageSha256=pristine.runtime.closedLoopHash.sha256Value(pristine.copy(archive));
    const crafted=new Blob([gzipSync(Buffer.from(JSON.stringify(archive)))],{type:'application/gzip'});
-   for(const [label,target] of [['this-build',projectStoreRuntime({storageWorker:false,sourceOverrides:overrides})],['limited-build',projectStoreRuntime({storageWorker:false,sourceOverrides:{'project-store.js':source.replace(limitAnchor,'maxRestoredProjectBytes:'+(total-1))}})]]){
-    await refusal(()=>target.store.importPackage(crafted),'HISTORY_VERSION_MISMATCH',ACCOUNTING,'SEGMENTED_PROJECT_BYTES_REQUIRED_ORACLE import '+label);
-    assert.equal(target.rows.get('meta').get(jobKey(jobId)),undefined,'SEGMENTED_PROJECT_BYTES_REQUIRED_ORACLE: a refused import leaves no History');
-   }
+   const target=projectStoreRuntime({storageWorker:false,sourceOverrides:overrides});
+   await refusal(()=>target.store.importPackage(crafted),'HISTORY_VERSION_MISMATCH',ACCOUNTING,'SEGMENTED_PROJECT_BYTES_REQUIRED_ORACLE import');
+   assert.equal(target.rows.get('meta').get(jobKey(jobId)),undefined,'SEGMENTED_PROJECT_BYTES_REQUIRED_ORACLE: a refused import leaves no History');
    cases.push({name:'refusal:import-without-project-bytes',code:'HISTORY_VERSION_MISMATCH',message:ACCOUNTING});}
-  cases.push({name:'decode-work-limit',declaredBytes:total,limitAtCommit:'HISTORY_LIMIT_REACHED',limitAtImport:'HISTORY_LIMIT_REACHED'});
+  cases.push({name:'decode-work-accounting',declaredBytes:total,commit:'PASS',import:'PASS'});
  }
  // A build without /2 refuses every /2 list with its existing message.
  const storageError=(message,code)=>Object.assign(new Error(message),{code});

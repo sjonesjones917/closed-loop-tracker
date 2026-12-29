@@ -11,7 +11,7 @@ import {pathToFileURL} from 'node:url';
 import {setImmediate as realImmediate} from 'node:timers';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const mainScripts = ['workbook.js', 'hash.js', 'workflow-schema.js', 'test-runtime.js', 'workflow-engine.js', 'prompt-engine.js', 'response-ingestion.js', 'project-store.js', 'app-core.js'];
+const mainScripts = ['workbook.js', 'hash.js', 'byte-page-codec.js', 'byte-page-codec-v2.js', 'logical-node-reader.js', 'history-catalog-reader.js', 'logical-node-writer.js', 'json-source-preparation.js', 'source-scratch-store.js', 'workflow-schema.js', 'test-runtime.js', 'workflow-engine.js', 'prompt-engine.js', 'response-ingestion.js', 'project-store.js', 'app-core.js'];
 const pageUrl = 'http://127.0.0.1:12345/'; // A string only: nothing binds this port.
 const workerUrl = new URL('project-store.js?storeWorker=1', pageUrl).href;
 const missingSession = {code: -32001, message: 'Session with given id not found.'};

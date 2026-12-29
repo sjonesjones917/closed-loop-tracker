@@ -5,6 +5,7 @@ import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import vm from 'node:vm';
+import {gunzipSync} from 'node:zlib';
 
 // Exact observers expose private proof mutation only in this isolated fixture.
 // The production API has no proof/certificate option.
@@ -29,6 +30,12 @@ export async function verifyRetainedRootContinuation({fault=null,caseFilter=null
   'drop-retained-manifest-match':['&&body.artifactManifestSha256===proof.descriptor.artifactManifestSha256;',';'],
   'drop-commit-revalidator-check':['staticVerified&&validators&&(carriedDerived||rootValidatorsUnchanged(validators))?validators:null','staticVerified&&validators?validators:null'],
   'drop-native-validator-globals':["const ROOT_VALIDATOR_NATIVE_GLOBALS=Object.freeze([","const ROOT_VALIDATOR_NATIVE_GLOBALS=Object.freeze([]||["]};
+ // A version made by the same preparation taken as the stored root of the
+ // commit (the repair reverted), after an import or a restore onto itself.
+ guardFaults['import-root-from-unstored-snapshot']=['const rootQualified=!preparedHere&&','const rootQualified='];
+ guardFaults['restore-root-from-unstored-snapshot']=['const rootQualified=!preparedHere&&','const rootQualified='];
+ // A stored root accepted without its digest check.
+ guardFaults['skip-retained-root-digest']=['||await owner.hashBytes(storedRoot.blob)!==root.descriptor.sha256',''];
  // Trusting a write certificate's stored bytes without decoding them.
  guardFaults['trust-write-bytes']=['if(!unverifiedWriteRoots.has(proof))return true;','return true;'];
  guardFaults['encode-exposed-source']=['const canonical=privateSource&&!projectReference?copyVerifiedTree(exposedCanonical):exposedCanonical;','const canonical=exposedCanonical;'];
@@ -71,13 +78,80 @@ export async function verifyRetainedRootContinuation({fault=null,caseFilter=null
  const commitAnchor='  const root=prepared.retainedRoot,primitive=root.primitive,';assert.equal(source.split(commitAnchor).length,2);source=source.replace(commitAnchor,'  globalThis.__beforeRootCommit?.(prepared.retainedRoot);\n'+commitAnchor);
  const qualify='      const rootQualified=';assert.equal(source.split(qualify).length,2);source=source.replace(qualify,'      globalThis.__mutateRootPreparation?.(decoded.project,project);\n'+qualify);
  const cases=[];
- for(const mode of ['valid-two-warm-views','wrong-work-proof','wrong-project-proof','wrong-root-descriptor','mutated-root-value','mutated-root-snapshot','changed-generator-dispatch','changed-encoder-dispatch','changed-validator-definition','changed-nested-definition','public-read-keeps-certificate','one-use-private-read','unchanged-view-keeps-certificate','unchanged-view-changed-validator','failed-save-cold-fallback','root-mutation-during-preparation','source-mutation-during-preparation','primitive-mutation-during-preparation','mutated-root-envelope','corrupt-root-after-certification','swapped-root-after-certification','corrupt-root-after-certification-session','swapped-root-after-certification-session','corrupt-root-after-certification-unchanged-view','swapped-root-after-certification-unchanged-view','wrong-root-descriptor-parts','mutated-candidate-parts-before-commit']){
+ for(const mode of ['valid-two-warm-views','wrong-work-proof','wrong-project-proof','wrong-root-descriptor','mutated-root-value','mutated-root-snapshot','changed-generator-dispatch','changed-encoder-dispatch','changed-validator-definition','changed-nested-definition','public-read-keeps-certificate','one-use-private-read','unchanged-view-keeps-certificate','unchanged-view-changed-validator','failed-save-cold-fallback','root-mutation-during-preparation','source-mutation-during-preparation','primitive-mutation-during-preparation','mutated-root-envelope','corrupt-root-after-certification','swapped-root-after-certification','corrupt-root-after-certification-session','swapped-root-after-certification-session','corrupt-root-after-certification-unchanged-view','swapped-root-after-certification-unchanged-view','wrong-root-descriptor-parts','mutated-candidate-parts-before-commit','imported-package-first-view','imported-package-failed-state-reopened','imported-root-damaged-before-commit','restored-held-view-first-view']){
   if(caseFilter&&!caseFilter.includes(mode))continue;
   const r=projectStoreRuntime({sourceOverrides:{'project-store.js':source},environment:{__rootCounts:{restore:0,digest:0,static:0,derived:0}},storageWorker:false});
   let p=await r.store.createProject({commandId:'PRIVATE-ROOT-'+mode});p.job.JOB_TITLE='Exact retained title '+'independent retained content '.repeat(300);r.engine.recalculate(p);p=await r.store.writeProject(p,{expectedProjectRevision:p.revision});await r.store.readProject(p.job.JOB_ID);
   const view=name=>r.copy({activeStage:1,activeView:name,drafts:{'#exact':{value:name+' exact draft'}},scrollX:0,scrollY:17});
   const save=name=>r.store.saveCheckpoint(p.job.JOB_ID,{expectedProjectRevision:p.revision,expectedStateSha256:p.projectSha256,view:view(name)});
   await save('Project');const proof=r.runtime.__rootProof();assert.ok(proof,'Cold successful commit mints private exact root computations');let before={...r.runtime.__rootCounts};
+  // After an import (the existing-version branch) or the active entry
+  // restored onto itself, no stored History entry carries the current
+  // project's digest while a moved view is held as override. The first view
+  // save appends the held view and the new one in one preparation, and the
+  // version made there is written by the ordinary commit.
+  if(mode.startsWith('imported-')||mode==='restored-held-view-first-view'){
+   const jobId=p.job.JOB_ID,instance=text=>projectStoreRuntime({sourceOverrides:{'project-store.js':text},environment:{__rootCounts:{restore:0,digest:0,static:0,derived:0}},storageWorker:false});
+   const rowsOf=realm=>realm.copy([...realm.rows].map(([name,rows])=>[name,[...rows]]));
+   const ids=async realm=>[...(await realm.store.historyList(jobId)).entries.map(entry=>entry.id)];
+   const viewIn=(realm,name,scrollY=17)=>realm.copy({activeStage:1,activeView:name,drafts:{'#exact':{value:name+' exact draft'}},scrollX:0,scrollY});
+   const saveIn=async(realm,name,options={})=>{const current=await realm.store.readProject(jobId);return realm.store.saveCheckpoint(jobId,{expectedProjectRevision:current.revision,expectedStateSha256:current.projectSha256,view:viewIn(realm,name),...options});};
+   const movedIn=(realm,name)=>saveIn(realm,name,{view:viewIn(realm,name,40),coalesceView:true,supersedesView:viewIn(realm,name),supersedesViewSha256:realm.runtime.closedLoopHash.sha256Value(viewIn(realm,name))});
+   const guarded=(oracle,action)=>Promise.resolve().then(action).catch(error=>assert.fail(oracle+': '+error.code+' '+error.message));
+   // The held view: a moved capture of the saved view by its own writer.
+   await movedIn(r,'Project');
+   assert.ok((await r.store.historyList(jobId)).activeViewOverride,'RETAINED_ROOT_RESTORED_HELD_FIXTURE_ORACLE: the moved capture is held as override');
+   if(mode==='restored-held-view-first-view'){
+    const held=await r.store.historyList(jobId);
+    await r.store.restoreCheckpoint(jobId,held.activeId,{expectedProjectRevision:(await r.store.readProject(jobId)).revision});
+    const restored=await r.store.historyList(jobId),count=restored.entries.length;
+    assert.ok(restored.activeId===held.activeId&&restored.activeViewOverride,'RETAINED_ROOT_RESTORED_HELD_FIXTURE_ORACLE: the restore onto itself keeps the held view');
+    const id=await guarded('RETAINED_ROOT_RESTORED_HELD_VIEW_ORACLE',()=>saveIn(r,'Records'));
+    assert.equal(typeof id,'string');assert.equal((await ids(r)).length,count+2,'RETAINED_ROOT_RESTORED_HELD_VIEW_ORACLE: the held view and Records are appended');
+    assert.equal((await r.store.readHistoryView(jobId,id)).activeView,'Records');
+    cases.push({mode,result:'PASS',appended:2,firstSaveCommitted:true});continue;
+   }
+   const backup=await r.store.exportPackage(jobId),body=JSON.parse(gunzipSync(Buffer.from(await backup.arrayBuffer())).toString('utf8'));
+   assert.ok(body.recovery.activeViewOverride,'RETAINED_ROOT_IMPORT_FIXTURE_ORACLE: the package holds a moved view as override');assert.equal(body.recovery.activeViewOverride.pendingMutation??null,null,'RETAINED_ROOT_IMPORT_FIXTURE_ORACLE: with no waiting correction');
+   const exportedIds=body.recovery.entries.map(entry=>entry.id);
+   if(mode==='imported-package-failed-state-reopened'){
+    const reverted='const rootQualified=!preparedHere&&';assert.equal(source.split(reverted).length,2,'RETAINED_ROOT_FAULT_ANCHOR_ORACLE imported-failed-state');
+    const failed=instance(source.replace(reverted,'const rootQualified='));await failed.store.importPackage(backup);
+    const kept=rowsOf(failed);
+    await assert.rejects(()=>saveIn(failed,'Records'),e=>e.code==='HISTORY_SNAPSHOT_INTEGRITY_FAILED'&&e.message==='The retained root changed before checkpoint commit.','RETAINED_ROOT_IMPORTED_FAILED_STATE_ORACLE');
+    assert.deepEqual(rowsOf(failed),kept,'RETAINED_ROOT_IMPORTED_FAILED_STATE_ORACLE: the refused save stores nothing');
+    const reopened=instance(source);for(const [name,data] of failed.rows)reopened.rows.set(name,new Map([...data].map(([key,value])=>[key,reopened.copy(value)])));
+    const earlier=await ids(reopened);assert.deepEqual(earlier,exportedIds);
+    const id=await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',()=>saveIn(reopened,'Records'));
+    const later=await ids(reopened);assert.equal(typeof id,'string');assert.equal(later.length,earlier.length+2,'RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE: the held view and Records are appended');assert.deepEqual(later.slice(0,earlier.length),earlier);
+    cases.push({mode,result:'PASS',failedStateStoredNothing:true,appended:2});continue;
+   }
+   const b=instance(source);await b.store.importPackage(backup);
+   const imported=await b.store.historyList(jobId);
+   assert.ok(!imported.entries.some(entry=>entry.label==='Restored backup'),'RETAINED_ROOT_IMPORT_FIXTURE_ORACLE: the existing-version branch ran');
+   assert.deepEqual([...imported.entries.map(entry=>entry.id)],exportedIds,'RETAINED_ROOT_IMPORT_FIXTURE_ORACLE: every packaged entry, in order');
+   const first=await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',()=>saveIn(b,'Records'));
+   assert.equal(typeof first,'string');assert.equal((await ids(b)).length,exportedIds.length+2,'RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE: the held view and Records are appended');
+   if(mode==='imported-root-damaged-before-commit'){
+    const meta=b.rows.get('meta'),stateKey='recovery:'+jobId,stateBefore=b.copy(meta.get(stateKey));let reached=false;
+    b.runtime.__beforeRootCommit=root=>{reached=true;delete b.runtime.__beforeRootCommit;const row=meta.get('recovery:'+jobId+':snapshot:'+root.descriptor.id);assert.ok(row?.value?.blob instanceof Blob&&row.value.blob.size===root.descriptor.byteSize,'RETAINED_ROOT_IMPORTED_DAMAGE_FIXTURE_ORACLE: the stored root is present');row.value.blob=new Blob(['X'.repeat(row.value.blob.size)]);};
+    await assert.rejects(()=>saveIn(b,'Workflow'),e=>e.code==='HISTORY_SNAPSHOT_INTEGRITY_FAILED'&&e.message==='The retained root changed before checkpoint commit.','RETAINED_ROOT_IMPORTED_DAMAGE_ORACLE');
+    assert.equal(reached,true,'RETAINED_ROOT_IMPORTED_DAMAGE_FIXTURE_ORACLE: the save reached the stored-root commit');
+    assert.deepEqual(b.copy(meta.get(stateKey)),stateBefore,'RETAINED_ROOT_IMPORTED_DAMAGE_ORACLE: History unchanged');assert.ok(b.runtime.__rootProof()===undefined,'RETAINED_ROOT_IMPORTED_DAMAGE_ORACLE: no continuation published');
+    cases.push({mode,result:'PASS',error:'HISTORY_SNAPSHOT_INTEGRITY_FAILED',noProofPublished:true,historyStatePreserved:true});continue;
+   }
+   await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',()=>movedIn(b,'Records'));
+   const written=await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',async()=>{const current=await b.store.readProject(jobId);current.job.JOB_TITLE+=' saved after import';b.engine.recalculate(current);const saved=await b.store.writeProject(current,{expectedProjectRevision:current.revision});assert.equal(saved.revision,current.revision+1);return saved;});
+   assert.ok(written.job.JOB_TITLE.endsWith(' saved after import'));
+   await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',async()=>{const second=await b.store.exportPackage(jobId);assert.ok(second instanceof Blob);const c=instance(source);await c.store.importPackage(second);assert.equal(typeof await saveIn(c,'Files'),'string');});
+   await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',async()=>{await b.store.restoreCheckpoint(jobId,body.recovery.activeId,{expectedProjectRevision:(await b.store.readProject(jobId)).revision});assert.equal((await b.store.readHistoryView(jobId,first)).activeView,'Records');});
+   const reloadedTitle=(await b.store.readProject(jobId)).job.JOB_TITLE,cold=instance(source);for(const [name,data] of b.rows)cold.rows.set(name,new Map([...data].map(([key,value])=>[key,cold.copy(value)])));
+   await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',async()=>{assert.equal((await cold.store.readProject(jobId)).job.JOB_TITLE,reloadedTitle);assert.equal(typeof await saveIn(cold,'Workflow'),'string');});
+   const listed=await ids(cold);
+   for(const id of listed)await guarded('RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE',()=>cold.store.readHistoryView(jobId,id));
+   assert.deepEqual(listed.filter(id=>exportedIds.includes(id)),exportedIds,'RETAINED_ROOT_IMPORTED_FIRST_SAVE_ORACLE: every imported entry, in its order');
+   cases.push({mode,result:'PASS',packagedEntries:exportedIds.length,appendedByFirstSave:2,secondImportSaved:true,reloadSaved:true});continue;
+  }
   if(mode==='wrong-work-proof')proof.workSha256='0'.repeat(64);
   if(mode==='wrong-project-proof')proof.projectSha256='0'.repeat(64);
   if(mode==='wrong-root-descriptor')proof.descriptor.label='Unrelated immutable root';

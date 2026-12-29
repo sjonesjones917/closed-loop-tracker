@@ -4,6 +4,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {verifyDeploymentContractIdentities} from './test-deployment-contract-identities.mjs';
+import {validateSite} from './verified-site.mjs';
+import * as mobileAcceptanceTarget from './generate-mobile-acceptance-target.mjs';
+import * as mobileAcceptanceSubmission from './evaluate-mobile-acceptance-submission.mjs';
+import * as mobileAcceptanceEvidence from './verify-mobile-acceptance-evidence.mjs';
 
 await import('./verify-specification-governance.mjs');
 await import('./verify-build-stage-ledger.mjs');
@@ -20,7 +24,7 @@ const build=async out=>(await checkedVerifier(process.execPath,['build-static-si
 const runtimeScriptSources=html=>[...html.matchAll(/<script\s+defer\s+src="([^"]+)"\s*><\/script>/g)].map(match=>match[1]);
 function verifyRuntimeUrlBindings(html,manifest){
   const sources=runtimeScriptSources(html);
-  if(sources.length!==9)throw new Error(`Expected nine runtime scripts; found ${sources.length}.`);
+  if(sources.length!==16)throw new Error(`Expected sixteen runtime scripts; found ${sources.length}.`);
   for(const source of sources){const query=source.split('?')[1]||'',params=new URLSearchParams(query);if(params.get('v')!==manifest.buildIdentity)throw new Error(`Runtime script ${source} is not bound to the deployment build identity.`);}
   for(const owner of ['test-runtime.js','project-store.js']){
     const source=sources.find(source=>source.split('?')[0]===owner);
@@ -58,10 +62,51 @@ try{
   }finally{fs.rmSync(otherRun,{recursive:true,force:true});}
   const registryIdentityRegression=await verifyDeploymentContractIdentities(first);
   if(manifest.schema!=='closed-loop-deployment-manifest/1')throw new Error('Wrong deployment manifest schema.');
-  if(manifest.canonicalOrigin!=='https://sjonesjones917.github.io')throw new Error('Deployment manifest canonical origin is wrong.');
-  if(manifest.canonicalHost!=='sjonesjones917.github.io')throw new Error('Deployment manifest canonical host is wrong.');
+  if(manifest.canonicalOrigin!=='https://closed-loop-tracker.sjones-jones917.workers.dev')throw new Error('Deployment manifest canonical origin is wrong.');
+  if(manifest.canonicalHost!=='closed-loop-tracker.sjones-jones917.workers.dev')throw new Error('Deployment manifest canonical host is wrong.');
   if(manifest.canonicalBasePath!=='/closed-loop-tracker/')throw new Error('Deployment manifest canonical base path is wrong.');
-  if(manifest.deploymentEnvironment!=='github-pages')throw new Error('Deployment environment identity is wrong.');
+  if(manifest.deploymentEnvironment!=='cloudflare-workers-static-assets')throw new Error('Deployment environment identity is wrong.');
+  // The owner's dated decision of 2026-11-23 that moved the canonical deployment
+  // identity binds these values. The record must keep its pinned bytes, the
+  // owner's words as a line of their own, and every identity value it governs.
+  const OWNER_PUBLISHING_AMENDMENT={amendmentId:'OWNER-PUBLISHING-20261123-1',recordPath:'specification/owner-publishing-amendment-20261123.txt',recordSha256:'e062c78dc551e75c8014dbeb9a087aadc96e208a59eb4769272e8a235e357bf7'};
+  const OWNER_PUBLISHING_WORDS='"I give you the ok. As long as you tell me regularly what I\'ve spent on ubicloud. Use cloudflare for publishing."';
+  const verifyOwnerPublishingAmendment=(bytes,identity)=>{
+    const text=bytes.toString('utf8');
+    if(!text.split('\n').includes(OWNER_PUBLISHING_WORDS))throw new Error('Owner publishing amendment record does not carry the owner\'s words as a line of their own.');
+    for(const field of ['canonicalOrigin','canonicalHost','canonicalBasePath','deploymentEnvironment'])if(typeof identity[field]!=='string'||!identity[field]||!text.includes(identity[field]))throw new Error(`Owner publishing amendment record does not state the deployment manifest ${field}.`);
+    if(sha256(bytes)!==OWNER_PUBLISHING_AMENDMENT.recordSha256)throw new Error('Owner publishing amendment record digest differs from its pinned SHA-256.');
+    return true;
+  };
+  const ownerPublishingRecord=fs.readFileSync(path.join(root,OWNER_PUBLISHING_AMENDMENT.recordPath));
+  verifyOwnerPublishingAmendment(ownerPublishingRecord,manifest);
+  {
+    const changedCharacter=Buffer.from(ownerPublishingRecord);changedCharacter[0]^=0x20;
+    const withoutWords=Buffer.from(ownerPublishingRecord.toString('utf8').replace(OWNER_PUBLISHING_WORDS+'\n',''),'utf8');
+    const withoutOrigin=Buffer.from(ownerPublishingRecord.toString('utf8').split(manifest.canonicalOrigin).join(''),'utf8');
+    let changedCharacterDetected=false,missingWordsDetected=false,missingOriginDetected=false;
+    try{verifyOwnerPublishingAmendment(changedCharacter,manifest);}catch(error){changedCharacterDetected=/amendment record digest differs/.test(String(error.message));}
+    try{verifyOwnerPublishingAmendment(withoutWords,manifest);}catch(error){missingWordsDetected=/carry the owner's words/.test(String(error.message));}
+    try{verifyOwnerPublishingAmendment(withoutOrigin,manifest);}catch(error){missingOriginDetected=/state the deployment manifest canonicalOrigin/.test(String(error.message));}
+    if(!changedCharacterDetected||!missingWordsDetected||!missingOriginDetected)throw new Error('Mutation proof failed: a changed, wordless or origin-less owner publishing amendment record was not detected.');
+  }
+  // The former GitHub Pages deployment identity must be refused by the
+  // verified-site consumer even when its manifest digest is self-consistent.
+  const oldIdentitySite=path.join(root,'.verify-deployment-old-identity');
+  try{
+    fs.cpSync(first,oldIdentitySite,{recursive:true});
+    validateSite(oldIdentitySite);
+    const oldIdentity={...manifest,canonicalOrigin:'https://sjonesjones917.github.io',canonicalHost:'sjonesjones917.github.io',deploymentEnvironment:'github-pages'};delete oldIdentity.manifestDigest;
+    oldIdentity.manifestDigest={hashAlgorithm:'SHA-256',digest:hashAuthority.sha256Value(oldIdentity)};
+    fs.writeFileSync(path.join(oldIdentitySite,'closed-loop-deployment-manifest.json'),JSON.stringify(oldIdentity,null,2)+'\n');
+    let oldIdentityRefused=false;try{validateSite(oldIdentitySite);}catch(error){oldIdentityRefused=error.message==='Wrong deployment origin or environment.';}
+    if(!oldIdentityRefused)throw new Error('The former GitHub Pages deployment identity was not refused with "Wrong deployment origin or environment.".');
+  }finally{fs.rmSync(oldIdentitySite,{recursive:true,force:true});}
+  // Every module that makes, evaluates or validates a mobile acceptance target
+  // must name the deployment manifest's origin and base path.
+  for(const [owner,module] of [['generate-mobile-acceptance-target.mjs',mobileAcceptanceTarget],['evaluate-mobile-acceptance-submission.mjs',mobileAcceptanceSubmission],['verify-mobile-acceptance-evidence.mjs',mobileAcceptanceEvidence]]){
+    if(module.MOBILE_ACCEPTANCE_ORIGIN!==manifest.canonicalOrigin||module.MOBILE_ACCEPTANCE_BASE_PATH!==manifest.canonicalBasePath)throw new Error(`Mobile acceptance origin or base path in ${owner} differs from the deployment manifest.`);
+  }
   if(manifest.noCrossOriginRedirect!==true||manifest.permittedRuntimeOrigin!=='SAME_ORIGIN_ONLY')throw new Error('Deployment origin/redirect policy is not closed.');
   if(manifest.workflowIdentity!=='mobile-closed-loop/30')throw new Error('Deployment manifest workflow identity is wrong.');
   if(manifest.projectSchema!=='closed-loop-project/3'||manifest.responseSchema!=='closed-loop-stage-response/3')throw new Error('Deployment manifest runtime schema identity is wrong.');
@@ -76,7 +121,7 @@ try{
   const alteredUnicode=structuredClone(manifest);alteredUnicode.unicodeDataContract.tableSha256='0'.repeat(64);let unicodeMismatchDetected=false;try{verifyUnicodeContract(alteredUnicode);}catch(error){unicodeMismatchDetected=/Unicode data identity/.test(error.message);}if(!unicodeMismatchDetected)throw new Error('A changed Unicode table identity was accepted.');
   const withoutDigest={...manifest};delete withoutDigest.manifestDigest;
   if(manifest.manifestDigest?.hashAlgorithm!=='SHA-256'||manifest.manifestDigest?.digest!==hashAuthority.sha256Value(withoutDigest))throw new Error('Deployment manifest digest mismatch.');
-  if(!Array.isArray(manifest.runtimeResources)||manifest.runtimeResources.length!==13)throw new Error('Deployment resource closure is incomplete.');
+  if(!Array.isArray(manifest.runtimeResources)||manifest.runtimeResources.length!==20)throw new Error('Deployment resource closure is incomplete.');
   const paths=new Set();
   for(const resource of manifest.runtimeResources){
     if(paths.has(resource.path))throw new Error(`Duplicate deployment path: ${resource.path}`);paths.add(resource.path);

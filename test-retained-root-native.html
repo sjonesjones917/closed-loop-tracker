@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><pre id="result">PENDING</pre>
 <script>globalThis.Worker=undefined;globalThis.__rootObservation={restore:0,digest:0,static:0,derived:0,bytes:0,actualHashes:0,owner:0,publish:0};</script>
-<script src="/workbook.js"></script><script src="/hash.js"></script><script src="/workflow-schema.js"></script><script src="/test-runtime.js"></script><script src="/workflow-engine.js"></script><script src="/prompt-engine.js"></script><script src="/response-ingestion.js"></script><script src="/project-store.js"></script>
+<script src="/workbook.js"></script><script src="/hash.js"></script><script src="/byte-page-codec.js"></script><script src="/byte-page-codec-v2.js"></script><script src="/logical-node-reader.js"></script><script src="/history-catalog-reader.js"></script><script src="/logical-node-writer.js"></script><script src="/json-source-preparation.js"></script><script src="/source-scratch-store.js"></script><script src="/workflow-schema.js"></script><script src="/test-runtime.js"></script><script src="/workflow-engine.js"></script><script src="/prompt-engine.js"></script><script src="/response-ingestion.js"></script><script src="/project-store.js"></script>
 <script>
 (async()=>{
 const store=closedLoopProjectStore,engine=closedLoopWorkflowEngine,hash=closedLoopHash,checks=[];
@@ -41,7 +41,7 @@ for(const mode of ['same-label-root','same-label-part','changed-project-row','ch
  const q=await fixture(mode);await save(q,'Project');let boundary=false;
  __beforeRootTransaction=async prepared=>{
   boundary=true;delete globalThis.__beforeRootTransaction;
-  if(mode==='timeout'||mode==='late-hash-after-timeout'){globalThis.__holdRootHash=mode==='timeout';globalThis.__delayRootHash=mode==='late-hash-after-timeout'?50:0;globalThis.__rootTransactionTimeout=20;return;}
+  if(mode==='timeout'||mode==='late-hash-after-timeout'){globalThis.__holdRootHash=mode==='timeout';globalThis.__delayRootHash=mode==='late-hash-after-timeout'?50:0;globalThis.__rootVerificationIdleTimeout=20;return;}
   if(mode==='write-failure'){globalThis.__closedLoopStorageFault='during-history-write';return;}
   if(['candidate-after-await','primitive-after-await','encoder-after-await','definition-after-await','prepared-state-after-validator','new-file-after-await','hash-reject','abort'].includes(mode))return;
   const db=await store.openDatabase(),tx=db.transaction(['projects','artifacts','meta'],'readwrite'),finished=done(tx),meta=tx.objectStore('meta'),root=prepared.retainedRoot.descriptor;
@@ -57,17 +57,19 @@ for(const mode of ['same-label-root','same-label-part','changed-project-row','ch
  __afterRootHash=(root,tx,prepared)=>{if(mode==='encoder-after-await')Object.defineProperty(TextEncoder.prototype,'encode',{...encoderDispatch,value:function(text){return encoderDispatch.value.call(this,text);}});if(mode==='definition-after-await')globalThis.closedLoopWorkflowEngine=Object.freeze({...engine,validateApplicationProjection:()=>({valid:false,issues:[{code:'CONTROL_CURRENT_DEFINITION',message:'Independent current definition refusal'}]})});if(mode==='new-file-after-await'){prepared.newFiles.push({sha256:'0'.repeat(64),blob:new Blob(['must not be committed'])});}if(mode==='prepared-state-after-validator'){globalThis.__afterRootValidation=()=>{prepared.state.title='Mutation from consuming validator';delete globalThis.__afterRootValidation;};}if(mode==='candidate-after-await'){root.project.job.JOB_TITLE='Mutated owned value';delete globalThis.__afterRootHash;}if(mode==='primitive-after-await'){hash.canonicalChunks.extra='changed primitive metadata';delete globalThis.__afterRootHash;}if(mode==='hash-reject'){delete globalThis.__afterRootHash;throw Object.assign(Error('Independent injected hash rejection'),{code:'CONTROL_HASH_REJECT'});}if(mode==='abort'){delete globalThis.__afterRootHash;tx.abort();}};
  let before;
  __atRootTransaction=async()=>{before=await snapshot(q.job.JOB_ID);};
- const publications=__rootObservation.publish;let returned,error;
+ const publications=__rootObservation.publish,owners=__rootObservation.owner;delete globalThis.__rootOwnerCleanup;let returned,error;
  try{returned=await save(q,'Workflow');}catch(e){error={code:e.code,name:e.name,message:e.message};}
  if(mode==='encoder-after-await')Object.defineProperty(TextEncoder.prototype,'encode',encoderDispatch);
- delete globalThis.__closedLoopStorageFault;delete hash.canonicalChunks.extra;delete globalThis.__holdRootHash;delete globalThis.__delayRootHash;delete globalThis.__rootTransactionTimeout;delete globalThis.__afterRootHash;delete globalThis.__atRootTransaction;
+ delete globalThis.__closedLoopStorageFault;delete hash.canonicalChunks.extra;delete globalThis.__holdRootHash;delete globalThis.__delayRootHash;delete globalThis.__rootVerificationIdleTimeout;delete globalThis.__afterRootHash;delete globalThis.__atRootTransaction;
  assert(boundary,'Control reached actual production certificate transaction boundary');
+ assert(__rootObservation.owner===owners+1,'Exactly one new owner reached the tested negative save');
  assert(!returned&&error&&__rootObservation.publish===publications,'Failure refuses checkpoint and publishes no new proof: '+mode);
  if(mode==='definition-after-await'){let coldReturned,coldError;try{coldReturned=await store.readHistoryView(q.job.JOB_ID);}catch(e){coldError=e.code;}assert(!coldReturned&&coldError===error.code,'Same current definition is independently rejected by public cold decision');globalThis.closedLoopWorkflowEngine=originalEngine;}
  if(mode==='late-hash-after-timeout'){await new Promise(resolve=>setTimeout(resolve,80));assert(__rootObservation.publish===publications,'Late digest cannot publish a proof');}
  assert(before===await snapshot(q.job.JOB_ID),'Exact last valid rows/actual bytes preserved after injected boundary state: '+mode);
- assert(__rootOwnerCleanup?.gates===0&&__rootOwnerCleanup?.ready===0,'Transaction owner releases external gates and callbacks');
- checks.push({mode,error,cleanup:__rootOwnerCleanup,noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true});
+ assert(__rootOwnerCleanup?.gates===0&&__rootOwnerCleanup?.ready===0&&__rootOwnerCleanup?.phase==='TERMINAL'&&__rootOwnerCleanup?.settled===true&&!__rootOwnerCleanup?.byteLeaseOpen&&!__rootOwnerCleanup?.timerActive,'Confirmed terminal event releases gates, callbacks, byte lease and deadline');
+ if(mode==='timeout'||mode==='late-hash-after-timeout')assert(error.code==='HISTORY_TRANSACTION_TIMEOUT','Idle verification fault reports its owned timeout');
+ checks.push({mode,error,cleanup:__rootOwnerCleanup,...(['timeout','late-hash-after-timeout'].includes(mode)?{verificationIdleFaultMs:20}:{}),noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true});
 }
 for(const mode of ['root-mutation-during-preparation','source-mutation-during-preparation','primitive-mutation-during-preparation']){
  const q=await fixture(mode);await save(q,'Project');const before=await snapshot(q.job.JOB_ID),published=__rootObservation.publish;let reached=false;
@@ -75,6 +77,6 @@ for(const mode of ['root-mutation-during-preparation','source-mutation-during-pr
  let returned,error;try{returned=await save(q,'Workflow');}catch(e){error={code:e.code,message:e.message};}delete hash.canonicalChunks.extra;
  assert(reached&&!returned&&error?.code==='HISTORY_VERSION_MISMATCH'&&__rootObservation.publish===published,'Deferred eligibility failure rejects before fallback commit');assert(before===await snapshot(q.job.JOB_ID),'Preparation rejection preserves exact state');checks.push({mode,error,noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true});
 }
-document.querySelector('#result').textContent=JSON.stringify({status:'PASS',checks,boundary:'Small actual copied production store on native IndexedDB; exact independently hashed preservation; no large journey or latency claim'});
+document.querySelector('#result').textContent=JSON.stringify({status:'PASS',deadlinePolicy:'completed-work-idle-with-native-terminal-confirmation',checks,boundary:'Small actual copied production store on native IndexedDB; exact independently hashed preservation; no large journey or latency claim'});
 })().catch(error=>document.querySelector('#result').textContent=JSON.stringify({status:'FAIL',error:String(error.stack||error),observation:__rootObservation,eligibility:globalThis.__rootEligibility,guardFailure:globalThis.__guardFailure}));
 </script>

@@ -38,7 +38,7 @@ function countedSource(source){
 // Page realm + storage-worker realm sharing one database. Messages cross as
 // copies made in the receiving realm, asynchronously, like structured clone.
 // A later pair of realms over the same database models a reload.
-function browserRealms(source,database=null){
+export function browserRealms(source,database=null){
  const counts=()=>({derived:0,compatibility:0}),listeners=[];let page=null,port=null,started=0;
  const worker=projectStoreRuntime({sourceOverrides:{'project-store.js':source},environment:{__custodyCounts:counts(),location:{search:`?v=${BUILD}&storeWorker=1&storeContext=CHECKPOINT-OBSERVED-CUSTODY-PAGE`},importScripts(){},addEventListener(type,listener){if(type==='message')listeners.push(listener);},postMessage(message){const data=page.copy(message);setTimeout(()=>port?.onmessage?.({data}),0);}}});
  class StoreWorker{

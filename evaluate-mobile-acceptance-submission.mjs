@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import {verifyMobileAcceptanceEvidence} from './verify-mobile-acceptance-evidence.mjs';
 
-export const MOBILE_ACCEPTANCE_ORIGIN='https://sjonesjones917.github.io';
+export const MOBILE_ACCEPTANCE_ORIGIN='https://closed-loop-tracker.sjones-jones917.workers.dev';
 export const MOBILE_ACCEPTANCE_BASE_PATH='/closed-loop-tracker/';
 
 const NONEMPTY=value=>typeof value==='string'&&value.trim().length>0;

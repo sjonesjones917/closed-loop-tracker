@@ -80,9 +80,27 @@ export async function verifyBackupStagingStore({fault=null}={}){
  cases.push({caseId:'encrypted-original-preserved-through-password-retry',passed:true});
  // Execute the production worker dispatcher and storage owner together. This
  // adapter exercises message options and transactions, not a real Worker/IDB.
- let receive,replyResolve;const w=projectStoreRuntime({environment:{document:undefined,location:{search:'?storeWorker=1&v=SYNTHETIC'},URLSearchParams,importScripts(){},addEventListener(type,handler){if(type==='message')receive=handler;},postMessage(message){replyResolve(message);}}}),wp=await w.store.createProject({commandId:'SYNTHETIC-WORKER-PENDING'}),wb=await w.store.exportPackage(wp.job.JOB_ID,{passphrase:'SYNTHETIC-WORKER password'}),wd=await w.store.stageBackupImport({jobId:wp.job.JOB_ID,blob:wb,expectedProjectRevision:wp.revision,expectedStateSha256:wp.projectSha256});
- const response=new Promise(resolve=>{replyResolve=resolve;});receive({data:{buildIdentity:'SYNTHETIC',operationId:'SYNTHETIC-WORKER-IMPORT',method:'IMPORT_PACKAGE',args:[wb,{passphrase:'SYNTHETIC-WORKER password',pendingBackupImport:{jobId:wp.job.JOB_ID,stagingId:wd.stagingId}}]}});
- const reply=await response;assert.equal(reply.ok,true,'BACKUP_STAGE_WORKER_OPTIONS_ORACLE: '+JSON.stringify(reply.error));assert.equal(await w.store.pendingBackupImportIdentity(wp.job.JOB_ID),null);assert.equal((await w.store.metaGet('storageOperation:SYNTHETIC-WORKER-IMPORT')).jobId,wp.job.JOB_ID);
+ const operationId='SYNTHETIC-WORKER-IMPORT',progress=[];
+ let receive,replyResolve;
+ const response=new Promise(resolve=>{replyResolve=resolve;});
+ const w=projectStoreRuntime({environment:{
+  document:undefined,location:{search:'?storeWorker=1&v=SYNTHETIC'},URLSearchParams,importScripts(){},
+  addEventListener(type,handler){if(type==='message')receive=handler;},
+  postMessage(message){if(Object.hasOwn(message,'backupProgress'))progress.push(message);else replyResolve(message);}
+ }});
+ const wp=await w.store.createProject({commandId:'SYNTHETIC-WORKER-PENDING'}),wb=await w.store.exportPackage(wp.job.JOB_ID,{passphrase:'SYNTHETIC-WORKER password'}),wd=await w.store.stageBackupImport({jobId:wp.job.JOB_ID,blob:wb,expectedProjectRevision:wp.revision,expectedStateSha256:wp.projectSha256});
+ receive({data:{buildIdentity:'SYNTHETIC',operationId,method:'IMPORT_PACKAGE',args:[wb,{passphrase:'SYNTHETIC-WORKER password',pendingBackupImport:{jobId:wp.job.JOB_ID,stagingId:wd.stagingId}}]}});
+ const reply=await response;
+ assert.equal(reply.operationId,operationId);assert.equal(reply.buildIdentity,'SYNTHETIC');
+ assert.equal(reply.ok,true,'BACKUP_STAGE_WORKER_OPTIONS_ORACLE: '+JSON.stringify(reply.error));
+ assert(progress.length>0,'BACKUP_STAGE_WORKER_PROGRESS_ORACLE');
+ for(const [i,frame] of progress.entries()){
+  assert.deepEqual(Object.keys(frame).sort(),['backupProgress','buildIdentity','operationId']);
+  assert.equal(frame.operationId,operationId);assert.equal(frame.buildIdentity,'SYNTHETIC');
+  assert.equal(frame.backupProgress.schema,'closed-loop-backup-progress/1');
+  assert(Number.isSafeInteger(frame.backupProgress.sequence)&&frame.backupProgress.sequence>(progress[i-1]?.backupProgress.sequence??0));
+ }
+ assert.equal(await w.store.pendingBackupImportIdentity(wp.job.JOB_ID),null);assert.equal((await w.store.metaGet('storageOperation:'+operationId)).jobId,wp.job.JOB_ID);
  cases.push({caseId:'production-worker-message-preserves-pending-identity-and-password-options',passed:true});
  return {synthetic:true,actualBrowser:false,cases};
 }

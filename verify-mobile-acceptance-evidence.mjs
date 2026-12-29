@@ -5,7 +5,7 @@ import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {constants as bufferConstants} from 'node:buffer';
 import {gunzipSync} from 'node:zlib';
 
-export const MOBILE_ACCEPTANCE_ORIGIN='https://sjonesjones917.github.io';
+export const MOBILE_ACCEPTANCE_ORIGIN='https://closed-loop-tracker.sjones-jones917.workers.dev';
 export const MOBILE_ACCEPTANCE_BASE_PATH='/closed-loop-tracker/';
 export const ACCEPTABLE_PHYSICAL_EVIDENCE_BASES=Object.freeze(['HUMAN_OBSERVATION','VERIFIED_EXTERNAL']);
 export const REQUIRED_MOBILE_RECEIPT_KINDS=Object.freeze([

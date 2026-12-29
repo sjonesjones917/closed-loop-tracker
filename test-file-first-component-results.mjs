@@ -31,12 +31,12 @@ assert.deepEqual(defaultPlan.commands.map(row=>row.args),originalCommands,'FILE_
 assert.deepEqual(defaultPlan.commands.map(row=>row.timeoutMs),[30000,30000,30000,30000],'FILE_FIRST_DEFAULT_WATCHDOG_ORACLE');
 assert.equal(ingestionPlan.workers,2);assert.equal(ingestionPlan.exclusiveLifecycle,true);
 assert.deepEqual(ingestionPlan.commands.map(row=>row.args),originalCommands.map((args,index)=>index===2?args.slice(0,-1):args),'FILE_FIRST_INGESTION_COMMANDS_ORACLE');
-assert.deepEqual(ingestionPlan.commands.map(row=>row.timeoutMs),[30000,30000,30000,30000],'FILE_FIRST_INGESTION_WATCHDOG_ORACLE');
+assert.deepEqual(ingestionPlan.commands.map(row=>row.timeoutMs),[60000,60000,60000,60000],'FILE_FIRST_INGESTION_WATCHDOG_ORACLE');
 for(const policy of policyNames){
  const selector='--file-first-policy='+policy,plan=fileFirstComponentPlan([...originalArgs,selector]);
  assert.equal(plan.policy,policy);assert.equal(plan.workers,1);assert.equal(plan.exclusiveLifecycle,false);
  assert.deepEqual(plan.commands.map(row=>row.args),originalCommands,'FILE_FIRST_MATRIX_COMMANDS_ORACLE');
- assert.deepEqual(plan.commands.map(row=>row.timeoutMs),[30000,120000,120000,30000],'FILE_FIRST_MATRIX_WATCHDOG_ORACLE');
+ assert.deepEqual(plan.commands.map(row=>row.timeoutMs),[60000,90000,90000,60000],'FILE_FIRST_MATRIX_WATCHDOG_ORACLE');
  assert.ok(plan.commands.reduce((sum,row)=>sum+row.timeoutMs+5000,0)<(policy==='acceptance-fault-matrix'?20:10)*60*1000,'FILE_FIRST_MATRIX_OWNER_BUDGET_ORACLE');
  assert.throws(()=>fileFirstComponentPlan([selector],{ingestion:true}),/FILE_FIRST_COMPONENT_POLICY_SCOPE_ORACLE/);
  assert.throws(()=>fileFirstComponentPlan([selector,'--file-first-component=core']),/FILE_FIRST_COMPONENT_POLICY_SCOPE_ORACLE/);

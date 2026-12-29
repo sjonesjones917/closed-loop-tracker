@@ -121,7 +121,7 @@ export function verifyCheckpointStateSnapshot(){
 export async function verifyCheckpointStateCommitMutation(){
  const {projectStoreRuntime}=await import('./test-project-store-runtime.mjs');
  const original=fs.readFileSync(new URL('./project-store.js',import.meta.url),'utf8');
- const anchor="const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),owner=checkpointTransactionOwner(tx,jobId),meta=tx.objectStore(META);";
+ const anchor="const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),owner=checkpointTransactionOwner(tx,jobId,checkpointProgress),meta=tx.objectStore(META);";
  assert.equal(original.split(anchor).length,2,'CHECKPOINT_STATE_OWNER_ANCHOR');
  async function control(source){
   const r=projectStoreRuntime({sourceOverrides:{'project-store.js':source.replace(anchor,anchor+'globalThis.__changeCheckpointState?.(prepared.state);')},storageWorker:false});

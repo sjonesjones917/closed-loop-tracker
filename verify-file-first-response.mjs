@@ -1,4 +1,7 @@
-import {stage04AcceptanceFixture} from './test-fixtures.mjs';
+import {stage04AcceptanceFixture,stage04AcceptanceEnvelope} from './test-fixtures.mjs';
+import {projectStoreRuntime} from './test-project-store-runtime.mjs';
+import {createStageOneIngestionFixture,stageOneResponseEnvelope} from './test-ingestion-context-reference.mjs';
+import {authorizeSyntheticHandoff} from './test-handoff-authorization.mjs';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -136,7 +139,68 @@ assert.throws(()=>assertFileFirstResponseContract({promptSource:prompt.replace('
 assert.throws(()=>assertFileFirstResponseContract({promptSource:prompt.replace('Return response.json and every required output artifact as separate files matching the declared attachment entries','Describe output artifacts in chat')}),/separately identified files/,'Mutation dropping required artifact files must fail.');
 assert.throws(()=>assertFileFirstResponseContract({promptSource:prompt.replace('final chat message must contain only links or attachments to the actual returned files','final chat message may describe unavailable files')}),/accessible to the operator/,'Mutation removing actual file delivery must fail.');
 
+async function verifyStandaloneResponseMedia(stage){
+  const r=projectStoreRuntime(),{store,prompts,ingestion,copy}=r;
+  let p,prompt,input;
+  if(stage===1){
+    ({p,prompt}=await createStageOneIngestionFixture(r));
+    input=stageOneResponseEnvelope(r,p,prompt);
+  }else{
+    const runtime={...r,schema:r.runtime.closedLoopWorkflowSchema};
+    p=await store.writeProject(stage04AcceptanceFixture(runtime,'STAGE04-SLOT-MEDIA'),{expectedProjectRevision:0,incrementRevision:false,createOnly:true});
+    const draft=copy(p),reserved=prompts.reserveAndBuildPromptRecord(draft,4,{operation:'COMPLETE'},{owningTabInstance:'SLOT-MEDIA'}).prompt;
+    p=await store.writeProject(draft,{expectedProjectRevision:p.revision,expectedStateSha256:p.projectSha256});
+    const auth=await authorizeSyntheticHandoff(r,{project:p,prompt:p.projectData.generatedPrompts.find(row=>row.instructionId===reserved.instructionId)});
+    p=auth.project;
+    prompt=auth.prompt;
+    input=stage04AcceptanceEnvelope(runtime,p,prompt);
+  }
+  const text=JSON.stringify(input),manifest=prompts.promptFileManifest(prompt);
+  const slot=manifest.attachmentSlots.find(row=>row.role==='STRUCTURED_RESPONSE');
+  assert.deepEqual(Array.from(slot.allowedMediaTypes),['application/json']);
+  const binding={promptIdentity:manifest.promptIdentity,packageId:prompt.packageId,operationReservationId:prompt.operationReservationId,challengeNonce:prompt.challengeNonce};
+  async function submit(mediaType,rawFilename,project=p){
+    const staged=await store.stageResponseFile({jobId:p.job.JOB_ID,stage,blob:new Blob([text],{type:mediaType}),rawFilename,mediaType,...binding});
+    const read=await store.readStagedResponseFile({jobId:p.job.JOB_ID,stagingId:staged.stagingId});
+    assert.equal(new TextDecoder('utf-8',{fatal:true}).decode(read.bytes),text);
+    const transport={authority:'AUTHORITATIVE_RESPONSE_FILE',stagingId:staged.stagingId,rawFilename,mediaType:read.mediaType,byteSize:read.byteSize,sha256:read.sha256,status:read.status,...binding};
+    const captured=ingestion.captureRaw(project,{stage,promptRecord:prompt,text,transport});
+    assert.equal(captured.rawRecord.sha256,read.sha256);
+    return ingestion.prepareCaptured(captured.project,{rawResponseId:captured.rawRecord.rawResponseId,promptRecord:prompt});
+  }
+  const first=await submit('application/json','response.json');
+  assert.ok(first.validation.valid&&first.proposal);
+  const hasConflict=issue=>issue.code==='RESPONSE_MEDIA_TYPE_MISMATCH';
+  function rejected(result){
+    assert.equal(result.validation.valid,false,'A conflicting device media claim must fail validation.');
+    assert.ok(result.validation.issues.some(hasConflict));
+    assert.equal(result.receipt.completionState,'VALIDATION_FAILED_RESPONSE');
+    assert.equal(result.rawRecord.completeRawResponse,text);
+    assert.equal(result.rawRecord.sha256,first.rawRecord.sha256);
+    assert.ok(!result.proposal&&!result.duplicate);
+  }
+  const failed=await submit('image/png','response (1).json');
+  rejected(failed);
+  rejected(await submit('text/html','response.json'));
+  rejected(await submit('image/png','response (1).json',first.project));
+  const corrected=await submit('application/json','response (1).json',failed.project);
+  assert.ok(!corrected.duplicate&&!corrected.proposal&&corrected.validation.issues.some(issue=>issue.code==='STALE_OPERATION_RESERVATION')&&!corrected.validation.issues.some(hasConflict));
+  const duplicate=await submit('application/json','response (1).json',first.project);
+  assert.ok(duplicate.duplicate&&duplicate.proposal.proposalId===first.proposal.proposalId);
+  for(const type of ['application/octet-stream','Application/JSON; charset=UTF-8']){
+    const allowed=await submit(type,'response (1).json');
+    assert.ok(allowed.validation.valid&&allowed.proposal);
+  }
+  const altered=copy(first.project);
+  altered.projectData.rawResponses.find(row=>row.rawResponseId===first.rawRecord.rawResponseId).transport.mediaType='image/png';
+  assert.throws(()=>ingestion.prepareAcceptanceCandidate(altered,first.proposal.proposalId,{operator:'SYNTHETIC_OPERATOR'}),e=>e.code==='STALE_PROPOSAL'&&e.issues?.some(hasConflict));
+  return {stage,conflictsRejected:3,rejectedReservationClosed:true,duplicateReuse:true,precommitRecheck:true};
+}
+
+const standaloneResponseMedia=[await verifyStandaloneResponseMedia(1),await verifyStandaloneResponseMedia(4)];
+
 console.log(JSON.stringify({
+  standaloneResponseMedia,
   fileFirstResponseContract:'PASS',
   ingestionOperatorWiring,
   generatedStages:schema.STAGE_COUNT,

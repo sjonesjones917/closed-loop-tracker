@@ -7,11 +7,21 @@ import vm from 'node:vm';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {storedArtifactBody,projectStoreRuntime,bindProjectActivationUi,restoreArtifactFixture,hydrateRetainedPromptContexts} from './test-project-store-runtime.mjs';
+// Corrupt a previously committed immutable body when another version is published.
+// Keep the declared digest, encoded length, and type so the retained bytes themselves must be checked.
+const publishCatalog="await updateRecoveryCatalog(meta,state,prepared);fault('during-history-write');";
+const corruptPriorCheckpoint=`
+  const priorId=state.entries[0]?.id;
+  if(state.entries.length>1&&!prepared.snapshots.some(snapshot=>snapshot.id===priorId)){
+    const previous=await request(meta.get(snapshotKey(state.jobId,priorId))),body=previous.value.blob;
+    previous.value.blob=new Blob([Uint8Array.of(0),body.slice(1)],{type:body.type});
+    meta.put(previous);
+  }`;
 const mutation=process.argv.find(arg=>arg.startsWith('--fault='))?.slice(8),faults={
  'mixed-versions':{id:'RESTORE-INCOMPATIBLE-VERSIONS',file:'project-store.js',before:'let next=clone(saved.project);',after:'let next={...clone(saved.project),projectData:clone(prior.projectData)};'},
  'import-projection':{id:'IMPORT-PROJECTION-INTEGRITY',file:'project-store.js',before:'withVerifiedRecoveryCustody(verifiedArtifacts,()=>assertRecoveryCompatibility(project))',after:'withVerifiedRecoveryCustody(verifiedArtifacts,()=>{})'},
  'history-projection':{id:'HISTORY-PROJECTION-INTEGRITY',file:'project-store.js',before:'unused-dual-anchor-mutant',after:'unused-dual-anchor-mutant'},
- 'mutate-retained':{id:'MUTATE-RETAINED-CHECKPOINT',file:'project-store.js',before:"meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');",after:"if(state.entries.length>1){const previous=await request(meta.get(snapshotKey(state.jobId,state.entries[0].id)));previous.value.blob=new Blob(['deliberately mutated retained checkpoint']);meta.put(previous);}meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');"}
+ 'mutate-retained':{id:'MUTATE-RETAINED-CHECKPOINT',file:'project-store.js',before:publishCatalog,after:publishCatalog+corruptPriorCheckpoint}
 };
 if(mutation&&!faults[mutation])throw new Error('Unknown deliberate mutation.');
 const projectStoreSource=fs.readFileSync('project-store.js','utf8'),legacyProjectionWriterAnchor='try{assertProjectIntegrity(row.project,{verifyDerived:false});}catch(error){if(!legacyJobPointerProjection(row.project,{verifyDerived:false})){await quarantine',legacyProjectionExportAnchor='else{\n      await readCheckpointBody(jobId,';

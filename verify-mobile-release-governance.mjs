@@ -18,7 +18,7 @@ export function releaseTagEligibility(status){
     ACCEPTABLE_PHYSICAL_BASES.has(status.mobileAcceptanceEvidenceBasis)&&
     NONEMPTY(status.mobileAcceptanceSourceCommit)&&
     NONEMPTY(status.mobileAcceptanceDeploymentManifestDigest)&&
-    status.mobileAcceptanceOrigin==='https://sjonesjones917.github.io'&&
+    status.mobileAcceptanceOrigin==='https://closed-loop-tracker.sjones-jones917.workers.dev'&&
     status.mobileAcceptanceBasePath==='/closed-loop-tracker/'&&
     NONEMPTY(status.mobileAcceptanceTestProjectId)&&
     NONEMPTY(status.mobileAcceptancePerformer)&&
@@ -39,14 +39,49 @@ export function assertJobScopedCIPermissions(workflow){
   const defaults=readPermissions(workflow,'');
   assert.deepEqual(defaults,{contents:'read'},'CI_JOB_PERMISSION_ORACLE: default execution must only read repository contents.');
   const jobs=[...workflow.slice(workflow.indexOf('\njobs:\n')).matchAll(/^  ([a-z][a-z-]*):\n([\s\S]*?)(?=^  [a-z][a-z-]*:\n|(?![\s\S]))/gm)];
-  const expected={foundation:{contents:'read',actions:'read','pull-requests':'read'},'deferred-matrix':{contents:'read',actions:'read','pull-requests':'read'},'workflow-gates':{contents:'read',actions:'read','pull-requests':'read'},conformance:{contents:'read',actions:'read','pull-requests':'read'},'test-checks':{contents:'read',actions:'read','pull-requests':'read'},'operator-journey':{contents:'read',actions:'read','pull-requests':'read'},test:{contents:'read',actions:'read','pull-requests':'read'},deploy:{pages:'write','id-token':'write'},'verify-live':{contents:'read'},'deployed-operator-journey':{contents:'read'},'reverified-operator-journey':{contents:'read'},'publish-status':{contents:'read'}};
+  const expected={foundation:{contents:'read',actions:'read','pull-requests':'read'},'deferred-matrix':{contents:'read',actions:'read','pull-requests':'read'},'workflow-gates':{contents:'read',actions:'read','pull-requests':'read'},conformance:{contents:'read',actions:'read','pull-requests':'read'},'test-checks':{contents:'read',actions:'read','pull-requests':'read'},'operator-journey':{contents:'read',actions:'read','pull-requests':'read'},test:{contents:'read',actions:'read','pull-requests':'read'},deploy:{contents:'read'},'verify-live':{contents:'read'},'deployed-operator-journey':{contents:'read'},'reverified-operator-journey':{contents:'read'},'publish-status':{contents:'read'}};
   assert.deepEqual(jobs.map(match=>match[1]).sort(),Object.keys(expected).sort(),'CI_JOB_PERMISSION_ORACLE: job permission inventory changed.');
   for(const [,name,body]of jobs)assert.deepEqual(readPermissions(body,'    ')||defaults,expected[name],'CI_JOB_PERMISSION_ORACLE: incorrect privileges for '+name);
+}
+
+export function assertCloudflarePublishing(workflow){
+  const check=(condition,message)=>assert.ok(condition,'CLOUDFLARE_RELEASE_ORACLE: '+message);
+  const job=name=>{
+    const blocks=[...workflow.matchAll(new RegExp('^  '+name+':\\n[\\s\\S]*?(?=^  [a-z][a-z-]*:\\n|(?![\\s\\S]))','gm'))];
+    check(blocks.length===1,'missing or duplicate '+name);
+    return blocks[0][0];
+  };
+  const deploy=job('deploy'),live=job('verify-live'),recheck=job('reverified-operator-journey'),publish=job('publish-status');
+  const ordered=(block,...values)=>{
+    let previous=-1;
+    for(const value of values){
+      const index=block.indexOf(value);
+      check(index>previous&&index===block.lastIndexOf(value),'missing, duplicated or misplaced '+value);
+      previous=index;
+    }
+  };
+  check(!/github\.io|github-pages|actions\/(?:configure-pages|deploy-pages|upload-pages-artifact)@/.test(workflow),'unexpected Pages destination');
+  check(!/continue-on-error:|^        if:/m.test(deploy),'publishing cannot skip checks or ignore their failure');
+  ordered(deploy,"    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'sjonesjones917/closed-loop-tracker'\n",
+    '    needs: test\n','      name: cloudflare-workers-static-assets\n','          persist-credentials: false\n',
+    '          name: ${{ needs.test.outputs.verified_artifact_name }}\n','          path: _verified-site\n',
+    '        run: node release/cloudflare.mjs prepare\n',
+    '          CLRT_MANIFEST_SHA256: ${{ steps.prepared.outputs.manifest_sha256 }}\n',
+    '          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n','        run: node release/cloudflare.mjs deploy\n');
+  check(workflow.split('secrets.').length===2&&workflow.split('node release/cloudflare.mjs deploy').length===2,'credentials and deployment must be scoped to the publish step');
+  const base='PAGE_URL: https://closed-loop-tracker.sjones-jones917.workers.dev/closed-loop-tracker/\n';
+  const pushed='PAGE_URL: ${{ needs.deploy.outputs.page_url }}\n';
+  ordered(live,pushed,'CLRT_EXPECTED_LIVE_DIGEST: ${{ needs.deploy.outputs.manifest_digest }}\n','node verify-live.mjs','- name: Deployed Chromium operator path');
+  ordered(job('deployed-operator-journey'),pushed,'- name: Complete deployed operator journey');
+  ordered(recheck,"    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'\n",base,'node verify-live.mjs','- name: Complete reverified operator journey');
+  check(publish.split(base).length===3,'both dispatch checks must use the Cloudflare deployment');
+  ordered(publish,'needs.reverified-operator-journey.outputs.manifest_digest','node verify-live.mjs','- name: Reverify deployed Chromium','- name: Build acceptance artifact','steps.live_identity.outcome','steps.live_browser.outcome','mobileAcceptance.mobileAcceptanceDeploymentManifestDigest!==process.env.DEPLOYMENT_DIGEST');
 }
 
 export function assertWorkflowGovernance(workflow){
   assertRepositoryReadOnlyCI(workflow);
   assertJobScopedCIPermissions(workflow);
+  assertCloudflarePublishing(workflow);
   assert.doesNotMatch(workflow,/actualAndroidChromeAcceptance/,'Android acceptance must not substitute for the pinned actual-iPhone requirement.');
   assert.match(workflow,/actualIPhoneSafariAcceptance/,'The acceptance calculation must consume actual-iPhone Safari status.');
   assert.match(workflow,/mobileAcceptanceResult/,'The acceptance calculation must consume the physical-device result.');
@@ -86,7 +121,7 @@ const completePhysicalEvidence={
   mobileAcceptanceEvidenceBasis:'HUMAN_OBSERVATION',
   mobileAcceptanceSourceCommit:'0123456789abcdef0123456789abcdef01234567',
   mobileAcceptanceDeploymentManifestDigest:'a'.repeat(64),
-  mobileAcceptanceOrigin:'https://sjonesjones917.github.io',
+  mobileAcceptanceOrigin:'https://closed-loop-tracker.sjones-jones917.workers.dev',
   mobileAcceptanceBasePath:'/closed-loop-tracker/',
   mobileAcceptanceTestProjectId:'JOB-MOBILE-001',
   mobileAcceptancePerformer:'authorized-operator',
@@ -115,7 +150,7 @@ const target={
   challengeExpiresAt:'2026-09-03T20:00:00.000Z',
   sourceCommit:'0123456789abcdef0123456789abcdef01234567',
   deploymentManifestDigest:'a'.repeat(64),
-  origin:'https://sjonesjones917.github.io',
+  origin:'https://closed-loop-tracker.sjones-jones917.workers.dev',
   basePath:'/closed-loop-tracker/',
   testProjectId:'JOB-MOBILE-001',
   procedureVersion:'actual-iphone-safari/1',
@@ -215,12 +250,28 @@ const verificationPermissionFaults=[['foundation','foundation'],['matrix','defer
 for(const [fault,mutated]of [
  ['former-inherited-writes',replacePermissionAnchor(workflow,'permissions:\n  contents: read\n','permissions:\n  contents: read\n  actions: read\n  pull-requests: read\n  pages: write\n  id-token: write\n  statuses: write\n','former-inherited-writes')],
  ...verificationPermissionFaults,
- ['missing-deployment-oidc',mutateJobPermission('deploy','      id-token: write\n','','missing-deployment-oidc')],
- ['missing-deployment-pages',mutateJobPermission('deploy','      pages: write\n','','missing-deployment-pages')],
+ ['unexpected-deployment-oidc',mutateJobPermission('deploy','      contents: read\n','      contents: read\n      id-token: write\n','unexpected-deployment-oidc')],
+ ['unexpected-deployment-pages',mutateJobPermission('deploy','      contents: read\n','      contents: read\n      pages: write\n','unexpected-deployment-pages')],
  ...['deployed-operator-journey','reverified-operator-journey'].map(job=>[job+'-status-write',mutateJobPermission(job,'      contents: read\n','      contents: read\n      statuses: write\n',job+'-status-write')]),
  ['live-status-write',replacePermissionAnchor(workflow,'  verify-live:\n','  verify-live:\n    permissions:\n      contents: read\n      statuses: write\n','live-status-write')]
 ]){
  assert.throws(()=>assertJobScopedCIPermissions(mutated),/CI_JOB_PERMISSION_ORACLE/,'Job permission regression did not reach its intended oracle: '+fault);assertJobScopedCIPermissions(workflow);jobPermissionFaults.push({fault,result:'DETECTED',restored:'PASS'});
+}
+const publishingFaults=[];
+for(const [fault,before,after] of [
+  ['wrong-operator-origin','PAGE_URL: https://closed-loop-tracker.sjones-jones917.workers.dev/','PAGE_URL: https://example.invalid/'],
+  ['unsealed-upload','node release/cloudflare.mjs prepare','true'],
+  ['token-in-unrelated-step','      - name: Syntax\n','      - name: Syntax\n        env:\n          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}\n'],
+  ['dispatch-publish',"github.repository == 'sjonesjones917/closed-loop-tracker'","github.event_name == 'workflow_dispatch'"],
+  ['dispatch-assumed-pass','steps.live_browser.outcome',"'success'"],
+  ['missing-dispatch-byte-check','        run: node verify-live.mjs\n','        run: true\n'],
+  ['unpinned-manifest','needs.reverified-operator-journey.outputs.manifest_digest','unverified_digest']
+]){
+  const changed=workflow.replace(before,after);
+  assert.notEqual(changed,workflow,'Missing mutation anchor '+fault);
+  assert.throws(()=>assertWorkflowGovernance(changed),/CLOUDFLARE_RELEASE_ORACLE/);
+  assertWorkflowGovernance(workflow);
+  publishingFaults.push({fault,result:'DETECTED',restored:'PASS'});
 }
 const hardCodedBlockMutation=workflow.replace('...mobileAcceptance,','...mobileAcceptance,actualIPhoneSafariAcceptance:false,');
 assert.throws(()=>assertWorkflowGovernance(hardCodedBlockMutation),/hard-code/,'The regression must fail when valid physical evidence is made impossible to accept.');
@@ -257,5 +308,6 @@ console.log(JSON.stringify({
   repositoryMutationFaults,
   jobScopedPermissions:true,
   jobPermissionFaults,
+  publishingFaults,
   falseAcceptanceTagRegressionCovered:true
 },null,2));

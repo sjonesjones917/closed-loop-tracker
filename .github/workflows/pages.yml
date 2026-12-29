@@ -75,9 +75,34 @@ jobs:
         if: steps.reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
-          for file in *.js *.mjs; do
+          for file in *.js *.mjs release/*.mjs; do
             node --check "$file"
           done
+
+      - name: Bound decoded History cache before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-history-decoded-cache.mjs
+
+      - name: Verify bounded byte readers before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-byte-page-readers.mjs
+
+      - name: Verify History paging before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-history-paging.mjs
+      - name: Verify checkpoint progress before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-checkpoint-progress.mjs
+      - name: Verify History publication before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-history-publication.mjs
+      - name: Verify private History readers before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-private-history-readers.mjs
+
+      - name: Verify backup buffer bounds before dependent work
+        if: steps.reuse.outputs.reused != 'true'
+        run: node verify-backup-buffers.mjs
 
       - name: Schema, ownership, and single-architecture proof
         if: steps.reuse.outputs.reused != 'true'
@@ -111,7 +136,7 @@ jobs:
           node - <<'NODE'
           const fs=require('fs');
           const html=fs.readFileSync('index.html','utf8');
-          const expected=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
+          const expected=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
           const src=[...html.matchAll(/<script\s+defer\s+src="([^"]+)"\s*><\/script>/g)].map(match=>match[1]);
           if(src.length!==expected.length)throw new Error(`Expected ${expected.length} direct deferred scripts; found ${src.length}`);
           const tokens=new Set();
@@ -131,6 +156,14 @@ jobs:
         run: |
           set -euo pipefail
           node verify-deployment-manifest.mjs
+          node --test release/cloudflare.test.mjs
+
+      - name: Stage links and startup storage recovery
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          set -euo pipefail
+          node test-stage-address-navigation.mjs
+          node test-startup-quota-recovery.mjs
 
       - name: Complete 30-stage canonical data-route closure
         if: steps.reuse.outputs.reused != 'true'
@@ -1093,12 +1126,6 @@ jobs:
         env:
           STATIC_SITE_ROOT: _site
         run: node collect-verification-evidence.mjs --require-browser-scope=LOCAL
-      - name: Preserve the exact browser-verified Pages artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
-        with:
-          path: _site
-
       - name: Collect current executed assertion evidence
         run: node collect-verification-evidence.mjs
 
@@ -1137,21 +1164,41 @@ jobs:
   deploy:
     name: Deploy exact verified bytes
     permissions:
-      pages: write
-      id-token: write
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      contents: read
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'sjonesjones917/closed-loop-tracker'
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
-      name: github-pages
+      name: cloudflare-workers-static-assets
       url: ${{ steps.deployment.outputs.page_url }}
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
+      manifest_digest: ${{ steps.deployment.outputs.manifest_digest }}
     steps:
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.3'
+      - name: Download sealed main build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.test.outputs.verified_artifact_name }}
+          path: _verified-site
+      - name: Reproduce and authenticate the sealed site
+        id: prepared
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node release/cloudflare.mjs prepare
       - name: Deploy application
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+        env:
+          CLRT_MANIFEST_SHA256: ${{ steps.prepared.outputs.manifest_sha256 }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node release/cloudflare.mjs deploy
 
   verify-live:
     name: Verify deployed bytes and operator path
@@ -1161,6 +1208,7 @@ jobs:
     timeout-minutes: 360
     env:
       PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+      CLRT_EXPECTED_LIVE_DIGEST: ${{ needs.deploy.outputs.manifest_digest }}
       VERIFIED_SITE_DIR: _verified-site/site
       CLOSED_LOOP_BROWSER_SCOPE: DEPLOYED
       CLOSED_LOOP_VERIFICATION_RECEIPTS: ${{ github.workspace }}/.verification-receipts
@@ -1298,6 +1346,8 @@ jobs:
 
   reverified-operator-journey:
     name: reverified-operator-journey
+    outputs:
+      manifest_digest: ${{ steps.identity.outputs.manifest_digest }}
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: test
     permissions:
@@ -1305,7 +1355,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      PAGE_URL: https://sjonesjones917.github.io/closed-loop-tracker/
+      PAGE_URL: https://closed-loop-tracker.sjones-jones917.workers.dev/closed-loop-tracker/
       VERIFIED_SITE_DIR: _verified-site/site
       CLOSED_LOOP_BROWSER_SCOPE: DEPLOYED
       CLOSED_LOOP_VERIFICATION_SOURCE_ROOT: ${{ github.workspace }}
@@ -1323,6 +1373,9 @@ jobs:
           path: _verified-site
       - name: Restore the verified retained fixture
         run: cp _verified-site/site/TEST_PROJECT.json TEST_PROJECT.json
+      - name: Verify the current Cloudflare deployment before revalidation
+        id: identity
+        run: node verify-live.mjs
       - name: Complete reverified operator journey
         run: |
           set -euo pipefail
@@ -1395,10 +1448,18 @@ jobs:
           mkdir -p .verification-receipts
           cp -R _verified-evidence/proofs/. .verification-receipts/
           node collect-verification-evidence.mjs
+      - name: Verify the same live deployment before browser acceptance
+        id: live_identity
+        env:
+          PAGE_URL: https://closed-loop-tracker.sjones-jones917.workers.dev/closed-loop-tracker/
+          VERIFIED_SITE_DIR: _verified-evidence/site
+          CLRT_EXPECTED_LIVE_DIGEST: ${{ github.event_name == 'workflow_dispatch' && needs.reverified-operator-journey.outputs.manifest_digest || needs.deploy.outputs.manifest_digest }}
+        run: node verify-live.mjs
       - name: Reverify deployed Chromium for authenticated mobile acceptance
+        id: live_browser
         if: github.event_name == 'workflow_dispatch'
         env:
-          PAGE_URL: https://sjonesjones917.github.io/closed-loop-tracker/
+          PAGE_URL: https://closed-loop-tracker.sjones-jones917.workers.dev/closed-loop-tracker/
           VERIFIED_SITE_DIR: _verified-evidence/site
           CLOSED_LOOP_BROWSER_SCOPE: DEPLOYED
         run: |
@@ -1465,8 +1526,10 @@ jobs:
         id: acceptance
         env:
           TEST_RESULT: ${{ needs.test.result }}
-          DEPLOY_RESULT: ${{ github.event_name == 'workflow_dispatch' && 'success' || needs.deploy.result }}
-          LIVE_RESULT: ${{ github.event_name == 'workflow_dispatch' && 'success' || needs.verify-live.result }}
+          DEPLOY_RESULT: ${{ github.event_name == 'workflow_dispatch' && steps.live_identity.outcome || needs.deploy.result }}
+          DEPLOYMENT_DIGEST: ${{ steps.live_identity.outputs.manifest_digest }}
+          DEPLOYMENT_RUN: ${{ steps.live_identity.outputs.deployment_run }}
+          LIVE_RESULT: ${{ github.event_name == 'workflow_dispatch' && steps.live_browser.outcome || needs.verify-live.result }}
           VERIFICATION_RUN_ID: ${{ needs.test.outputs.verification_run_id }}
           VERIFICATION_SOURCE_COMMIT: ${{ needs.test.outputs.verification_source_commit }}
           MOBILE_ACCEPTANCE_TARGET_JSON: ${{ inputs.mobile_acceptance_target_json || '' }}
@@ -1521,6 +1584,8 @@ jobs:
             if(v3.section49CoverageMetrics?.[key]?.value!==value)throw new Error(`Conflicting executed metric evidence: ${key}`);
           }
           const physicalIPhoneAccepted=mobileAcceptance.actualIPhoneSafariAcceptance===true&&mobileAcceptance.mobileAcceptanceResult==='ACCEPTED';
+          if(!/^[0-9a-f]{64}$/.test(process.env.DEPLOYMENT_DIGEST)||!/^[1-9]\d*$/.test(process.env.DEPLOYMENT_RUN))throw new Error('Missing live deployment identity.');
+          if(physicalIPhoneAccepted&&mobileAcceptance.mobileAcceptanceDeploymentManifestDigest!==process.env.DEPLOYMENT_DIGEST)throw new Error('Physical acceptance refers to another deployment.');
           const finalAcceptancePublication=false;
           let report={
             commit:process.env.GITHUB_SHA,
@@ -1586,6 +1651,7 @@ jobs:
             negativeCasesPassed:Number(negativeMatches.at(-1)[1]),
             deployedByteIdentity:process.env.LIVE_RESULT==='success',
             deploymentManifestSchema:'closed-loop-deployment-manifest/1',
+            verifiedCloudflareDeployment:{manifestDigest:process.env.DEPLOYMENT_DIGEST,runId:process.env.DEPLOYMENT_RUN,action:process.env.GITHUB_EVENT_NAME==='push'?'deployed':'reverified'},
             finalDeploymentResourceIdentityCoverage:process.env.LIVE_RESULT==='success'?1:0,
             localChromiumAcceptance:process.env.TEST_RESULT==='success',
             deployedChromiumAcceptance:process.env.LIVE_RESULT==='success',

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {EventEmitter} from 'node:events';
+import {createConnection,createServer} from 'node:net';
 import {isDeepStrictEqual} from 'node:util';
 import {validateBrowserExecution} from './browser-execution-evidence.mjs';
 import {fileURLToPath} from 'node:url';
@@ -28,6 +29,37 @@ function nativeProcessRunning(pid){
   try{return !/\) [ZX] /.test(fs.readFileSync('/proc/'+pid+'/stat','utf8'));}catch(error){if(['ENOENT','ESRCH'].includes(error.code))return false;throw error;}
  }
  try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}
+}
+
+async function verifyChromiumStderrCleanup(){
+ // Both endpoints belong to this control. The native child inherits the
+ // writer, which the parent keeps open after the child's real exit, just as a
+ // detached crash reporter can do with Chromium's diagnostic descriptor.
+ const server=createServer(),source=fs.readFileSync(new URL('./verify-browser-extra.mjs',import.meta.url),'utf8');
+ let writer,reader,child;
+ try{
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const connection=once(server,'connection');
+  writer=createConnection(server.address().port,'127.0.0.1');await once(writer,'connect');[reader]=await connection;
+  const output=[],script=`const fs=require('node:fs'),timer=setInterval(()=>{},1000);
+process.once('SIGTERM',()=>{fs.writeSync(2,'final diagnostics\\n');clearInterval(timer);});
+fs.writeSync(2,'launch diagnostics\\n');fs.writeSync(1,'ready');`;
+  child=spawn(process.execPath,['-e',script],{stdio:['ignore','pipe',writer]});
+  child.stderr=reader;reader.on('data',chunk=>output.push(chunk));
+  await once(child.stdout,'data');
+  const lifecycle=createVerifierRuntime({proc:child,profile:null,laneId:'fixture',setTimeout,clearTimeout,assert});
+  const extract=(start,end)=>{assert.equal(source.split(start).length,2);assert.equal(source.split(end).length,2);return source.slice(source.indexOf(start),source.indexOf(end));};
+  createVerifierRuntime.loadScript(lifecycle,extract('async function finishChromiumStderr(){','async function launchBrowserExtra(){')+extract('async function cleanup(){','function verifyBrowserExtraSources('));
+  await lifecycle.cleanup();
+  assert.equal(child.exitCode,0,'CHROMIUM_STDERR_CHILD_EXIT_ORACLE');
+  assert.equal(reader.closed,true,'CHROMIUM_INHERITED_STDERR_CLOSURE_ORACLE');
+  assert.equal(Buffer.concat(output).toString(),'launch diagnostics\nfinal diagnostics\n','CHROMIUM_FINAL_STDERR_PRESERVATION_ORACLE');
+  return {nativeChildExited:true,ownedReaderClosed:true,finalBytesRetained:true};
+ }finally{
+  if(child&&child.exitCode===null&&child.signalCode===null){const ended=once(child,'exit');child.kill('SIGKILL');await ended;}
+  reader?.destroy();writer?.destroy();
+  if(server.listening)await new Promise(resolve=>server.close(resolve));
+ }
 }
 
 export async function verifyBrowserExtraDarwinGroupControls({onNativeZombie}={}){
@@ -375,7 +407,7 @@ export async function verifyBrowserExtraPendingCleanupControls(terminalByLane){
 export async function verifyBrowserExtraAggregateControls(){
 const sha=value=>createHash('sha256').update(typeof value==='string'||Buffer.isBuffer(value)?value:JSON.stringify(value)).digest('hex');
 const suite='verify-browser-extra.mjs',sourceCommit='1'.repeat(40),hex='2'.repeat(64),invocationId='3'.repeat(64),buildIdentity='build-sha256-'+hex;
-const names=['index.html','workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js','TEST_PROJECT.json','.nojekyll'];
+const names=['index.html','workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js','TEST_PROJECT.json','.nojekyll'];
 const manifest={schema:'closed-loop-deployment-manifest/1',sourceCommit,canonicalOrigin:'https://example.invalid',canonicalBasePath:'/closed-loop/',buildIdentity,runtimeResources:names.map((path,index)=>({path,byteSize:index,digest:hex,hashAlgorithm:'SHA-256',buildIdentity}))};
 manifest.manifestDigest={hashAlgorithm:'SHA-256',digest:globalThis.closedLoopHash.sha256Value(manifest)};
 const populations=browserExtraRequiredPopulations();
@@ -445,7 +477,7 @@ assert.deepEqual(parseBrowserExtraChildOutput(childStdout).child,child);
 for(const [name,output]of [['duplicate-child-terminal',childStdout+JSON.stringify({browserExtraChild:child})+'\n'],['missing-child-terminal','progress\n'],['incomplete-child-terminal',childStdout.slice(0,-5)],['stdout-after-terminal',childStdout+'late progress\n'],['stdout-report-substitution',childStdout.replace('"syntheticLane":"lane1"','"syntheticLane":"WRONG"')]]){assert.throws(()=>parseBrowserExtraChildOutput(output),/AGGREGATE/,name);cases.push(name);}
 
 // These controls launch real isolated Node process groups, never Chromium.
-const processGroupProof=await verifyBrowserExtraDarwinGroupControls();
+const chromiumStderrProof=await verifyChromiumStderrCleanup(),processGroupProof=await verifyBrowserExtraDarwinGroupControls();
 const directory=fs.mkdtempSync(path.join(process.cwd(),'.browser-extra-process-controls-'));
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const live=nativeProcessRunning;
@@ -507,6 +539,6 @@ else{const descendant=cp.spawn(process.execPath,['-e',"process.on('SIGTERM',()=>
  let spawned=false;await assert.rejects(()=>superviseBrowserExtra({cwd:directory,deadlineMs:50,startedAt:Date.now()-100,onFailureOutput:()=>{},sourceChecks:()=>{},outputDirectory:path.join(directory,'expired-setup'),spawnChild:()=>{spawned=true;throw Error('should not launch');}}),/deadline/);assert.equal(spawned,false);processCases.push('setup-already-exhausted-never-launches');
 }finally{fs.rmSync(directory,{recursive:true,force:true});}
 const pendingCleanupProof=await verifyBrowserExtraPendingCleanupControls(Object.fromEntries(valid.aggregate.children.map(row=>[row.laneId,row])));processCases.push(...pendingCleanupProof.processCases);
-return {browserExtraAggregateControls:'PASS',synthetic:true,actualBrowser:false,applicationAssertionsExecuted:false,eligibleReceiptCreated:false,cases,processCases,socketProofs,processGroupProof,pendingCleanupProof};
+return {browserExtraAggregateControls:'PASS',synthetic:true,actualBrowser:false,applicationAssertionsExecuted:false,eligibleReceiptCreated:false,cases,processCases,socketProofs,processGroupProof,pendingCleanupProof,chromiumStderrProof};
 }
 if(path.resolve(process.argv[1]||'')===fileURLToPath(import.meta.url))console.log(JSON.stringify(await verifyBrowserExtraAggregateControls()));

@@ -17,8 +17,65 @@ assert.notEqual(html.indexOf('id="app-startup-status"'),html.indexOf('id="app-op
 note('UX-014-D1-SINGLE-THRESHOLD',{thresholdMs:1500});
 note('UX-015-SEPARATE-STARTUP-SURFACE');
 
+// The correction dialog can remain open indefinitely while someone decides.
+// Its accessible status must change when ready, irrespective of which side
+// of the progress threshold the dialog appeared on.
+{
+ const block=(begin,end)=>{const first=source.indexOf(begin),last=source.indexOf(end,first);assert.ok(first>=0&&last>first);return source.slice(first,last);};
+ const owners=block('function runOperatorAction(','function visibleContentTop(')+block('function announce(','const recordValue=')+block('async function showReplacementReview(','async function finishAcceptedProposal(');
+ for(const delayed of [false,true]){
+  let timer,shown=false;
+  const live={textContent:''},panel={scrollIntoView(){}},r=createVerifierRuntime({console});
+  Object.assign(r,{operatorActionInFlight:null,historyRestoreController:null,actionFocusTarget:null,actionFailureNotice:null,current:{},replacementReview:null,
+   OPERATION_LOADING_THRESHOLD_MS:1500,operationClock:()=>0,setTimeout:fn=>{timer=fn;},clearTimeout(){},requestAnimationFrame:fn=>fn(),
+   clone:structuredClone,paintOperatorAction(){},recordOperationLatency(){},captureCurrentView:async()=>{},render(){shown=true;},focusAfterAction(){},
+   $:selector=>selector==='#app-live-status'?live:panel,reportActionFailure:error=>{throw error;}});
+  vm.runInContext(owners,r);
+  const working='Working: Save User Job Input';
+  await r.runOperatorAction(working,async()=>{
+   if(delayed){timer();assert.equal(live.textContent,working);}
+   await r.showReplacementReview({impact:{},next:{},expectedProjectRevision:1});
+   assert.ok(shown);assert.equal(live.textContent,'Review replacement. Choose Accept replacement or Keep current progress.');
+   timer();assert.equal(live.textContent,'Review replacement. Choose Accept replacement or Keep current progress.','REVIEW_READY_LOADING_TIMER_ORACLE');
+  });
+ }
+ note('REPLACEMENT-REVIEW-READY-LIVE-STATUS');
+}
+
 function element(id){return {id,hidden:id==='app-operation-status'||id==='operation-error',textContent:'',innerHTML:'',className:'',attrs:{},isConnected:true,classList:{add(...v){this.values=(this.values||new Set());for(const x of v)this.values.add(x);},remove(){},contains(v){return this.values?.has(v)||false;}},setAttribute(k,v){this.attrs[k]=String(v);},removeAttribute(k){delete this.attrs[k];},getAttribute(k){return this.attrs[k]??null;}};}
 const nodes=new Map(['app-startup-status','app-operation-status','operation-label','app-live-status','app','storage-status'].map(id=>['#'+id,element(id)]));
+// A draft save can already be pending, or can start after a correction has
+// finished. Storage keeps showing progress without replacing the action result.
+{
+ const fixture=new Map([...nodes.keys()].map(id=>[id,element(id.slice(1))]));
+ fixture.get('#app-startup-status').hidden=true;
+ const timers=[],r=createVerifierRuntime({console});
+ Object.assign(r,{storageActivities:new Map(),operatorActionInFlight:null,historyRestoreController:null,actionFailureNotice:null,
+  $:selector=>fixture.get(selector),OPERATION_LOADING_THRESHOLD_MS:1500,operationClock:()=>0,recordOperationLatency(){},
+  setTimeout:fn=>{timers.push(fn);return fn;},clearTimeout(){}});
+ const sources=[[ 'function paintOperationStatus(', 'function paintOperatorAction(' ],[ 'function paintStorageActivity(', 'const recordValue=' ]];
+ for(const [begin,end] of sources){const first=source.indexOf(begin),last=source.indexOf(end,first);assert.ok(first>=0&&last>first);vm.runInContext(source.slice(first,last),r);}
+ const live=fixture.get('#app-live-status'),progress=fixture.get('#app-operation-status'),storage=fixture.get('#storage-status');
+ const terminal='Correction saved. The previous version is available with Undo.';
+ const draft=()=>{let finish;const result=r.withStorageActivity('Saving draft and view',()=>new Promise(resolve=>{finish=resolve;}));return {result,finish,threshold:timers.shift()};};
+ const first=draft(),action='Accepting replacement';
+ r.operatorActionInFlight={visible:true,label:action};r.announce(action);
+ first.threshold();
+ assert.equal(live.textContent,action,'STORAGE_PROGRESS_OVERWROTE_OPERATOR_ANNOUNCEMENT');
+ assert.equal(fixture.get('#operation-label').textContent,action);
+ const second=draft();r.announce(terminal);r.operatorActionInFlight=null;
+ second.threshold();
+ assert.equal(live.textContent,terminal,'PENDING_DRAFT_OVERWROTE_CORRECTION_RESULT');
+ assert.equal(progress.hidden,false);assert.equal(fixture.get('#operation-label').textContent,'Saving draft and view');
+ assert.equal(storage.getAttribute('aria-busy'),'true');
+ const third=draft();third.threshold();third.finish();await third.result;
+ first.finish();await first.result;assert.equal(progress.hidden,false);
+ second.finish();await second.result;
+ assert.equal(live.textContent,terminal,'LATE_DRAFT_OVERWROTE_CORRECTION_RESULT');
+ assert.equal(progress.hidden,true);assert.equal(storage.getAttribute('aria-busy'),null);
+ assert.match(html,/<div id="app-operation-status"[^>]+role="status"/);
+ note('CORRECTION-ANNOUNCEMENT-SURVIVES-BACKGROUND-STORAGE');
+}
 let releaseLoad,failLoad=false,announcements=[];
 const loadPromise=()=>new Promise((resolve,reject)=>{releaseLoad=()=>failLoad?reject(Object.assign(new Error('CONTROLLED_STARTUP_FAILURE'),{code:'CONTROLLED_STARTUP'})):resolve();});
 const start=source.indexOf('globalThis.closedLoopAppReady=false;');

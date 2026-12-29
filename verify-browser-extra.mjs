@@ -8,6 +8,7 @@ import {verifyTestIrNativeBrowserCommand} from './test-test-ir-native-identity.m
 import {createBrowserReadiness,activateOperatorControl} from './operator-browser-driver.mjs';
 import {downloadSyntheticHandoff} from './test-browser-handoff-authorization.mjs';
 import {readStoreArchive} from './test-zip.mjs';
+import {zipFixture} from './test-inbound-archive-parser.mjs';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
@@ -20,6 +21,20 @@ const PAGE_URL=process.env.PAGE_URL||'http://127.0.0.1:4173/';
 const appCoreSource=fs.readFileSync('app-core.js','utf8');
 const laneId=process.env.CLOSED_LOOP_BROWSER_EXTRA_LANE||null;
 let port,profile,proc;
+async function finishChromiumStderr(){
+ const stream=proc?.stderr;
+ if(!stream||stream.closed)return;
+ // Chrome has already exited. Let Node drain its buffered diagnostics. A
+ // detached platform crash reporter can retain the writer indefinitely.
+ await new Promise(resolve=>{
+  const timer=setTimeout(()=>{
+   // The data listener records each chunk before the reader is closed.
+   while(stream.read()!==null){}
+   stream.destroy();
+  },150);
+  stream.once('close',()=>{clearTimeout(timer);resolve();});
+ });
+}
 async function launchBrowserExtra(){
  const browser=process.env.BROWSER||['/usr/bin/google-chrome','/usr/bin/chromium','/usr/bin/chrome'].find(fs.existsSync);
  if(!browser)throw new Error('Chrome/Chromium was not found');
@@ -29,14 +44,14 @@ async function launchBrowserExtra(){
  const stderrPath=laneId?process.env.CLOSED_LOOP_BROWSER_EXTRA_CHROMIUM_STDERR_PATH:path.join(profile,'chromium.stderr.log');
  assert(typeof stderrPath==='string'&&path.isAbsolute(stderrPath),'Missing retained Chromium stderr path');
  fs.writeFileSync(stderrPath,'');
- let spawnError=null,lastPortError=null,stderrBytes=0,retainedBytes=0,stderrTail=Buffer.alloc(0),chromiumClosed=false;const maxRetainedBytes=1024*1024;
+ let spawnError=null,lastPortError=null,stderrBytes=0,retainedBytes=0,stderrTail=Buffer.alloc(0);const maxRetainedBytes=1024*1024;
  proc=spawn(browser,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-background-networking','--no-first-run','--no-default-browser-check','--remote-debugging-port=0',`--user-data-dir=${profile}`,'about:blank'],{stdio:['ignore','ignore','pipe']});
- proc.once('error',error=>{spawnError=error;});proc.once('close',()=>{chromiumClosed=true;});
+ proc.once('error',error=>{spawnError=error;});
  proc.stderr.on('data',chunk=>{stderrBytes+=chunk.length;const remaining=maxRetainedBytes-retainedBytes;if(remaining>0){const retained=chunk.subarray(0,remaining);fs.appendFileSync(stderrPath,retained);retainedBytes+=retained.length;}stderrTail=Buffer.from(Buffer.concat([stderrTail,chunk]).subarray(-16384));});
  const launchFailure=reason=>new Error('BROWSER_EXTRA_LAUNCH_ORACLE: '+JSON.stringify({reason,browser,pid:proc.pid??null,exitCode:proc.exitCode,signal:proc.signalCode,profile,profilePathBytes:Buffer.byteLength(profile),tmpdir:os.tmpdir(),stderrPath,stderrBytes,stderrTruncated:stderrBytes>retainedBytes,stderrTail:stderrTail.toString('utf8'),spawnError:spawnError?.message||null,lastPortError:lastPortError?.message||null}));
  const deadline=Date.now()+20000;
  while(Date.now()<deadline){
-  if(spawnError||proc.exitCode!==null||proc.signalCode!==null){while(!chromiumClosed&&Date.now()<deadline)await sleep(Math.min(10,Math.max(0,deadline-Date.now())));throw launchFailure(spawnError?'spawn failed':'Chromium exited before DevTools readiness');}
+  if(spawnError||proc.exitCode!==null||proc.signalCode!==null){await finishChromiumStderr();throw launchFailure(spawnError?'spawn failed':'Chromium exited before DevTools readiness');}
   try{const value=Number(fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]);if(!Number.isInteger(value)||value<=0)throw Error('Invalid disposable Chromium port');port=value;return;}catch(error){lastPortError=error;}
   await sleep(Math.min(100,Math.max(0,deadline-Date.now())));
  }
@@ -184,6 +199,48 @@ async function selectReturnedSlot(cdp,slotId,content,deviceName='source-proof.tx
 // version, and a reload of an entry the tab already presents keeps the active one.
 async function navigateAndWait(cdp,method,params={},options={}){await createBrowserReadiness(cdp,expression=>evalValue(cdp,expression),{timeout:60000}).navigate(method,params,options);}
 async function openStoredFixture(cdp){const url=await evalValue(cdp,`(async()=>{const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.delete('stage');url.searchParams.set('project',await closedLoopProjectStore.metaGet('selectedProject'));return url.href;})()`);await navigateAndWait(cdp,'Page.navigate',{url});}
+// A browser with no room left to save (Q-01). The browser itself refuses: the
+// DevTools quota override, or, where that does not refuse, a second database
+// filling the origin (down to 256-byte writes, so that no small save still
+// fits). Nothing the app stored is damaged; reads stay valid.
+const STORE_REFUSAL_PROBE=`(async()=>{let db;try{db=await new Promise((resolve,reject)=>{const r=indexedDB.open('closed-loop-quota-probe',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}catch(error){return String(error?.name||error);}try{return await new Promise(resolve=>{const tx=db.transaction('p','readwrite');tx.objectStore('p').put(new Blob([new Uint8Array(65536)]),'probe');tx.oncomplete=()=>resolve('ACCEPTED');tx.onabort=()=>resolve(String(tx.error?.name||'ABORTED'));tx.onerror=()=>{};});}finally{db.close();}})()`;
+const STORE_REFUSAL_FILL=`(async(minChunk)=>{
+ const db=await new Promise((a,j)=>{const r=indexedDB.open('closed-loop-quota-filler',1);r.onupgradeneeded=()=>r.result.createObjectStore('f');r.onsuccess=()=>a(r.result);r.onerror=()=>j(r.error);});
+ let chunk=256*1024*1024,n=0,written=0,lastError=null;
+ while(chunk>=minChunk){
+  const blob=new Blob([new Uint8Array(chunk).map((_,i)=>i*31+n)]);
+  try{await new Promise((a,j)=>{const tx=db.transaction('f','readwrite');tx.objectStore('f').put(blob,'k'+(n++));tx.oncomplete=a;tx.onabort=()=>j(tx.error);tx.onerror=()=>{};});written+=chunk;}
+  catch(e){lastError=(e?.name||'')+': '+String(e?.message||e).slice(0,200);chunk=Math.floor(chunk/4);}
+ }
+ db.close();return {written,records:n,lastError};
+})(256)`;
+async function forceStoreRefusal(cdp){
+ const before=await evalValue(cdp,STORE_REFUSAL_PROBE);
+ assert(before==='ACCEPTED','STORE_REFUSAL_FIXTURE_ORACLE: the browser refused a write before the refusal was forced: '+before);
+ await cdp.send('Storage.overrideQuotaForOrigin',{origin:new URL(PAGE_URL).origin,quotaSize:1});
+ // The override can take a moment to reach the storage backend.
+ let probe=await evalValue(cdp,STORE_REFUSAL_PROBE),filler=null;
+ for(let attempt=0;attempt<10&&probe!=='QuotaExceededError';attempt++){await sleep(300);probe=await evalValue(cdp,STORE_REFUSAL_PROBE);}
+ if(probe!=='QuotaExceededError'){filler=await evalValue(cdp,STORE_REFUSAL_FILL);probe=await evalValue(cdp,STORE_REFUSAL_PROBE);}
+ assert(probe==='QuotaExceededError','STORE_REFUSAL_FIXTURE_ORACLE: the browser accepted a write after the quota override and the filler: '+JSON.stringify({probe,filler}));
+ console.log(JSON.stringify({storeRefusal:{forcedBy:filler?'filler':'quota override',filler}}));
+ return {forcedBy:filler?'filler':'quota override',filler};
+}
+async function endStoreRefusal(cdp){
+ await cdp.send('Storage.overrideQuotaForOrigin',{origin:new URL(PAGE_URL).origin});
+ const removeDatabases=names=>evalValue(cdp,`(async()=>{for(const name of ${JSON.stringify(names)})await new Promise(resolve=>{const r=indexedDB.deleteDatabase(name);r.onsuccess=r.onerror=r.onblocked=()=>resolve();});return true;})()`);
+ await removeDatabases(['closed-loop-quota-filler','closed-loop-quota-probe']);
+ const probe=await evalValue(cdp,STORE_REFUSAL_PROBE);
+ assert(probe==='ACCEPTED','STORE_REFUSAL_FIXTURE_ORACLE: the browser still refused a write after the refusal ended: '+probe);
+ await removeDatabases(['closed-loop-quota-probe']);
+}
+// What the page shows when an expected file does not arrive.
+const STORE_FULL_STATE=`(()=>{const error=document.querySelector('#operation-error');return {errorShown:Boolean(error&&!error.hidden),errorText:String(error?.textContent||'').slice(0,400),errorDetails:String(error?.querySelector('pre')?.textContent||'').slice(0,300),storeFull:globalThis.closedLoopStoreFull||null,samples:(globalThis.closedLoopOperationLatencyEvidence?.().samples||[]).slice(-10).map(x=>[x.kind,x.label,x.outcome])};})()`;
+// The protection ledger (reserved key and IV pairs) and every export receipt, read only.
+const PROTECTED_STATE=`(async()=>{const db=await new Promise((a,j)=>{const r=indexedDB.open('closed-loop-reliability');r.onsuccess=()=>a(r.result);r.onerror=()=>j(r.error);});try{return await new Promise((a,j)=>{const out={nonces:[],tickets:[],receipts:{}},q=db.transaction('meta','readonly').objectStore('meta').openCursor();q.onsuccess=()=>{const c=q.result;if(!c)return a(out);const k=String(c.key);if(k.startsWith('encryptedExportNonce:'))out.nonces.push(k);else if(k.startsWith('encryptedExportTicket:'))out.tickets.push(k);else if(k.startsWith('lastVerifiedExport'))out.receipts[k]=JSON.stringify(c.value);c.continue();};q.onerror=()=>j(q.error);});}finally{db.close();}})()`;
+// Downloads are taken from the page's own anchor click, by the address it made.
+const STORE_FULL_DOWNLOADS=`(()=>{globalThis.__storeFullDownloads=[];globalThis.__storeFullTransfer=globalThis.__storeFullTransfer||{create:URL.createObjectURL,revoke:URL.revokeObjectURL,click:HTMLAnchorElement.prototype.click};const urls=new Map();URL.createObjectURL=b=>{const u='blob:closed-loop-store-full-'+urls.size;urls.set(u,b);return u;};URL.revokeObjectURL=()=>{};HTMLAnchorElement.prototype.click=function(){globalThis.__storeFullDownloads.push({name:this.download,blob:urls.get(this.getAttribute('href'))||null});};return true;})()`;
+const STORE_FULL_DOWNLOADS_END=`(()=>{const saved=globalThis.__storeFullTransfer;if(saved){URL.createObjectURL=saved.create;URL.revokeObjectURL=saved.revoke;HTMLAnchorElement.prototype.click=saved.click;delete globalThis.__storeFullTransfer;}delete globalThis.__storeFullDownloads;return true;})()`;
 // Observe the real storage-worker response rather than replacing frozen store
 // methods. Only its matching committed import may arm the following view-read fault.
 function installPostImportRefreshFault(jobId){
@@ -477,6 +534,229 @@ async function main(){
   await waitExpr(cdp,`closedLoopProjectStore.readAll().then(all=>{const id=document.querySelector('#current-project-summary')?.dataset?.projectId,p=all.find(x=>x.job?.JOB_ID===id),names=(p?.projectData?.artifacts||[]).map(a=>a.fields?.FILENAME||a.FILENAME);return names.includes('frontend/index.ts')&&names.includes('backend/index.ts');})`,12000);
   const treeProject=await activeProject(cdp),treeNames=(treeProject.projectData.artifacts||[]).map(a=>a.fields?.FILENAME||a.FILENAME).filter(Boolean);
   assert(treeNames.includes('frontend/index.ts')&&treeNames.includes('backend/index.ts'),'Structured package collapsed same-basename files and lost directory identity.');
+  // Section 39.17 "View file": verified bytes shown as text, at most 64 KiB at a whole character, with the exact
+  // shown interval; nothing executes, nothing is fetched, nothing is written; missing or damaged bytes show Unavailable.
+  console.log('extra:file-preview');
+  {
+    const prefix=Buffer.from(('a'.repeat(99)+'\n').repeat(655)+'a'.repeat(34)),longBytes=Buffer.concat([prefix,Buffer.from('€'),Buffer.from('b'.repeat(70000-prefix.length-3))]);
+    assert(longBytes.length===70000&&longBytes[65535]>=0x80&&longBytes[65535]<0xC0,'FILE_PREVIEW_FIXTURE_ORACLE: byte 65,536 must fall inside a three-byte character.');
+    let shownBytes=65536;for(;shownBytes>0;shownBytes--){try{new TextDecoder('utf-8',{fatal:true}).decode(longBytes.subarray(0,shownBytes));break;}catch{}}
+    const svgSource='<svg xmlns="http://www.w3.org/2000/svg"><script>globalThis.__previewExecuted=true</script><image href="https://example.invalid/x.png"/></svg>\n';
+    // A kind outside the list whose bytes are valid UTF-8 text (only the kind rule keeps it from being shown); a listed
+    // extension with a generic media type; a listed media type with an extension that is not listed.
+    const binText='preview-binary-kind marker: valid UTF-8 text of a kind outside the list\n',mdText='# Notes\npreview-markdown marker\n',csvText='name,value\npreview,csv-marker\n';
+    const previewFiles=[['preview-long.txt','text/plain',[...longBytes]],['preview-picture.svg','image/svg+xml',[...Buffer.from(svgSource)]],['preview-invalid.txt','text/plain',[0x61,0xff,0x62]],['preview-data.bin','application/x-closed-loop-test',[...Buffer.from(binText)]],['preview-notes.md','application/octet-stream',[...Buffer.from(mdText)]],['preview-table.data','text/csv',[...Buffer.from(csvText)]]];
+    const UNAVAILABLE='Unavailable. The saved copy of this file is missing or does not match its record. Use Verify stored files in the Project view, or restore a saved version from History.',UNSUPPORTED='This kind of file cannot be shown here. Use Save a copy.',MALFORMED='This file is not plain UTF-8 text, so it is not shown here. Nothing was changed.';
+    const storeFiles=async files=>{
+      await waitForIdle(cdp);await waitExpr(cdp,`Boolean(document.querySelector('#stage-files')&&!document.querySelector('#stage-files').disabled)`);
+      await evalValue(cdp,`(()=>{const input=document.querySelector('#stage-files');if(!input||input.disabled)throw new Error('FILE_PREVIEW_ORACLE: the Stage 01 file control is unavailable.');const dt=new DataTransfer();for(const [name,type,bytes] of ${JSON.stringify(files)})dt.items.add(new File([new Uint8Array(bytes)],name,{type}));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
+      await waitExpr(cdp,`closedLoopProjectStore.readAll().then(all=>{const id=document.querySelector('#current-project-summary')?.dataset?.projectId,p=all.find(x=>x.job?.JOB_ID===id),names=(p?.projectData?.artifacts||[]).map(a=>a.fields?.FILENAME||a.FILENAME);return ${JSON.stringify(files.map(([name])=>name))}.every(name=>names.includes(name));})`,30000);await waitForIdle(cdp);
+    };
+    const downloadableCount=()=>evalValue(cdp,`(async()=>{const e=closedLoopWorkflowEngine,p=await closedLoopProjectStore.readProject(document.querySelector('#current-project-summary')?.dataset?.projectId);return (p.projectData.artifacts||[]).filter(r=>e.isActiveRecord(r)&&String(e.recordValue(r,'AVAILABILITY')||'').toUpperCase()==='BYTES_PERSISTED_AND_VERIFIED').length;})()`);
+    const filesPath=`(()=>{const button=document.querySelector('#screen [data-preview-artifact]');return !button?'none':button.closest('details[data-detail-id]')?'paged':'inline';})()`;
+    await storeFiles(previewFiles);
+    const previewProject=await activeProject(cdp),artifactRow=name=>previewProject.projectData.artifacts.find(a=>(a.fields?.FILENAME||a.FILENAME)===name),previewIds=Object.fromEntries(previewFiles.map(([name])=>{const row=artifactRow(name);return [name,row.fields?.ARTIFACT_ID||row.ARTIFACT_ID||row.id];}));
+    // The expected status is a literal for this fixture; the fixture's state is asserted on its own, so the expectation
+    // cannot follow a wrong rule: the stage recorded on the file's canonical record is not complete.
+    const longStage=Number(artifactRow('preview-long.txt').stage),previewStatus='Provisional: not yet accepted';
+    assert(longStage>=1&&previewProject.stages[longStage]&&previewProject.stages[longStage].status!=='COMPLETE','FILE_PREVIEW_STATUS_FIXTURE_ORACLE: '+JSON.stringify({stage:longStage,status:previewProject.stages[longStage]?.status}));
+    const mediaTypes=await evalValue(cdp,`(async()=>{const out={};for(const [name,id] of Object.entries(${JSON.stringify(previewIds)}))out[name]=(await closedLoopProjectStore.getArtifact(id))?.mediaType??null;return out;})()`);
+    assert(previewFiles.every(([name,type])=>mediaTypes[name]===type),'FILE_PREVIEW_FIXTURE_ORACLE: stored media types '+JSON.stringify(mediaTypes));
+    const inlineDownloadable=await downloadableCount();
+    await click(cdp,'[data-view="Files"]');
+    const firstPath=await evalValue(cdp,filesPath);
+    assert(inlineDownloadable<=20&&firstPath==='inline','FILE_PREVIEW_FIXTURE_ORACLE: the first cases use the inline rows (wired in wire()): '+JSON.stringify({inlineDownloadable,firstPath}));
+    const sel=name=>`[data-preview-artifact="${previewIds[name]}"]`;
+    const previewButton=async name=>{const selector=sel(name);for(let page=0;page<50&&!(await evalValue(cdp,`Boolean(document.querySelector(${JSON.stringify(selector)}))`));page++){const moved=await evalValue(cdp,`(()=>{const next=[...document.querySelectorAll('[data-detail-offset]')].find(b=>b.textContent==='Next'&&!b.disabled);if(!next)return false;next.click();return true;})()`);assert(moved,'FILE_PREVIEW_ORACLE: no View file control for '+name);await waitForIdle(cdp);}return selector;};
+    const panelState=name=>evalValue(cdp,`(()=>{const panels=[...document.querySelectorAll('[data-file-preview]')],panel=panels.find(p=>p.dataset.filePreview===${JSON.stringify(previewIds[name])}),failure=document.querySelector('#operation-error');return {panels:panels.length,panelIds:panels.map(p=>p.dataset.filePreview),heading:panel?.querySelector('h3')?.textContent??null,text:panel?panel.textContent:null,pre:panel?.querySelector('pre')?.textContent??null,paragraphs:panel?[...panel.querySelectorAll(':scope > p')].map(p=>p.textContent):[],details:panel?[...panel.querySelectorAll('details p')].map(p=>p.textContent):[],detailsOpen:Boolean(panel?.querySelector('details')?.open),afterRow:Boolean(panel?.previousElementSibling?.querySelector('[data-preview-artifact]')),active:document.activeElement===panel?.querySelector('h3'),inView:(()=>{const rect=panel?.querySelector('h3')?.getBoundingClientRect();return Boolean(rect&&rect.top>=0&&rect.bottom<=innerHeight);})(),scrollY:Math.round(scrollY),live:document.querySelector('#app-live-status')?.textContent??null,failure:failure&&!failure.hidden?failure.textContent.slice(0,600):null};})()`);
+    const activeElements=`document.querySelectorAll('script,img,svg,image,iframe,object,embed,link[rel=prefetch]').length`;
+    // No write: the project, the browser History entry and the History kept in the store (versions, views, generation,
+    // current view and every History key), read from the store. The strict reading (each open, Close and replacement)
+    // keeps the scroll positions; the reading across all cases leaves them out, because the operator's own scrolling
+    // between the cases (the click helper reveals each control) updates them, as it does on every screen.
+    const noWriteState=(strict=false)=>evalValue(cdp,`(async()=>{const id=document.querySelector('#current-project-summary')?.dataset?.projectId,project=await closedLoopProjectStore.readProject(id),list=await closedLoopProjectStore.historyList(id),db=await closedLoopProjectStore.openDatabase(),keys=await new Promise((resolve,reject)=>{const read=db.transaction('meta','readonly').objectStore('meta').getAllKeys();read.onsuccess=()=>resolve(read.result.map(String));read.onerror=()=>reject(read.error);}),own=keys.filter(key=>key==='recovery:'+id||key.startsWith('recovery:'+id+':')).sort(),plain=value=>JSON.stringify(value,(key,item)=>!${strict}&&(key==='scrollX'||key==='scrollY')?undefined:item);return {revision:project.revision,projectSha256:project.projectSha256,historyState:plain(history.state),historyLength:history.length,historyVersions:(list.entries||[]).length,historyViews:(list.entries||[]).filter(entry=>entry.view).length+(list.activeViewOverride?1:0),historyKeys:own.join(' '),historyStore:plain({...list,limits:undefined})};})()`);
+    // Settled: the action has ended, at least one second has passed and no scroll-save timer of the app is pending (the
+    // app's 180 ms timers are tracked through setTimeout and clearTimeout from the first reading on).
+    const trackScrollTimers=`(()=>{if(globalThis.__previewTimerSaved)return true;const set=globalThis.setTimeout,clear=globalThis.clearTimeout,pending=new Set();globalThis.__previewTimerSaved={set,clear};globalThis.__previewScrollTimers=pending;globalThis.setTimeout=function(fn,delay,...rest){if(Number(delay)!==180)return set.call(this,fn,delay,...rest);const id=set.call(this,function(...args){pending.delete(id);return typeof fn==='function'?fn.apply(this,args):undefined;},delay,...rest);pending.add(id);return id;};globalThis.clearTimeout=function(id){pending.delete(id);return clear.call(this,id);};return true;})()`;
+    const settledNoWriteState=async(strict=false)=>{await evalValue(cdp,trackScrollTimers);await waitForIdle(cdp);await sleep(1000);await waitExpr(cdp,`!globalThis.__previewScrollTimers?.size`,20000);await sleep(300);await waitExpr(cdp,`!globalThis.__previewScrollTimers?.size`,20000);await waitForIdle(cdp);return noWriteState(strict);};
+    const changedState=(from,to,keys=Object.keys(from))=>Object.fromEntries(keys.filter(key=>from[key]!==to[key]).map(key=>[key,{before:String(from[key]).slice(0,400),after:String(to[key]).slice(0,400)}]));
+    // A preview runs under the operator-action lock; each open waits for it to end. Each open starts from a settled page:
+    // an open preview closed and the row in view, because the app keeps every change of the scroll position as the
+    // current view (scroll preservation, as on every screen), so that happens before the first reading. It then compares
+    // the whole no-write state before and after the click on the real View file button, strictly (scroll positions
+    // included). The row sits at the centre of the viewport, or at its bottom (block 'end'), where the panel lands below
+    // the fold. A prepare step (damaging a stored file) runs after the page has settled and before the first reading.
+    const openPreview=async(name,{block='center',prepare=null}={})=>{
+      const selector=JSON.stringify(await previewButton(name));
+      if(await evalValue(cdp,`document.querySelectorAll('[data-file-preview-close]').length>0`)){await evalValue(cdp,`(()=>{for(const button of document.querySelectorAll('[data-file-preview-close]'))button.click();return true;})()`);await waitForIdle(cdp);}
+      await evalValue(cdp,`(()=>{document.querySelector(${selector}).closest('.project-archive-row').scrollIntoView({block:${JSON.stringify(block)},behavior:'instant'});return true;})()`);
+      await settledNoWriteState();
+      const prepared=prepare?await prepare():null;
+      const ahead=await settledNoWriteState(true),placement=await evalValue(cdp,`(()=>{const row=document.querySelector(${selector}).closest('.project-archive-row').getBoundingClientRect();return {rowBottom:Math.round(row.bottom),viewport:innerHeight,scrollY:Math.round(scrollY)};})()`);
+      await evalValue(cdp,`(()=>{document.querySelector(${selector}).click();return true;})()`);
+      const after=await settledNoWriteState(true),changed=changedState(ahead,after),state=await panelState(name);
+      assert(Object.keys(changed).length===0,'FILE_PREVIEW_NO_WRITE_ORACLE: opening '+name+' ('+block+') '+JSON.stringify({changed,panels:state.panelIds,active:state.active,inView:state.inView,live:state.live,failure:state.failure}));
+      return {...state,placement,prepared};
+    };
+    // The row at the bottom of the viewport and the page moved to bring the panel's heading into view.
+    const atBottom=state=>state.placement.rowBottom>=state.placement.viewport-2&&state.placement.rowBottom<=state.placement.viewport+1&&state.scrollY>state.placement.scrollY;
+    await cdp.send('Network.enable');const requestsFrom=cdp.events.length,requests=()=>cdp.events.slice(requestsFrom).filter(m=>m.method==='Network.requestWillBeSent').map(m=>m.params?.request?.url);
+    const before=await settledNoWriteState(),activeBefore=await evalValue(cdp,activeElements);
+    // Across all the cases, the parts the operator's scrolling cannot change: the project, the browser History entry
+    // and length, the saved versions and every History key of the project.
+    const assertNoWrite=async label=>{const changed=changedState(before,await settledNoWriteState(),['revision','projectSha256','historyState','historyLength','historyVersions','historyKeys']);assert(Object.keys(changed).length===0,'FILE_PREVIEW_NO_WRITE_ORACLE: '+label+' '+JSON.stringify(changed));assert(requests().length===0,'FILE_PREVIEW_NO_NETWORK_ORACLE: '+JSON.stringify(requests()));};
+    await evalValue(cdp,`(()=>{globalThis.__previewDownloadNames=[];globalThis.__previewSavedTransfer={create:URL.createObjectURL,revoke:URL.revokeObjectURL,click:HTMLAnchorElement.prototype.click};URL.createObjectURL=()=>'blob:closed-loop-preview-test';URL.revokeObjectURL=()=>{};HTMLAnchorElement.prototype.click=function(){globalThis.__previewDownloadNames.push(this.download);};return true;})()`);
+    let pagedDownloadable=0;
+    try{
+      const long=await openPreview('preview-long.txt');
+      assert(long.panels===1&&long.heading==='preview-long.txt'&&long.afterRow,'FILE_PREVIEW_ORACLE: the preview panel must open under its row. '+JSON.stringify({...long,text:undefined,pre:undefined}));
+      assert(long.paragraphs.includes(`Showing bytes 1–${shownBytes} of 70000`),'FILE_PREVIEW_INTERVAL_ORACLE: '+JSON.stringify(long.paragraphs));
+      assert(long.pre===longBytes.subarray(0,shownBytes).toString('utf8')&&!long.pre.includes('�')&&long.pre.endsWith('a'),'FILE_PREVIEW_BOUNDARY_ORACLE: the shown text must be the exact bytes up to the last whole character.');
+      assert(long.paragraphs[0]===previewStatus&&!/Released|Delivered/.test(long.text),'FILE_PREVIEW_STATUS_ORACLE: '+JSON.stringify(long.paragraphs));
+      assert(!long.detailsOpen&&long.details.includes('Artifact id: '+previewIds['preview-long.txt'])&&long.details.includes('Verified SHA-256: '+createHash('sha256').update(longBytes).digest('hex'))&&long.details.includes('Byte length: 70000')&&long.details.includes('Shown bytes: 1–'+shownBytes)&&long.details.includes('Renderer: closed-loop-text-preview/1')&&long.details.includes('Project revision: '+before.revision),'FILE_PREVIEW_IDENTITY_ORACLE: '+JSON.stringify(long.details));
+      assert(long.active,'FILE_PREVIEW_FOCUS_ORACLE: focus must move to the preview heading.');
+      assert(long.live==='File shown: preview-long.txt'&&long.failure===null,'FILE_PREVIEW_ANNOUNCEMENT_ORACLE: '+JSON.stringify({live:long.live,failure:long.failure}));
+      // Close removes the panel and returns focus to the View file button that opened it.
+      await click(cdp,'[data-file-preview-close]');
+      const closed=await evalValue(cdp,`({panels:document.querySelectorAll('[data-file-preview]').length,focus:document.activeElement?.dataset?.previewArtifact??document.activeElement?.tagName??null})`);
+      assert(closed.panels===0&&closed.focus===previewIds['preview-long.txt'],'FILE_PREVIEW_CLOSE_ORACLE: '+JSON.stringify(closed));
+      const svg=await openPreview('preview-picture.svg');
+      assert(svg.panels===1&&svg.pre===svgSource&&svg.paragraphs.includes(`Showing the whole file (${Buffer.byteLength(svgSource)} bytes)`),'FILE_PREVIEW_SVG_SOURCE_ORACLE: '+JSON.stringify(svg.paragraphs));
+      assert(await evalValue(cdp,activeElements)===activeBefore&&!(await evalValue(cdp,`Boolean(globalThis.__previewExecuted)`)),'FILE_PREVIEW_NO_EXECUTION_ORACLE: the SVG source created an element or ran.');
+      const invalid=await openPreview('preview-invalid.txt');
+      assert(invalid.panels===1&&invalid.pre===null&&invalid.paragraphs.includes(MALFORMED)&&!invalid.text.includes('�'),'FILE_PREVIEW_MALFORMED_ORACLE: '+JSON.stringify(invalid.paragraphs));
+      const bin=await openPreview('preview-data.bin');
+      assert(bin.panels===1&&bin.heading==='preview-data.bin'&&bin.pre===null&&JSON.stringify(bin.paragraphs.filter(text=>text!==previewStatus))===JSON.stringify([UNSUPPORTED])&&!bin.text.includes('preview-binary-kind marker'),'FILE_PREVIEW_UNSUPPORTED_ORACLE: '+JSON.stringify({paragraphs:bin.paragraphs,pre:bin.pre}));
+      const md=await openPreview('preview-notes.md'),csv=await openPreview('preview-table.data');
+      assert(md.pre===mdText&&csv.pre===csvText&&csv.panels===1,'FILE_PREVIEW_KIND_ORACLE: a listed extension with a generic media type and a listed media type with an unlisted extension are both shown: '+JSON.stringify({md:md.paragraphs,csv:csv.paragraphs}));
+      // Two clicks in a row, on the same button and on two buttons: one opening at a time, one panel, the first file's.
+      for(const [first,second] of [['preview-notes.md','preview-notes.md'],['preview-notes.md','preview-table.data']]){
+        const ignored=await evalValue(cdp,`(()=>{const a=document.querySelector(${JSON.stringify(sel(first))}),b=document.querySelector(${JSON.stringify(sel(second))});if(!a||!b)throw new Error('FILE_PREVIEW_SINGLE_FLIGHT_ORACLE: control missing');a.click();b.click();return b.onclick()===a.onclick();})()`);
+        await waitForIdle(cdp);const shown=await evalValue(cdp,`[...document.querySelectorAll('[data-file-preview]')].map(p=>p.dataset.filePreview)`);
+        assert(ignored===true&&JSON.stringify(shown)===JSON.stringify([previewIds[first]]),'FILE_PREVIEW_SINGLE_FLIGHT_ORACLE: '+JSON.stringify({first,second,ignored,shown}));
+      }
+      // An operator action started while a preview opens is ignored, as a second action is: its control is disabled
+      // and its operation never begins; the preview keeps its own focus and announcement.
+      const download=`[data-download-artifact="${previewIds['preview-table.data']}"]`;
+      const during=await evalValue(cdp,`(()=>{const view=document.querySelector(${JSON.stringify(sel('preview-notes.md'))}),save=document.querySelector(${JSON.stringify(download)});view.click();const disabled=save.disabled,busy=document.querySelector('#app')?.getAttribute('aria-busy')??null,ignored=save.onclick()===view.onclick();save.click();return {disabled,busy,ignored};})()`);
+      await waitForIdle(cdp);
+      const lockState=await panelState('preview-notes.md'),lockNames=await evalValue(cdp,`globalThis.__previewDownloadNames.slice()`);
+      assert(during.disabled===true&&during.busy==='true'&&during.ignored===true&&lockNames.length===0&&lockState.panels===1&&lockState.pre===mdText&&lockState.active&&lockState.live==='File shown: preview-notes.md','FILE_PREVIEW_ACTION_LOCK_ORACLE: '+JSON.stringify({during,lockNames,panels:lockState.panelIds,active:lockState.active,live:lockState.live}));
+      // An unexpected error after verification: the read of the file's first 64 KiB fails. One open reads that range
+      // n times, the verification's hashing first and the preview's own read last; a counting open finds n, then the
+      // n-th read fails. The usual failure display, no panel stays, and the next click works.
+      const sliceFault=failAt=>evalValue(cdp,`(()=>{const size=${Buffer.byteLength(csvText)},original=Blob.prototype.slice;globalThis.__previewSliceCalls=0;globalThis.__previewOriginalSlice=original;Blob.prototype.slice=function(start,end){if(arguments.length===2&&this.size===size&&start===0&&end===65536&&++globalThis.__previewSliceCalls===${failAt})throw new Error('Synthetic preview read failure');return original.apply(this,arguments);};return true;})()`);
+      const sliceRestore=()=>evalValue(cdp,`(()=>{Blob.prototype.slice=globalThis.__previewOriginalSlice;delete globalThis.__previewOriginalSlice;return globalThis.__previewSliceCalls;})()`);
+      // These two opens read nothing else meanwhile (no no-write reading, which reads stored files too).
+      const directOpen=async name=>{const selector=JSON.stringify(await previewButton(name));await evalValue(cdp,`(()=>{document.querySelector(${selector}).click();return true;})()`);await waitForIdle(cdp);return panelState(name);};
+      let counted,readsPerOpen,failed,sliceCalls;
+      await sliceFault(0);try{counted=await directOpen('preview-table.data');}finally{readsPerOpen=await sliceRestore();}
+      assert(counted.panels===1&&counted.pre===csvText&&readsPerOpen>=2,'FILE_PREVIEW_FAILURE_ORACLE: counting open '+JSON.stringify({readsPerOpen,panels:counted.panelIds,failure:counted.failure}));
+      await sliceFault(readsPerOpen);try{failed=await directOpen('preview-table.data');}finally{sliceCalls=await sliceRestore();}
+      assert(sliceCalls===readsPerOpen&&failed.panels===0&&String(failed.failure).includes('Synthetic preview read failure'),'FILE_PREVIEW_FAILURE_ORACLE: '+JSON.stringify({readsPerOpen,sliceCalls,panels:failed.panelIds,failure:failed.failure,live:failed.live}));
+      await click(cdp,'#operation-error button');
+      const retried=await openPreview('preview-table.data');
+      assert(retried.panels===1&&retried.pre===csvText&&retried.failure===null,'FILE_PREVIEW_FAILURE_ORACLE: the next click must open the file: '+JSON.stringify({panels:retried.panelIds,failure:retried.failure}));
+      await assertNoWrite('after the previews');
+      // Unavailable, three ways, each restored before anything else runs. (i) Damaged bytes: the stored body record's
+      // blob is replaced by different bytes of the same length, its sha256 field kept, so the store's read succeeds and
+      // only the preview's own re-hash can refuse. (ii) The artifact row's filename changed, its byte reference valid.
+      // (iii) A broken row: the artifact row given its own blob, which the store's read itself refuses.
+      const idbRow=`const db=await closedLoopProjectStore.openDatabase(),get=(store,key)=>new Promise((resolve,reject)=>{const read=db.transaction(store,'readonly').objectStore(store).get(key);read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);}),put=(store,row)=>new Promise((resolve,reject)=>{const tx=db.transaction(store,'readwrite');tx.oncomplete=resolve;tx.onabort=tx.onerror=()=>reject(tx.error);tx.objectStore(store).put(row);});`;
+      const damages=[
+        ['damaged bytes','preview-long.txt','aaaa',`const row=await get('artifacts',id),key='recovery:'+row.byteReference.jobId+':bytes:'+row.byteReference.sha256,body=await get('meta',key);if(!(body?.value?.blob instanceof Blob))throw new Error('FILE_PREVIEW_UNAVAILABLE_FIXTURE_ORACLE: no stored body record');globalThis.__previewSaved=['meta',body];await put('meta',{...body,value:{...body.value,blob:new Blob([new Uint8Array(body.value.blob.size).fill(122)],{type:body.value.blob.type})}});`],
+        ['filename mismatch','preview-notes.md','preview-markdown marker',`const row=await get('artifacts',id);if(!row?.byteReference)throw new Error('FILE_PREVIEW_UNAVAILABLE_FIXTURE_ORACLE: no byte reference');globalThis.__previewSaved=['artifacts',row];await put('artifacts',{...row,filename:'preview-renamed.md'});`],
+        ['broken row','preview-long.txt','aaaa',`const row=await get('artifacts',id);globalThis.__previewSaved=['artifacts',row];await put('artifacts',{...row,blob:new Blob([new Uint8Array(row.byteSize).fill(122)],{type:'text/plain'})});`]
+      ],unavailable=[];
+      // Each at two positions of its row: the centre of the viewport, and its bottom (block 'end'), where the heading
+      // placement must move the page. The damage is made after the page has settled, so no scroll of the operator's
+      // happens while the stored file is damaged (any such scroll is saved, and refused, as on the base).
+      const restoreDamage=`(async()=>{${idbRow}const saved=globalThis.__previewSaved;if(saved){await put(saved[0],saved[1]);delete globalThis.__previewSaved;}return true;})()`;
+      for(const [kind,name,marker,damage] of damages)for(const block of ['center','end']){
+        const prepare=()=>evalValue(cdp,`(async()=>{${idbRow}const id=${JSON.stringify(previewIds[name])};${damage}try{const read=await closedLoopProjectStore.getArtifact(id);return {ok:true,size:read?.blob?.size??null,filename:read?.filename??null};}catch(error){return {ok:false,code:error?.code??null};}})()`);
+        let state;
+        try{state=await openPreview(name,{block,prepare});}
+        finally{await evalValue(cdp,restoreDamage);}
+        unavailable.push({kind,block,name,storeRead:state.prepared,bottom:block==='end'?atBottom(state):null,placement:state.placement,scrollY:state.scrollY,panels:state.panels,paragraphs:state.paragraphs,pre:state.pre,markerShown:Boolean(state.text?.includes(marker)),active:state.active,inView:state.inView,live:state.live,failure:state.failure});
+      }
+      const readOf=kind=>unavailable.filter(row=>row.kind===kind).map(row=>row.storeRead);
+      assert(unavailable.length===6&&unavailable.every(row=>row.bottom!==false)&&readOf('damaged bytes').every(read=>read.ok&&read.size===70000)&&readOf('filename mismatch').every(read=>read.ok&&read.filename==='preview-renamed.md')&&readOf('broken row').every(read=>!read.ok),'FILE_PREVIEW_UNAVAILABLE_FIXTURE_ORACLE: '+JSON.stringify(unavailable.map(row=>[row.kind,row.block,row.storeRead,row.bottom,row.placement,row.scrollY])));
+      const wrong=unavailable.filter(row=>!(row.panels===1&&JSON.stringify(row.paragraphs)===JSON.stringify([UNAVAILABLE])&&row.pre===null&&!row.markerShown&&row.failure===null&&row.active&&row.inView));
+      assert(wrong.length===0,'FILE_PREVIEW_UNAVAILABLE_ORACLE: '+JSON.stringify(wrong.map(row=>({...row,pre:row.pre===null?null:row.pre.slice(0,40)}))));
+      const unannounced=unavailable.filter(row=>row.live!=='File unavailable: '+row.name);
+      assert(unannounced.length===0,'FILE_PREVIEW_ANNOUNCEMENT_ORACLE: '+JSON.stringify(unannounced.map(row=>[row.kind,row.block,row.live])));
+      await assertNoWrite('after the unavailable previews');
+      // Intact files, each kind of result, the row at the bottom of the viewport: the panel, its heading in view and
+      // focused, the preview's own announcement, no failure display, and the strict no-write reading (History
+      // generation and current view included) equal before and after.
+      for(const name of ['preview-long.txt','preview-invalid.txt','preview-data.bin']){
+        const state=await openPreview(name,{block:'end'});
+        assert(atBottom(state)&&state.panels===1&&state.heading===name&&state.active&&state.inView&&state.live==='File shown: '+name&&state.failure===null,'FILE_PREVIEW_BOTTOM_ORACLE: '+JSON.stringify({name,placement:state.placement,scrollY:state.scrollY,panels:state.panelIds,active:state.active,inView:state.inView,live:state.live,failure:state.failure}));
+      }
+      // A scroll the operator makes after a preview has settled is saved, as on the base: the stored current view changes.
+      {
+        const ahead=await settledNoWriteState(true);
+        await evalValue(cdp,`(()=>{scrollBy({top:-240,behavior:'instant'});return true;})()`);
+        const changed=changedState(ahead,await settledNoWriteState(true));
+        assert(changed.historyStore&&!changed.revision&&!changed.projectSha256,'FILE_PREVIEW_LATER_SCROLL_SAVED_ORACLE: '+JSON.stringify(Object.keys(changed)));
+      }
+      // Close, and a second preview replacing the first, while a stored file is damaged and the page sits at its end, so
+      // that removing the long panel moves the page: no failure display, nothing written, the focus placed.
+      const damageLong=`(async()=>{${idbRow}const id=${JSON.stringify(previewIds['preview-long.txt'])};${damages[0][3]}return true;})()`;
+      const endings=[];
+      for(const ending of ['close','replace']){
+        const opened=await openPreview('preview-long.txt');
+        assert(opened.panels===1&&opened.pre!==null,'FILE_PREVIEW_SHIFT_FIXTURE_ORACLE: '+JSON.stringify(opened.panelIds));
+        await evalValue(cdp,`(()=>{scrollTo({top:document.scrollingElement.scrollHeight,behavior:'instant'});return true;})()`);
+        await settledNoWriteState();
+        let result;
+        try{
+          await evalValue(cdp,damageLong);
+          const ahead=await settledNoWriteState(true),from=await evalValue(cdp,`Math.round(scrollY)`);
+          await evalValue(cdp,ending==='close'?`(()=>{document.querySelector('[data-file-preview-close]').click();return true;})()`:`(()=>{document.querySelector(${JSON.stringify(sel('preview-notes.md'))}).click();return true;})()`);
+          const after=await settledNoWriteState(true),changed=Object.keys(changedState(ahead,after));
+          result={ending,from,changed,...(await evalValue(cdp,`(()=>{const panel=document.querySelector('[data-file-preview]'),heading=panel?.querySelector('h3'),rect=heading?.getBoundingClientRect(),failure=document.querySelector('#operation-error');return {panels:[...document.querySelectorAll('[data-file-preview]')].map(p=>p.dataset.filePreview),scrollY:Math.round(scrollY),focus:document.activeElement===heading&&heading?'heading':document.activeElement?.dataset?.previewArtifact??document.activeElement?.tagName??null,inView:Boolean(rect&&rect.top>=0&&rect.bottom<=innerHeight),live:document.querySelector('#app-live-status')?.textContent??null,failure:failure&&!failure.hidden?failure.textContent.slice(0,600):null};})()`))};
+        }finally{await evalValue(cdp,restoreDamage);}
+        endings.push(result);
+      }
+      const [closed2,replaced]=endings;
+      assert(endings.every(row=>row.scrollY<row.from),'FILE_PREVIEW_SHIFT_FIXTURE_ORACLE: removing the panel must move the page: '+JSON.stringify(endings));
+      assert(endings.every(row=>row.failure===null&&row.changed.length===0),'FILE_PREVIEW_CLOSE_REPLACE_ORACLE: '+JSON.stringify(endings));
+      assert(closed2.panels.length===0&&closed2.focus===previewIds['preview-long.txt']&&closed2.live==='File shown: preview-long.txt','FILE_PREVIEW_CLOSE_ORACLE: '+JSON.stringify(closed2));
+      assert(JSON.stringify(replaced.panels)===JSON.stringify([previewIds['preview-notes.md']])&&replaced.focus==='heading'&&replaced.inView&&replaced.live==='File shown: preview-notes.md','FILE_PREVIEW_REPLACE_ORACLE: '+JSON.stringify(replaced));
+      await assertNoWrite('after the bottom, Close and replacement previews');
+      // The row gone before the panel is inserted: nothing is inserted, nothing is announced as shown, nothing fails.
+      await evalValue(cdp,`(()=>{const button=document.querySelector(${JSON.stringify(sel('preview-table.data'))});document.querySelector('#app-live-status').textContent='';button.click();button.closest('.project-archive-row').remove();return true;})()`);
+      await waitForIdle(cdp);
+      const gone=await evalValue(cdp,`({panels:document.querySelectorAll('[data-file-preview]').length,live:document.querySelector('#app-live-status')?.textContent??null,failure:document.querySelector('#operation-error')?.hidden===false?document.querySelector('#operation-error').textContent.slice(0,300):null})`);
+      assert(gone.panels===0&&!String(gone.live).startsWith('File shown')&&gone.failure===null,'FILE_PREVIEW_ROW_GONE_ORACLE: '+JSON.stringify(gone));
+      await click(cdp,'[data-view="Overview"]');await click(cdp,'[data-view="Files"]');await waitExpr(cdp,`Boolean(document.querySelector(${JSON.stringify(sel('preview-table.data'))}))`);
+      // View file while an operator action is in flight: no panel appears and the action ends as it would have.
+      const whileAction=await evalValue(cdp,`(()=>{const save=document.querySelector(${JSON.stringify(download)}),view=document.querySelector(${JSON.stringify(sel('preview-notes.md'))});save.click();const disabled=view.disabled;view.onclick();view.click();return {disabled};})()`);
+      await waitForIdle(cdp);
+      const afterAction=await evalValue(cdp,`({panels:document.querySelectorAll('[data-file-preview]').length,names:globalThis.__previewDownloadNames.slice(),live:document.querySelector('#app-live-status')?.textContent??null})`);
+      assert(whileAction.disabled===true&&afterAction.panels===0&&JSON.stringify(afterAction.names)===JSON.stringify(['preview-table.data'])&&afterAction.live==='verified artifact ready for transfer: preview-table.data','FILE_PREVIEW_DURING_ACTION_ORACLE: '+JSON.stringify({whileAction,afterAction}));
+      // The paged list (more than 20 files, wired in wireDetails): a View file on a later page, reached through Next.
+      await openStage(cdp,1);
+      const pageFiles=Array.from({length:Math.max(1,21-inlineDownloadable)},(_,index)=>['preview-page-'+String(index+1).padStart(2,'0')+'.txt','text/plain',[...Buffer.from('preview page file '+(index+1)+'\n')]]);
+      await storeFiles(pageFiles);
+      const pageProject=await activeProject(cdp),lastPage=pageFiles.at(-1),lastRow=pageProject.projectData.artifacts.find(a=>(a.fields?.FILENAME||a.FILENAME)===lastPage[0]);previewIds[lastPage[0]]=lastRow.fields?.ARTIFACT_ID||lastRow.ARTIFACT_ID||lastRow.id;
+      pagedDownloadable=await downloadableCount();
+      await click(cdp,'[data-view="Files"]');
+      const pagedPath=await evalValue(cdp,filesPath),onFirstPage=await evalValue(cdp,`Boolean(document.querySelector(${JSON.stringify(sel(lastPage[0]))}))`);
+      assert(pagedDownloadable>20&&pagedPath==='paged'&&!onFirstPage,'FILE_PREVIEW_FIXTURE_ORACLE: the paged list must hold the file on a later page: '+JSON.stringify({pagedDownloadable,pagedPath,onFirstPage}));
+      const paged=await openPreview(lastPage[0]);
+      assert(paged.panels===1&&paged.pre===Buffer.from(lastPage[2]).toString('utf8')&&paged.afterRow&&(await evalValue(cdp,`Boolean(document.querySelector('[data-file-preview]')?.closest('details[data-detail-id]'))`)),'FILE_PREVIEW_PAGED_ORACLE: '+JSON.stringify({panels:paged.panelIds,pre:paged.pre,paragraphs:paged.paragraphs,failure:paged.failure}));
+      await click(cdp,'[data-file-preview-close]');
+      assert(await evalValue(cdp,`document.querySelectorAll('[data-file-preview]').length===0`),'FILE_PREVIEW_CLOSE_ORACLE: Close must remove the paged preview.');
+      assert(requests().length===0,'FILE_PREVIEW_NO_NETWORK_ORACLE: '+JSON.stringify(requests()));
+    }finally{
+      await evalValue(cdp,`(()=>{const timers=globalThis.__previewTimerSaved;if(timers){globalThis.setTimeout=timers.set;globalThis.clearTimeout=timers.clear;delete globalThis.__previewTimerSaved;delete globalThis.__previewScrollTimers;}return true;})()`);
+      await evalValue(cdp,`(()=>{const saved=globalThis.__previewSavedTransfer;if(saved){URL.createObjectURL=saved.create;URL.revokeObjectURL=saved.revoke;HTMLAnchorElement.prototype.click=saved.click;delete globalThis.__previewSavedTransfer;}return true;})()`);
+      await cdp.send('Network.disable');
+    }
+    console.log(JSON.stringify({filePreview:{filesPath:{first:'inline',inlineDownloadable,pagedDownloadable},shownBytes,totalBytes:70000,svgBytes:Buffer.byteLength(svgSource),status:previewStatus,unavailableCases:['damaged bytes','filename mismatch','broken row'],noWrite:Object.keys(before)}}));
+  }
 
   finishScenario("artifact-logical-paths",{executions:1});
   console.log('extra:blob-persistence');
@@ -512,6 +792,208 @@ async function main(){
   console.log('extra:storage-failure-rollback');
   const rollback=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,jobId=${JSON.stringify(sharedJob)},before=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId),revision=before.revision;const candidate=structuredClone(before);candidate.injectedFailureMarker='MUST_NOT_COMMIT';globalThis.__closedLoopStorageFault='during-project-write';let failed=false,code=null,message=null;try{await store.writeProject(candidate,{expectedProjectRevision:revision});}catch(e){failed=e.code==='INJECTED_STORAGE_FAILURE';code=e.code||null;message=String(e.message||e);}finally{delete globalThis.__closedLoopStorageFault;}const after=(await store.readAll()).find(x=>x.job?.JOB_ID===jobId);return {failed,revisionSame:after.revision===revision,markerAbsent:after.injectedFailureMarker===undefined,code,message,revision,afterRevision:after.revision};})()`);
   assert(rollback?.failed&&rollback.revisionSame&&rollback.markerAbsent,'Injected IndexedDB project-write failure produced a partial commit. Observed: '+JSON.stringify(rollback));
+  console.log('extra:store-full');
+  {
+   // A browser with no room left to save never traps the project (Q-01).
+   // Expected texts are literals. Controls are reached on a scrolled page.
+   const O='STORE_FULL_BROWSER_ORACLE: ';
+   const NOTICE='This browser has no room left to save your work. Your project is safe as it was last saved, and you can still look at every screen. Export it now: open Project actions and choose Export complete project. Then make room on this device and reload this page to save again.';
+   const ACTION='This browser has no room left to save, so this change was not saved. Your project is safe as it was before. Export it now: open Project actions and choose Export complete project. Then make room on this device and reload this page to try again.';
+   const UNRECORDED='Your export file was made, but this browser could not note that it was made, so the project may still show an older backup time.';
+   const STATUS='No room left to save in this browser. Export your project now.';
+   const PROTECTED_REFUSED='A password-protected export cannot be made while this browser has no room left to save. Your project is safe as it was. Export complete project works now: open Project actions and choose Export complete project.';
+   const PROTECTED_REFUSED_FREE_SPACE='A password-protected export cannot be made while this browser has no room left to save. Your project is safe as it was. Free a little space on this device, then try this export again.';
+   const SUFFIX=' · No room left to save';
+   const BASE_STATUS=['Saved project migration needs recovery. The app has not removed the original browser data.','Storage status unavailable.','Checking storage.','Storage persistence unavailable. Keep an exported backup.','Persistent storage available.','Browser storage available. Keep an exported backup.'];
+   const jobId=sharedJob,openProject=async()=>{await navigateAndWait(cdp,'Page.navigate',{url:`${PAGE_URL}?project=${encodeURIComponent(jobId)}&storeFull=${Date.now()}`});await waitExpr(cdp,`globalThis.closedLoopAppReady===true`,30000);};
+   await openProject();assert(await evalValue(cdp,`document.querySelector('#current-project-summary')?.dataset?.projectId`)===jobId,O+'the newest project is not selected');
+   const page=()=>evalValue(cdp,`(()=>{const all=document.querySelectorAll('#storage-full-notice'),notice=all[0],p=notice?.querySelector('p'),summary=notice?.querySelector('summary'),error=document.querySelector('#operation-error');return {count:all.length,visible:Boolean(notice&&!notice.hidden&&notice.getBoundingClientRect().height>0),heading:notice?.querySelector('strong')?.textContent??null,paragraphs:[...(notice?.querySelectorAll('p')||[])].map(x=>x.textContent),fontSize:p?getComputedStyle(p).fontSize:null,summaryHeight:summary?summary.getBoundingClientRect().height:null,status:document.querySelector('#storage-status')?.textContent??null,live:document.querySelector('#app-live-status')?.textContent??null,errorShown:Boolean(error&&!error.hidden),errorText:error?.textContent||'',errorDetails:error?.querySelector('pre')?.textContent||'',view:document.querySelector('#view-tabs [aria-selected="true"]')?.dataset.view||null,stage:document.querySelector('#stage-picker')?.value||null,scrollY:Math.round(scrollY),history:document.querySelector('#history-control > summary')?.textContent??null};})()`);
+   const stored=()=>evalValue(cdp,`(async()=>{const s=closedLoopProjectStore,id=${JSON.stringify(jobId)},p=await s.readProject(id),h=await s.historyList(id),r=await s.metaGet('lastVerifiedExport:'+id);return {revision:p.revision,projectSha256:p.projectSha256,entries:h.entries.length,generation:h.generation,latest:h.entries.slice(-3).map(e=>[e.label||e.kind||null,e.sessionId||null]),receipt:r?JSON.stringify(r):null};})()`);
+   const downloads=()=>evalValue(cdp,`globalThis.__storeFullDownloads.length`);
+   const nextDownload=async(count,label)=>{await waitExpr(cdp,`globalThis.__storeFullDownloads.length>${count}&&Boolean(globalThis.__storeFullDownloads[${count}].blob)`,25000).catch(async()=>{throw new Error(O+'no file from '+label+': '+JSON.stringify({count,state:await evalValue(cdp,STORE_FULL_STATE)}));});await waitForIdle(cdp);return evalValue(cdp,`(async()=>{const d=globalThis.__storeFullDownloads[${count}];return {name:d.name,type:d.blob.type,size:d.blob.size,recorded:closedLoopProjectStore.exportWasRecorded(d.blob)};})()`);};
+   const fillPassphrase=()=>evalValue(cdp,`(()=>{const input=document.querySelector('#backup-passphrase');if(!input)return false;input.value='store full backup password';return true;})()`);
+   const closeMenu=async()=>{if(await evalValue(cdp,`Boolean(document.querySelector('.project-action-menu')?.open)`))await click(cdp,'#project-actions-toggle');};
+   const bodyText=index=>evalValue(cdp,`(async()=>{const body=JSON.parse(await new Response(globalThis.__storeFullDownloads[${index}].blob.stream().pipeThrough(new DecompressionStream('gzip'))).text());delete body.exportedAt;delete body.packageSha256;return JSON.stringify(body);})()`);
+   const latency=()=>evalValue(cdp,`closedLoopOperationLatencyEvidence().samples.filter(s=>s.kind==='storage'&&s.label==='Saving draft and view'&&s.outcome==='COMPLETED').map(s=>s.sequence)`);
+   // A previous version, so that Undo has somewhere to go, while saving still works.
+   await click(cdp,'[data-view="Project"]');
+   const editJobField=text=>evalValue(cdp,`(()=>{const field=[...document.querySelectorAll('#screen input[data-job],#screen textarea[data-job]')].find(n=>!n.disabled&&!n.readOnly&&(n.tagName==='TEXTAREA'||['text',''].includes(n.getAttribute('type')||'')));if(!field)return null;field.value=${JSON.stringify(text)};field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));return field.dataset.job;})()`);
+   if(!(await evalValue(cdp,`!document.querySelector('#history-undo').hidden`))){assert(await editJobField('Store full fixture, saved while room remains'),O+'no editable project field');await click(cdp,'#save-job');await waitExpr(cdp,`!document.querySelector('#history-undo').hidden`,20000);}
+   await click(cdp,'[data-view="Workflow"]');await waitExpr(cdp,`document.querySelector('#view-tabs [aria-selected="true"]')?.dataset.view==='Workflow'`);
+   await sleep(600);await waitForIdle(cdp);
+   // The file the store builds with room to save, for the stored state the full browser then keeps.
+   const roomExport=await evalValue(cdp,`(async()=>{const id=${JSON.stringify(jobId)},h=await closedLoopProjectStore.historyList(id),blob=await closedLoopProjectStore.exportPackage(id),body=JSON.parse(await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text());delete body.exportedAt;delete body.packageSha256;return {entries:h.entries.length,generation:h.generation,body:JSON.stringify(body)};})()`);
+   await waitForIdle(cdp);
+   await evalValue(cdp,STORE_FULL_DOWNLOADS);
+   // 1. The browser refuses every write from here on.
+   const refusal=await forceStoreRefusal(cdp);
+   const first=await stored();
+   // 2. Scrolling saves the view; a refused save is shown once, quietly.
+   const screenTop=()=>evalValue(cdp,`document.querySelector('#screen').getBoundingClientRect().top`);
+   await evalValue(cdp,`(()=>{scrollTo({top:400,behavior:'instant'});return true;})()`);const topBefore=await screenTop();
+   await sleep(600);await waitForIdle(cdp);
+   const topAfter=await screenTop(),scrolled=await page();
+   assert(scrolled.scrollY>0,O+'the fixture page did not scroll: '+JSON.stringify(scrolled));
+   assert(!scrolled.errorShown,O+'a refused automatic save opened the failure panel: '+JSON.stringify(scrolled.errorText));
+   assert(scrolled.count===1&&scrolled.visible,O+'the notice is not shown exactly once: '+JSON.stringify(scrolled));
+   assert(scrolled.heading==='No room left to save'&&scrolled.paragraphs[0]===NOTICE,O+'the notice words differ: '+JSON.stringify(scrolled));
+   assert(scrolled.status===STATUS,O+'the storage line does not say the browser is full: '+JSON.stringify(scrolled.status));
+   assert(scrolled.live===NOTICE,O+'the notice was not announced: '+JSON.stringify(scrolled.live));
+   assert(scrolled.fontSize==='16px'&&scrolled.summaryHeight>=44,O+'the notice is too small to read or tap: '+JSON.stringify({fontSize:scrolled.fontSize,summaryHeight:scrolled.summaryHeight}));
+   assert(Math.abs(topAfter-topBefore)<=1,O+'the page text moved when the notice appeared: '+JSON.stringify({topBefore,topAfter}));
+   assert(String(scrolled.history).endsWith(SUFFIX)&&String(scrolled.history).split(SUFFIX).length===2,O+'the History heading does not say the browser is full: '+JSON.stringify(scrolled.history));
+   // 3. Looking needs no write: tabs, stages and History browse on a scrolled page.
+   await click(cdp,'[data-view="Files"]');
+   const files=await page();assert(files.view==='Files'&&!files.errorShown&&await evalValue(cdp,`Boolean(document.querySelector('#screen [data-download-artifact]'))`),O+'the Files view did not open: '+JSON.stringify(files));
+   await click(cdp,'[data-view="Workflow"]');
+   const stageHeading=()=>evalValue(cdp,`document.querySelector('#screen .stage-hero h2')?.textContent??null`);
+   const headingBefore=await stageHeading(),targetStage=String(headingBefore).startsWith('Stage 02 — ')?'3':'2',expectedHeading=targetStage==='2'?'Stage 02 — ':'Stage 03 — ';
+   await evalValue(cdp,`(()=>{const s=document.querySelector('#stage-picker');s.value=${JSON.stringify(targetStage)};s.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);await waitForIdle(cdp);
+   const stageTwo=await page(),headingAfter=await stageHeading();assert(stageTwo.view==='Workflow'&&String(headingAfter).startsWith(expectedHeading)&&headingAfter!==headingBefore&&!stageTwo.errorShown,O+'the chosen stage did not open: '+JSON.stringify({headingBefore,headingAfter,expectedHeading,page:stageTwo}));
+   const other=await evalValue(cdp,`(()=>{const picker=document.querySelector('#history-project');return picker?[...picker.options].map(o=>o.value).find(v=>v!==${JSON.stringify(jobId)})||null:null;})()`);
+   assert(other,O+'the History project picker has no other project');
+   await evalValue(cdp,`(()=>{document.querySelector('#history-control').open=true;return true;})()`);
+   await evalValue(cdp,`(()=>{const picker=document.querySelector('#history-project');picker.value=${JSON.stringify(other)};picker.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);await waitForIdle(cdp);
+   const browsed=await evalValue(cdp,`(async()=>{const h=await closedLoopProjectStore.historyList(${JSON.stringify(other)});return {shown:[...document.querySelectorAll('#history-version option')].map(o=>o.value),expected:h.entries.map(e=>e.id).reverse(),error:!document.querySelector('#operation-error').hidden};})()`);
+   assert(!browsed.error&&browsed.expected.length>0&&JSON.stringify(browsed.shown)===JSON.stringify(browsed.expected),O+'History did not show the other project: '+JSON.stringify(browsed));
+   await evalValue(cdp,`(()=>{const picker=document.querySelector('#history-project');picker.value=${JSON.stringify(jobId)};picker.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);await waitForIdle(cdp);
+   // 4. Every exit gives its file.
+   let count=await downloads();
+   await click(cdp,'#export-project');const exported=await nextDownload(count++,'Export complete project');await closeMenu();
+   assert(exported.recorded===false,O+'the export was reported as noted: '+JSON.stringify(exported));
+   assert((await stored()).receipt===first.receipt,O+'the export receipt changed while the browser was full');
+   assert((await page()).paragraphs.includes(UNRECORDED),O+'the notice does not say the export could not be noted');
+   const handedOver=await bodyText(count-1);
+   // An export that needs its receipt (pre-delivery checkpoint, mobile initial package) is refused by the storage worker.
+   const needsReceipt=await evalValue(cdp,`(async()=>{try{await closedLoopProjectStore.exportPackage(${JSON.stringify(jobId)},{requireReceipt:true});return {handedOver:true};}catch(error){return {handedOver:false,recognised:closedLoopProjectStore.isStoreFullError(error),code:error?.code??null,message:String(error?.message||'')};}})()`);
+   assert(!needsReceipt.handedOver&&needsReceipt.recognised,O+'an export that needs its receipt was handed over while the browser is full: '+JSON.stringify(needsReceipt));
+   assert((await stored()).receipt===first.receipt,O+'the export receipt changed while the browser was full');
+   await click(cdp,'#header-backup-project');await nextDownload(count++,'Create complete backup');
+   // Each prepaid pair can deliver one authenticated protected backup after
+   // quota exhaustion. The permanent ledger and previous receipt stay intact.
+   const usingReservedPair=async(label,act)=>{
+    const before=await evalValue(cdp,PROTECTED_STATE),files=await downloads();
+    await act();const file=await nextDownload(files,label);count++;
+    const suffix=await evalValue(cdp,`(async()=>{const body=JSON.parse(await globalThis.__storeFullDownloads[${files}].blob.text());return body.salt+':'+body.iv;})()`);
+    const after=await evalValue(cdp,PROTECTED_STATE),ticket='encryptedExportTicket:'+suffix;
+    assert(file.type==='application/vnd.closed-loop.encrypted+json'&&file.size>0,O+label+' gave no protected file');
+    assert(before.tickets.includes(ticket)&&after.tickets.length===before.tickets.length-1&&!after.tickets.includes(ticket),O+label+' did not consume exactly the downloaded reservation');
+    assert(before.nonces.includes('encryptedExportNonce:'+suffix)&&JSON.stringify(before.nonces)===JSON.stringify(after.nonces),O+label+' changed its permanent ledger');
+    assert(JSON.stringify(after.receipts)===JSON.stringify(before.receipts),O+label+' changed its last verified receipt');
+    await closeMenu();
+   };
+   assert((await evalValue(cdp,PROTECTED_STATE)).tickets.length===3,O+'expected three prepaid recovery exports');
+   for(let index=0;index<3;index++)await usingReservedPair('Reserved protected recovery backup',async()=>{await fillPassphrase();await click(cdp,'#history-export-recovery-backup');});
+   // Once every ticket is spent the original single-notice refusal still applies.
+   const refusedProtected=async(label,act,{expected=PROTECTED_REFUSED,thenComplete=true}={})=>{
+    const before=await evalValue(cdp,PROTECTED_STATE),files=await downloads();
+    await evalValue(cdp,`(()=>{document.querySelector('#app-live-status').textContent='';return true;})()`);
+    await act();
+    await waitExpr(cdp,`document.querySelector('#app-live-status')?.textContent===${JSON.stringify(expected)}`,25000).catch(async()=>{throw new Error(O+'no plain refusal from '+label+': '+JSON.stringify(await evalValue(cdp,STORE_FULL_STATE)));});
+    await waitForIdle(cdp);
+    const shown=await page(),after=await evalValue(cdp,PROTECTED_STATE);
+    assert(!shown.errorShown,O+label+' opened a second panel: '+JSON.stringify(shown.errorText));
+    assert(shown.count===1&&shown.visible&&shown.paragraphs[0]===NOTICE&&shown.paragraphs.includes(expected),O+label+' was not refused in the one notice: '+JSON.stringify(shown));
+    assert(await downloads()===files,O+label+' gave a file while the browser is full');
+    assert(JSON.stringify(after)===JSON.stringify(before),O+label+' changed what is stored: '+JSON.stringify({before,after}));
+    if(!thenComplete)return;
+    await closeMenu();await click(cdp,'#export-project');const right=await nextDownload(count++,'Export complete project right after '+label);await closeMenu();
+    assert(right.recorded===false&&right.type!=='application/vnd.closed-loop.encrypted+json',O+'Export complete project right after '+label+' is not the complete project file: '+JSON.stringify(right));
+   };
+   await refusedProtected('Export protected recovery backup',async()=>{await fillPassphrase();await click(cdp,'#history-export-recovery-backup');});
+   await refusedProtected('Export protected recovery evidence',async()=>{await fillPassphrase();await click(cdp,'#history-export-evidence');});
+   await closeMenu();await click(cdp,'[data-view="Files"]');
+   const fileId=await evalValue(cdp,`document.querySelector('#screen [data-download-artifact]').dataset.downloadArtifact`);
+   await click(cdp,`#screen [data-download-artifact="${fileId}"]`);await nextDownload(count,'a stored file');
+   const fileMatch=await evalValue(cdp,`(async()=>{const d=globalThis.__storeFullDownloads[${count}],row=await closedLoopProjectStore.getArtifact(${JSON.stringify(fileId)});return {downloaded:await closedLoopHash.sha256Bytes(await d.blob.arrayBuffer()),stored:row?.sha256||null};})()`);count++;
+   assert(fileMatch.stored&&fileMatch.downloaded===fileMatch.stored,O+'the stored file download differs from its record: '+JSON.stringify(fileMatch));
+   await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='';return true;})()`);await click(cdp,'#history-export-recovery-backup');
+   await waitExpr(cdp,`Boolean(document.querySelector('#backup-password-continue')&&!document.querySelector('#backup-password-continue').hidden)`,20000);
+   await refusedProtected('Continue after the password',async()=>{await fillPassphrase();await click(cdp,'#backup-password-continue');});
+   await closeMenu();
+   // 5. A change that must be saved is refused, in plain words, and changes nothing.
+   await click(cdp,'[data-view="Project"]');assert(!(await page()).errorShown,O+'opening the Project view opened the failure panel');
+   assert(await editJobField('Store full fixture, typed while the browser is full'),O+'no editable project field while full');
+   await click(cdp,'#save-job');await waitExpr(cdp,`!document.querySelector('#operation-error').hidden`,20000);
+   const refusedSave=await page();
+   assert(refusedSave.errorText.startsWith(ACTION)&&refusedSave.errorDetails.includes('22'),O+'Save job was not refused in plain words with the browser code: '+JSON.stringify({text:refusedSave.errorText,details:refusedSave.errorDetails}));
+   await click(cdp,'#operation-error button');
+   assert(await evalValue(cdp,`(()=>{const u=document.querySelector('#history-undo');return Boolean(u&&!u.hidden&&!u.disabled);})()`),'STORE_FULL_UNDO_ORACLE: Undo is not available');
+   await click(cdp,'#history-undo');await waitExpr(cdp,`!document.querySelector('#operation-error').hidden`,20000);
+   const refusedUndo=await page();
+   assert(refusedUndo.errorText.startsWith(ACTION),O+'Undo was not refused in plain words: '+JSON.stringify(refusedUndo.errorText));
+   await click(cdp,'#operation-error button');
+   assert(JSON.stringify(await stored())===JSON.stringify(first),O+'a refused change altered what is stored: '+JSON.stringify({first,now:await stored()}));
+   // 6. Start-up while full: a new tab, then a reload of this one.
+   const startTarget=await getJson(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(`${PAGE_URL}?storeFullTab=${Date.now()}`)}`,{method:'PUT'}),startTab=new CDP(startTarget.webSocketDebuggerUrl);await startTab.ready;await startTab.send('Runtime.enable');
+   await waitExpr(startTab,`globalThis.closedLoopAppReady===true||Boolean(globalThis.closedLoopAppError)`,30000);
+   const started=await evalValue(startTab,`({ready:globalThis.closedLoopAppReady===true,error:globalThis.closedLoopAppError?String(globalThis.closedLoopAppError):'',notice:Boolean(document.querySelector('#storage-full-notice')&&!document.querySelector('#storage-full-notice').hidden),errorShown:Boolean(document.querySelector('#operation-error')&&!document.querySelector('#operation-error').hidden),errorText:String(document.querySelector('#operation-error')?.textContent||'').slice(0,300)})`);
+   startTab.close();await fetch(`http://127.0.0.1:${port}/json/close/${startTarget.id}`).catch(()=>null);
+   assert(started.ready&&started.error===''&&started.notice,O+'a new tab did not start while the browser is full: '+JSON.stringify(started));
+   assert(!started.errorShown,O+'a new tab opened the failure panel while the browser is full: '+JSON.stringify(started.errorText));
+   await cdp.send('Page.bringToFront');await waitExpr(cdp,`document.visibilityState==='visible'`);
+   await navigateAndWait(cdp,'Page.reload');await waitExpr(cdp,`globalThis.closedLoopAppReady===true`,30000);
+   assert(!(await evalValue(cdp,`globalThis.closedLoopAppError`)),O+'the reload did not start while the browser is full');
+   await evalValue(cdp,STORE_FULL_DOWNLOADS);await click(cdp,'#export-project');await nextDownload(0,'Export complete project after the reload');await closeMenu();
+   // 7. The handed-over file is the file the store built with room to save for the same stored state
+   // (its time, exportedAt, and the digest that covers that time, packageSha256, aside).
+   assert(first.entries===roomExport.entries&&first.generation===roomExport.generation,'STORE_REFUSAL_FIXTURE_ORACLE: History changed between the export with room and the refusal: '+JSON.stringify({room:{entries:roomExport.entries,generation:roomExport.generation},first}));
+   const bodyDifference=(a,b,prefix='',depth=0)=>{if(JSON.stringify(a)===JSON.stringify(b))return [];if(depth>=3||!a||!b||typeof a!=='object'||typeof b!=='object')return [prefix||'(body)'];return [...new Set([...Object.keys(a),...Object.keys(b)])].flatMap(key=>bodyDifference(a[key],b[key],prefix+'/'+key,depth+1)).slice(0,12);};
+   assert(handedOver===roomExport.body,O+'the file handed over while full differs from the file built with room to save: '+JSON.stringify({handed:handedOver.length,room:roomExport.body.length,differs:bodyDifference(JSON.parse(handedOver),JSON.parse(roomExport.body))}));
+   await endStoreRefusal(cdp);
+   // 8. Room returns: the next save works and the notice goes.
+   const samplesBefore=(await latency()).length;
+   await click(cdp,'[data-view="Records"]');await click(cdp,'[data-view="Workflow"]');
+   await waitExpr(cdp,`closedLoopOperationLatencyEvidence().samples.filter(s=>s.kind==='storage'&&s.label==='Saving draft and view'&&s.outcome==='COMPLETED').length>${samplesBefore}`,20000);
+   await waitExpr(cdp,`${JSON.stringify(BASE_STATUS)}.includes(document.querySelector('#storage-status')?.textContent)`,20000);
+   const cleared=await page();assert(!cleared.visible&&!cleared.errorShown,O+'the notice stayed after a save succeeded: '+JSON.stringify(cleared));
+   assert(!String(cleared.history).includes('No room left to save'),O+'the History heading still says the browser is full: '+JSON.stringify(cleared.history));
+   const before8=await downloads();await click(cdp,'#export-project');const again=await nextDownload(before8,'Export complete project with room');await closeMenu();
+   const receiptNow=await evalValue(cdp,`(async()=>{const id=${JSON.stringify(jobId)},p=await closedLoopProjectStore.readProject(id),r=await closedLoopProjectStore.metaGet('lastVerifiedExport:'+id);return {revision:p.revision,receiptRevision:r?.projectRevision??null};})()`);
+   assert(again.recorded===true&&receiptNow.receiptRevision===receiptNow.revision,O+'an export with room to save was not noted: '+JSON.stringify({again,receiptNow}));
+   // With room again, each password-protected export gives its file and reserves its pair as before.
+   const roomProtected=async(label,act,type)=>{
+    const before=await evalValue(cdp,PROTECTED_STATE),files=await downloads();await act();
+    const file=await nextDownload(files,label+' with room');await closeMenu();
+    const after=await evalValue(cdp,PROTECTED_STATE);
+    assert(file.size>0&&(type===null||file.type===type),O+label+' with room gave the wrong file: '+JSON.stringify(file));
+    assert(after.nonces.length===before.nonces.length+1+after.tickets.length-before.tickets.length&&before.nonces.every(key=>after.nonces.includes(key)),O+label+' with room did not reserve its key and IV pair: '+JSON.stringify({before:before.nonces.length,after:after.nonces.length}));
+   };
+   await roomProtected('Export protected recovery backup',async()=>{await fillPassphrase();await click(cdp,'#history-export-recovery-backup');},'application/vnd.closed-loop.encrypted+json');
+   await roomProtected('Export protected recovery evidence',async()=>{await fillPassphrase();await click(cdp,'#history-export-evidence');},null);
+   await roomProtected('Continue after the password',async()=>{await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='';return true;})()`);await click(cdp,'#history-export-recovery-backup');await waitExpr(cdp,`Boolean(document.querySelector('#backup-password-continue')&&!document.querySelector('#backup-password-continue').hidden)`,20000);await fillPassphrase();await click(cdp,'#backup-password-continue');},'application/vnd.closed-loop.encrypted+json');
+   const samplesAfterExport=(await latency()).length;
+   await evalValue(cdp,`(()=>{scrollTo({top:300,behavior:'instant'});return true;})()`);
+   await waitExpr(cdp,`closedLoopOperationLatencyEvidence().samples.filter(s=>s.kind==='storage'&&s.label==='Saving draft and view'&&s.outcome==='COMPLETED').length>${samplesAfterExport}`,20000);
+   // 9. A project whose complete export itself needs a password offers only protected exports.
+   // Credential material is stored through the store's own write while room remains (nothing is damaged).
+   const credentialJob='STORE-FULL-CREDENTIAL-'+Date.now();
+   const credential=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,engine=closedLoopWorkflowEngine;let p=closedLoopCore.createBlankState(${JSON.stringify(credentialJob)});p.job.JOB_TITLE='Store full credential fixture';const fileId=engine.allocateId(p,'artifacts',{commandId:'STORE-FULL-CREDENTIAL-FILE',idempotencyKey:'file'}),row=await store.putArtifact({artifactId:fileId,jobId:p.job.JOB_ID,filename:'credential-note.txt',blob:new Blob(['synthetic credential-classified note, not a real credential'],{type:'text/plain'}),lineage:{stage:1,DISCLOSURE_CLASSIFICATION:'CREDENTIAL_SECRET'}});engine.registerArtifactBytes(p,{stage:1,artifactId:row.artifactId,filename:row.filename,byteSize:row.byteSize,sha256:row.sha256,mediaType:row.mediaType,lineage:row.lineage});await store.writeProject(p,{expectedProjectRevision:0,createOnly:true,selectProject:false});let code=null;try{await store.exportPackage(p.job.JOB_ID);}catch(error){code=error?.code||null;}return {code};})()`);
+   assert(credential.code==='BACKUP_PASSPHRASE_REQUIRED','STORE_REFUSAL_FIXTURE_ORACLE: the credential project does not need a password for its complete export: '+JSON.stringify(credential));
+   await navigateAndWait(cdp,'Page.navigate',{url:`${PAGE_URL}?project=${encodeURIComponent(credentialJob)}&storeFull=${Date.now()}`});await waitExpr(cdp,`globalThis.closedLoopAppReady===true`,30000);
+   assert(await evalValue(cdp,`document.querySelector('#current-project-summary')?.dataset?.projectId`)===credentialJob,O+'the credential project is not selected');
+   await sleep(600);await waitForIdle(cdp);
+   await evalValue(cdp,STORE_FULL_DOWNLOADS);const exportsMade=count;count=0;
+   const credentialRefusal=await forceStoreRefusal(cdp);
+   await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='';return true;})()`);
+   await click(cdp,'#export-project');
+   await waitExpr(cdp,`Boolean(document.querySelector('#backup-password-continue')&&!document.querySelector('#backup-password-continue').hidden)`,20000).catch(async()=>{throw new Error(O+'Export complete project of the credential project did not ask for a password: '+JSON.stringify(await evalValue(cdp,STORE_FULL_STATE)));});
+   const asked=await page();assert(!asked.errorShown&&await downloads()===0,O+'asking for the password opened a panel or gave a file: '+JSON.stringify(asked));
+   await usingReservedPair('Continue after the password for Export complete project',async()=>{await fillPassphrase();await click(cdp,'#backup-password-continue');});
+   await closeMenu();
+   await usingReservedPair('Export complete project with a password typed first',async()=>{await fillPassphrase();await click(cdp,'#export-project');});
+   await closeMenu();
+   await usingReservedPair('Create complete backup with a password typed first',async()=>{await fillPassphrase();await click(cdp,'#header-backup-project');});
+   await closeMenu();
+   await refusedProtected('Export protected recovery backup of the credential project',async()=>{await fillPassphrase();await click(cdp,'#history-export-recovery-backup');},{expected:PROTECTED_REFUSED_FREE_SPACE,thenComplete:false});
+   await closeMenu();
+   await endStoreRefusal(cdp);
+   await roomProtected('Continue after the password for Export complete project',async()=>{await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='';return true;})()`);await click(cdp,'#export-project');await waitExpr(cdp,`Boolean(document.querySelector('#backup-password-continue')&&!document.querySelector('#backup-password-continue').hidden)`,20000);await fillPassphrase();await click(cdp,'#backup-password-continue');},'application/vnd.closed-loop.encrypted+json');
+   await openProject();
+   await evalValue(cdp,STORE_FULL_DOWNLOADS_END);
+   console.log(JSON.stringify({storeFullCredential:{refusal:credentialRefusal}}));
+   console.log(JSON.stringify({storeFull:{refusal,first:{revision:first.revision,entries:first.entries,generation:first.generation},exports:exportsMade,newTab:started,fileMatch}}));
+  }
 
   finishScenario("storage-failure-rollback",{executions:1});
   console.log('extra:transaction-mutator-lifetime');
@@ -645,6 +1127,10 @@ async function main(){
   console.log(JSON.stringify({responseRetriesInline:true,pendingReselectionPreserved:true,correctionInstructionRegenerated:true,correctionManifestVerified:true,correctionContextVerified:true,correctedResponsePersistence:proofPersistence}));
 
   finishScenario("correction-instruction-to-accepted-proposition-persistence",{accepted:proofPersistence.accepted});
+  // Specification 9.6: the shared accounting keeps possibly normative statements as context, so Stage 04 asks for the
+  // independent disposition challenge; the agent's reply goes through the same exported handoff before Stage 05.
+  await openStage(cdp,4);await waitExpr(cdp,`document.querySelector('#operation-picker')?.value==='DISPOSITION_CHALLENGE'`);
+  await acceptProofResponse(await proofResponse(4,'({records:stage04DispositionChallengeRecords(schema)})'));
   console.log('extra:stage05-export-and-application-failures-inline');
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:393,height:852,deviceScaleFactor:1,mobile:true});
   await openStage(cdp,5);
@@ -922,7 +1408,31 @@ async function main(){
     fs.rmSync(directory,{recursive:true,force:true});
     console.log(JSON.stringify({fileIntakeBrowserTextFollowsBytes:observed}));
   }
-  finishScenario("file-intake-navigation-and-rollback",{scenarios:intakePopulations.map(row=>row.scenario),files:intakePopulations.map(row=>row.files)});
+  // Amendment C1: a supplied ZIP in the layout ditto writes (DEFLATE members with
+  // data descriptors, Unix directory modes and a __MACOSX AppleDouble tree) is
+  // listed at attach by the isolated storage worker with DecompressionStream.
+  let zipIntake;
+  {
+    const intakeId='ZIP-INTAKE-BROWSER',directory=fs.mkdtempSync(path.join(os.tmpdir(),'closed-loop-intake-zip-')),texts={'pack/a.txt':Buffer.from('alpha line 1\nalpha line 2\n'),'pack/sub/b.md':Buffer.from('beta\n')},appleDouble=Buffer.concat([Buffer.from([0,5,22,7,0,2,0,0]),Buffer.from('Mac OS X        '),Buffer.alloc(140,1)]);
+    const folder=name=>({path:name,bytes:'',flags:0,attributes:0x41ed4000}),member=(name,bytes)=>({path:name,bytes,method:8,descriptor:true,flags:8,attributes:0x81a44000});
+    const archive=zipFixture([folder('pack/'),folder('pack/sub/'),member('pack/sub/b.md',texts['pack/sub/b.md']),folder('__MACOSX/'),folder('__MACOSX/pack/'),member('__MACOSX/pack/._a.txt',appleDouble),member('pack/a.txt',texts['pack/a.txt'])],{comment:''}).bytes;
+    fs.writeFileSync(path.join(directory,'folder.zip'),archive);
+    await evalValue(cdp,`(async()=>{const p=closedLoopCore.createBlankState(${JSON.stringify(intakeId)});p.job.JOB_TITLE=${JSON.stringify(intakeId)};await closedLoopProjectStore.writeProject(p,{expectedProjectRevision:0,createOnly:true});await closedLoopProjectStore.metaPut('selectedProject',${JSON.stringify(intakeId)});})()`);
+    await openStoredFixture(cdp);await waitExpr(cdp,`closedLoopAppReady===true`,30000);await openStage(cdp,1);
+    const handle=await cdp.send('Runtime.evaluate',{expression:`document.querySelector('#stage-files')`,returnByValue:false});assert(handle.result?.objectId,'Stage 01 file input is unavailable.');
+    await cdp.send('DOM.setFileInputFiles',{files:[path.join(directory,'folder.zip')],objectId:handle.result.objectId});
+    await waitExpr(cdp,`closedLoopProjectStore.readProject(${JSON.stringify(intakeId)}).then(project=>project.projectData.artifacts.length===1&&Object.keys(project.projectData.userEntered?.suppliedArchiveMembers||{}).length===1)`,60000);await waitForIdle(cdp);
+    const observed=await evalValue(cdp,`(async()=>{const project=await closedLoopProjectStore.readProject(${JSON.stringify(intakeId)}),engine=closedLoopWorkflowEngine,id=engine.recordId(project.projectData.artifacts[0],'artifacts'),listing=project.projectData.userEntered.suppliedArchiveMembers[id],units=engine.intakeCoverageManifest(project).units.filter(unit=>unit.artifactId===id);return {status:listing.status,blockedCode:listing.blockedCode||null,archiveSha256:listing.archiveSha256,members:listing.members.map(row=>({path:row.canonicalPath,kind:row.kind,sha256:row.sha256,text:row.text??null})),basis:units.find(unit=>unit.kind==='SUPPLIED_MATERIAL')?.unitizationBasis,memberUnits:units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER').map(unit=>unit.memberPath),lineUnits:units.filter(unit=>unit.kind==='SUPPLIED_ARCHIVE_MEMBER_CONTENT').map(unit=>unit.rawValueText)};})()`);
+    const digestOf=bytes=>createHash('sha256').update(bytes).digest('hex');
+    assert(observed.status==='ENUMERATED'&&observed.archiveSha256===digestOf(archive)&&observed.basis==='ZIP_MEMBERS_ENUMERATED','ZIP_INTAKE_BROWSER_ORACLE: the isolated worker did not list the supplied ZIP: '+JSON.stringify(observed));
+    assert(JSON.stringify(observed.members.map(row=>[row.path,row.kind]))===JSON.stringify([['pack/','DIRECTORY'],['pack/sub/','DIRECTORY'],['pack/sub/b.md','FILE'],['__MACOSX/','DIRECTORY'],['__MACOSX/pack/','DIRECTORY'],['__MACOSX/pack/._a.txt','PLATFORM_METADATA'],['pack/a.txt','FILE']]),'ZIP_INTAKE_BROWSER_ORACLE: member listing or kinds differ: '+JSON.stringify(observed.members));
+    for(const [name,bytes] of Object.entries(texts)){const row=observed.members.find(item=>item.path===name);assert(row.sha256===digestOf(bytes)&&row.text===bytes.toString('utf8'),'ZIP_INTAKE_BROWSER_ORACLE: inflated member bytes differ: '+name);}
+    assert(JSON.stringify(observed.memberUnits)===JSON.stringify(['pack/sub/b.md','pack/a.txt'])&&observed.lineUnits.join('')==='beta\nalpha line 1\nalpha line 2\n','ZIP_INTAKE_BROWSER_ORACLE: member units differ: '+JSON.stringify(observed));
+    fs.rmSync(directory,{recursive:true,force:true});
+    zipIntake={status:observed.status,members:observed.members.length,fileMembers:observed.memberUnits.length,lineUnits:observed.lineUnits.length};
+    console.log(JSON.stringify({fileIntakeBrowserZipListing:observed}));
+  }
+  finishScenario("file-intake-navigation-and-rollback",{scenarios:intakePopulations.map(row=>row.scenario),files:intakePopulations.map(row=>row.files),zipIntake});
   console.log('extra:complete-backup-custody-and-import-commit-boundary');
   const packageCustodyProof=await evalValue(cdp,`(async()=>{const store=closedLoopProjectStore,engine=closedLoopWorkflowEngine;let p=closedLoopCore.createBlankState('BACKUP-BROWSER-CLOSURE');const fixtureId=engine.allocateId(p,'artifacts',{commandId:'BACKUP-BROWSER-FILE',idempotencyKey:'file'}),row=await store.putArtifact({artifactId:fixtureId,jobId:p.job.JOB_ID,filename:'required.txt',blob:new Blob(['exact required bytes'])});engine.registerArtifactBytes(p,{stage:1,artifactId:row.artifactId,filename:row.filename,byteSize:row.byteSize,sha256:row.sha256,mediaType:row.mediaType,lineage:row.lineage});p=await store.writeProject(p,{expectedProjectRevision:0,createOnly:true});globalThis.__completeBackup=await store.exportPackage(p.job.JOB_ID);const checkpoint=await store.metaGet('lastVerifiedExport:'+p.job.JOB_ID);await store.deleteArtifact(row.artifactId,p.job.JOB_ID);let code='';try{await store.exportPackage(p.job.JOB_ID);}catch(error){code=error.code;}const failedCheckpoint=await store.metaGet('lastVerifiedExport:'+p.job.JOB_ID);return {missingBytesBlocked:code==='PACKAGE_ARTIFACT_CUSTODY_MISMATCH',checkpointPreserved:JSON.stringify(checkpoint)===JSON.stringify(failedCheckpoint),revision:p.revision};})()`);
   assert(packageCustodyProof.missingBytesBlocked&&packageCustodyProof.checkpointPreserved,`Incomplete backup was marked verified: ${JSON.stringify(packageCustodyProof)}`);
@@ -950,6 +1460,57 @@ async function main(){
   const mixedRecovery=await evalValue(cdp,`(${observeMixedRecoveryFixture.toString()})(${JSON.stringify(mixedExpected)},${collectMixedRecoverySnapshot.toString()},${compareMixedRecoverySnapshots.toString()},${JSON.stringify(startupPicker)})`);
   assert(Object.values(mixedRecovery.proof).every(value=>value===true),'MIXED_RECOVERY_EQUIVALENCE_ORACLE: '+JSON.stringify(mixedRecovery));
   console.log(JSON.stringify({mixedStoreRecovery:mixedRecovery}));
+  {
+   // Quarantined evidence also uses prepaid protection, then refuses without
+   // overwriting retained data when the last reservation has been consumed.
+   const O='STORE_FULL_BROWSER_ORACLE: ';
+   const REFUSED='A password-protected export cannot be made while this browser has no room left to save. Your project is safe as it was. Free a little space on this device, then try this export again.';
+   await evalValue(cdp,STORE_FULL_DOWNLOADS);
+   const key=await evalValue(cdp,`document.querySelector('[data-quarantine-export]')?.dataset.quarantineExport||null`);
+   assert(key,O+'the quarantined copy has no evidence export control');
+   const refusal=await forceStoreRefusal(cdp);
+   const prepaid=await evalValue(cdp,PROTECTED_STATE);
+   assert(prepaid.tickets.length===3,O+'quarantine recovery has no healthy-start reservation pool');
+   for(let index=0;index<prepaid.tickets.length;index++){
+    await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='store full evidence password';return true;})()`);
+    await click(cdp,`[data-quarantine-export=${JSON.stringify(key)}]`);
+    await waitExpr(cdp,`Boolean(globalThis.__storeFullDownloads[${index}]?.blob)`,25000);await waitForIdle(cdp);
+    const suffix=await evalValue(cdp,`(async()=>{const body=JSON.parse(await globalThis.__storeFullDownloads[${index}].blob.text());return body.salt+':'+body.iv;})()`);
+    const spent='encryptedExportTicket:'+suffix,after=await evalValue(cdp,PROTECTED_STATE);
+    assert(prepaid.tickets.includes(spent)&&!after.tickets.includes(spent)&&after.tickets.length===prepaid.tickets.length-index-1,O+'quarantined evidence did not consume its reservation');
+    assert(JSON.stringify(prepaid.nonces)===JSON.stringify(after.nonces)&&JSON.stringify(prepaid.receipts)===JSON.stringify(after.receipts),O+'quarantine recovery changed the permanent ledger or receipts');
+   }
+   await evalValue(cdp,`(globalThis.__storeFullDownloads.length=0)`);
+   const ledger=await evalValue(cdp,PROTECTED_STATE);
+   await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='store full evidence password';document.querySelector('#app-live-status').textContent='';return true;})()`);
+   await click(cdp,`[data-quarantine-export=${JSON.stringify(key)}]`);
+   await waitExpr(cdp,`document.querySelector('#app-live-status')?.textContent===${JSON.stringify(REFUSED)}`,25000).catch(async()=>{throw new Error(O+'no plain refusal from Export protected recovery evidence while the browser is full: '+JSON.stringify(await evalValue(cdp,STORE_FULL_STATE)));});
+   await waitForIdle(cdp);
+   const refused=await evalValue(cdp,`(()=>{const all=document.querySelectorAll('#storage-full-notice'),notice=all[0];return {count:all.length,visible:Boolean(notice&&!notice.hidden),paragraphs:[...(notice?.querySelectorAll('p')||[])].map(x=>x.textContent),error:!document.querySelector('#operation-error').hidden,errorText:String(document.querySelector('#operation-error')?.textContent||'').slice(0,300),files:globalThis.__storeFullDownloads.length};})()`);
+   assert(!refused.error,O+'the refused quarantine evidence export opened a second panel: '+JSON.stringify(refused.errorText));
+   assert(refused.count===1&&refused.visible&&refused.paragraphs.includes(REFUSED),O+'the quarantine evidence export was not refused in the one notice: '+JSON.stringify(refused));
+   assert(refused.files===0,O+'the quarantine evidence export gave a file while the browser is full: '+JSON.stringify(refused));
+   const ledgerAfter=await evalValue(cdp,PROTECTED_STATE);
+   assert(JSON.stringify(ledgerAfter)===JSON.stringify(ledger),O+'the refused quarantine evidence export changed what is stored: '+JSON.stringify({ledger,ledgerAfter}));
+   assert(await evalValue(cdp,`Boolean(document.querySelector('#export-project'))`),O+'Export complete project is not offered beside the quarantined copy');
+   await click(cdp,'#export-project');
+   await waitExpr(cdp,`globalThis.__storeFullDownloads.length>0&&Boolean(globalThis.__storeFullDownloads[0].blob)`,60000).catch(async()=>{throw new Error(O+'no file from Export complete project right after the refused quarantine evidence export: '+JSON.stringify(await evalValue(cdp,STORE_FULL_STATE)));});
+   await waitForIdle(cdp);
+   if(await evalValue(cdp,`Boolean(document.querySelector('.project-action-menu')?.open)`))await click(cdp,'#project-actions-toggle');
+   await endStoreRefusal(cdp);
+   // With room again the same export gives its file and reserves its pair as before.
+   const ledgerRoom=await evalValue(cdp,PROTECTED_STATE);
+   await evalValue(cdp,`(()=>{document.querySelector('#backup-passphrase').value='store full evidence password';return true;})()`);
+   await click(cdp,`[data-quarantine-export=${JSON.stringify(key)}]`);
+   await waitExpr(cdp,`globalThis.__storeFullDownloads.length>1&&Boolean(globalThis.__storeFullDownloads[1].blob)`,25000).catch(async()=>{throw new Error(O+'no file from Export protected recovery evidence with room: '+JSON.stringify(await evalValue(cdp,STORE_FULL_STATE)));});
+   await waitForIdle(cdp);
+   const evidence=await evalValue(cdp,`({name:globalThis.__storeFullDownloads[1].name,size:globalThis.__storeFullDownloads[1].blob.size,error:!document.querySelector('#operation-error').hidden})`);
+   const ledgerAfterRoom=await evalValue(cdp,PROTECTED_STATE);
+   await evalValue(cdp,STORE_FULL_DOWNLOADS_END);
+   assert(evidence.size>0&&!evidence.error,O+'the quarantine evidence export failed with room: '+JSON.stringify(evidence));
+   assert(ledgerAfterRoom.nonces.length===ledgerRoom.nonces.length+1+ledgerAfterRoom.tickets.length-ledgerRoom.tickets.length&&ledgerRoom.nonces.every(k=>ledgerAfterRoom.nonces.includes(k)),O+'the quarantine evidence export with room did not reserve its key and IV pair: '+JSON.stringify({before:ledgerRoom.nonces.length,after:ledgerAfterRoom.nonces.length}));
+   console.log(JSON.stringify({storeFullQuarantineEvidence:{refusal,refused:{files:refused.files,nonces:ledger.nonces.length},evidence}}));
+  }
 
   finishScenario("project-picker-startup-and-quarantine",{validOwners:startupPopulation.validOwners,corruptOwners:startupPopulation.corruptOwners,archiveRows:startupPopulation.archiveRows,archiveCodeUnits:startupPopulation.archiveCodeUnits.every(n=>n===80000)?startupPopulation.archiveCodeUnits[0]:null,postStartupCorruption:Number(startupPicker.proof.corruptBlocked&&startupPicker.proof.corruptQuarantined),...mixedRecovery.population});
   console.log('extra:nonblocking-storage-diagnostics');
@@ -1013,7 +1574,7 @@ async function main(){
 
   finishScenario("version-one-upgrade-and-blocked-tab-recovery",{held:upgradeContexts});
   console.log('extra:delayed-import-activity-preserves-layout');
-  await evalValue(cdp,`(async()=>{globalThis.__activityPackage=await closedLoopProjectStore.exportPackage('STARTUP-BROWSER-0');const node=document.querySelector('#storage-status'),box=node.getBoundingClientRect();globalThis.__activityBox={width:box.width,height:box.height};const original=Worker.prototype.postMessage;globalThis.__restoreActivityWorker=()=>{Worker.prototype.postMessage=original;};Worker.prototype.postMessage=function(message,...args){if(message.method==='IMPORT_PACKAGE'){const worker=this,receive=worker.onmessage;worker.onmessage=event=>{if(event.data?.operationId!==message.operationId||event.data?.buildIdentity!==message.buildIdentity)return receive.call(worker,event);worker.onmessage=receive;let released=false;globalThis.__releaseActivityReply=()=>{if(released)return;released=true;receive.call(worker,event);};};}return original.call(this,message,...args);};const input=document.querySelector('#import-file'),selection=new DataTransfer();selection.items.add(new File([__activityPackage],'activity-backup.closed-loop.json.gz',{type:__activityPackage.type}));input.files=selection.files;globalThis.__activityDone=false;globalThis.__activityImport=input.onchange({target:input}).finally(()=>{__activityDone=true;});})()`);
+  await evalValue(cdp,`(async()=>{globalThis.__activityPackage=await closedLoopProjectStore.exportPackage('STARTUP-BROWSER-0');const node=document.querySelector('#storage-status'),box=node.getBoundingClientRect();globalThis.__activityBox={width:box.width,height:box.height};const original=Worker.prototype.postMessage;globalThis.__restoreActivityWorker=()=>{Worker.prototype.postMessage=original;};Worker.prototype.postMessage=function(message,...args){if(message.method==='IMPORT_PACKAGE'){const worker=this,receive=worker.onmessage;worker.onmessage=event=>{if(event.data?.operationId!==message.operationId||event.data?.buildIdentity!==message.buildIdentity||event.data.ok!==true||Object.hasOwn(event.data,'backupProgress'))return receive.call(worker,event);worker.onmessage=receive;let released=false;globalThis.__releaseActivityReply=()=>{if(released)return;released=true;receive.call(worker,event);};};}return original.call(this,message,...args);};const input=document.querySelector('#import-file'),selection=new DataTransfer();selection.items.add(new File([__activityPackage],'activity-backup.closed-loop.json.gz',{type:__activityPackage.type}));input.files=selection.files;globalThis.__activityDone=false;globalThis.__activityImport=input.onchange({target:input}).finally(()=>{__activityDone=true;});})()`);
   await waitExpr(cdp,`__activityDone===true||(typeof __releaseActivityReply==='function'&&document.querySelector('#storage-status')?.getAttribute('aria-busy')==='true')`,30000);
   const activityBoundary=await evalValue(cdp,`({done:__activityDone,held:typeof __releaseActivityReply==='function',busy:document.querySelector('#storage-status')?.getAttribute('aria-busy'),notice:document.querySelector('#app-live-status')?.textContent})`);
   assert(!activityBoundary.done&&activityBoundary.held&&activityBoundary.busy==='true','DELAYED_IMPORT_LOADING_ORACLE: the selected backup must reach a pending import with visible progress: '+JSON.stringify(activityBoundary));
@@ -1052,6 +1613,7 @@ async function cleanup(){
  if(!exited()){proc.kill('SIGTERM');await waitExit(300);}
  if(!exited()){proc.kill('SIGKILL');await waitExit(300);}
  assert(exited(),'Disposable Chromium did not exit during bounded cleanup');
+ await finishChromiumStderr();
  // Supervised profile and fixture tempfiles belong exclusively to the parent.
  if(profile&&!laneId)fs.rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
 }

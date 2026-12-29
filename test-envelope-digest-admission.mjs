@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 import {createStageOneIngestionFixture as seed,stageOneResponseEnvelope} from './test-ingestion-context-reference.mjs';
 
-const CURRENT='2f4b0791a0b77d817952f1340cc3c77b19bfd8570ed9f771fa7c86218f90c49c';
-const REFERENCE='3b6680db27e0f69186188558eaba5b68d98de2bd7cb2899e292d8b1b27b4ef46';
-const HASH='e621498af5b581f6a38676dbc423b1898acb1299d2e9fbd7c216b2e7a31dd6a4';
+const CURRENT='30e494575da97e375f3baf2b078e272918a0ca9eff7749e71c235560e39be52b';
+const REFERENCE='2ae05ab91db88077cc87d36b71d806093f345ea18c1419a0a41bc35ea8a781c4';
+const HASH='af0389e73a71fffceb91c9f1cc7d4e4b60462aa8c102cdf9d47105c0b95e95d1';
 const ADMITTED='const envelopeDigestScope=envelope&&rawText.length>=4096?hash.createCanonicalDigestScope(envelope):null;';
 const FORMER='const envelopeDigestScope=envelope?hash.createCanonicalDigestScope(envelope):null;';
 const sha=value=>createHash('sha256').update(value).digest('hex');

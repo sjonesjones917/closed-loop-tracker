@@ -21,6 +21,7 @@ export async function verifyResponseStagingRecovery({fault=null}={}){
  const fresh=()=>projectStoreRuntime({sourceOverrides:{'project-store.js':source,'response-ingestion.js':ingestionSource}}),cases=[];
  {
   const r=fresh(),p=await r.store.createProject({commandId:'SYNTHETIC-STAGING-ATOMIC'}),before=snapshot(r);r.runtime.__closedLoopStorageFault='during-response-staging-write';await assert.rejects(r.store.stageResponseFile({jobId:p.job.JOB_ID,stage:1,blob:new Blob(['original'])}),{code:'INJECTED_STORAGE_FAILURE'});delete r.runtime.__closedLoopStorageFault;
+  assert.equal([...r.rows.get('artifacts').values()].filter(row=>row.lineage?.role==='RAW_RESPONSE_RECOVERY').length,0,'RESPONSE_STAGING_ATOMICITY_ORACLE');
   assert.equal((await r.store.listArtifacts(p.job.JOB_ID)).filter(row=>row.lineage?.role==='RAW_RESPONSE_RECOVERY').length,0,'RESPONSE_STAGING_ATOMICITY_ORACLE');assert.equal([...r.rows.get('meta').keys()].filter(key=>key.startsWith('responseStaging:')).length,0);assertProjectUnchanged(r,before);cases.push({caseId:'future-split-write-fault-is-atomic',passed:true});
  }
  {

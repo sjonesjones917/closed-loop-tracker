@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const schema='closed-loop-browser-execution/1';
-const mainScripts=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
+const mainScripts=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
 const check=(value,message)=>assert.ok(value,'BROWSER_EXECUTION_EVIDENCE: '+message);
 function commandError(message,id,pending,details={}){const error=new Error(message);error.observerCommand={commandId:id,sentAt:pending.sentAt,method:pending.method,params:pending.params,sessionId:pending.sessionId||null,errorAt:Date.now(),...details};return error;}
 function parsedUrl(value){try{return new URL(value);}catch{check(false,'invalid observed URL');}}

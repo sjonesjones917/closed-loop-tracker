@@ -6,8 +6,41 @@ import {pathToFileURL} from 'node:url';
 import {projectStoreRuntime,storedArtifactBody} from './test-project-store-runtime.mjs';
 import {createStageOneIngestionFixture as seed,stageOneResponseEnvelope} from './test-ingestion-context-reference.mjs';
 const plain=value=>JSON.parse(JSON.stringify(value)),sha=value=>createHash('sha256').update(value).digest('hex');
+// Use the production encoder and decoder in their own realm. A forced split
+// exercises the native row format without allocating a 256 MiB fixture.
+export function verifySharedPhysicalStrings(source=fs.readFileSync('project-store.js','utf8')){
+  const anchor='globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS,';
+  assert.equal(source.split(anchor).length,2);
+  const fixture=source.replace(anchor,`globalThis.checkPhysicalText=()=>{
+    const repeated='ab'.repeat(5000);
+    const row={jobId:'PHYSICAL-TEXT',project:{a:repeated,nested:{b:repeated},c:repeated}};
+    const pack=value=>encodePhysicalRow(value,PROJECTS,'project',{force:true});
+    const packed=pack(row);
+    const read=(root,parts)=>decodePhysicalRow(root,PROJECTS,'project',parts).project;
+    const commands=packed.parts.flatMap(part=>part.value.commands);
+    const rejected=action=>{try{action();return false;}catch(error){return error.code==='PHYSICAL_RECORD_INVALID';}};
+    const legacy=pack({jobId:'LEGACY',project:{a:repeated,b:'different'}});
+    const corrupt=structuredClone(packed.parts);
+    const shared=corrupt.flatMap(part=>part.value.commands).find(command=>command[3]?.[0]==='sharedStringRef');
+    shared[3][1]=500;
+    const restored=read(packed.root,packed.parts);
+    return {
+      definitions:commands.filter(command=>command[0]==='stringStart').length,
+      exact:restored.a===repeated&&restored.c===repeated&&restored.nested.b===repeated,
+      legacy:legacy.root.storageEncoding.schema==='closed-loop-record-parts/1'&&read(legacy.root,legacy.parts).a===repeated,
+      missingReference:rejected(()=>read(packed.root,corrupt)),
+      versionConfusion:rejected(()=>read({...packed.root,storageEncoding:{...packed.root.storageEncoding,schema:'closed-loop-record-parts/1'}},packed.parts)),
+      logicalSize:rejected(()=>read({...packed.root,storageEncoding:{...packed.root.storageEncoding,stringCodeUnits:10}},packed.parts))
+    };
+  };`+anchor);
+  const {runtime}=projectStoreRuntime({sourceOverrides:{'project-store.js':fixture},environment:{structuredClone}});
+  const result=runtime.checkPhysicalText();
+  assert.deepEqual(plain(result),{definitions:1,exact:true,legacy:true,missingReference:true,versionConfusion:true,logicalSize:true});
+  return result;
+}
 export async function verifyStartupStorageBoundaries({ownerSource=null,fault=null}={}){
  let source=fs.readFileSync(ownerSource||'project-store.js','utf8');
+ if(!fault)verifySharedPhysicalStrings(source);
  if(fault){const mutations={'omit-boundary-scan':[' await recoverStorageBoundaries(artifacts,stagedRows,retirements,recoveryReceipts,projects,recovered,readRecoveryProject);',''],'retain-canonical-blocker':["if(invalid||previous?.outcome==='BLOCKED')await record",'if(invalid)await record'],'trust-meta-source-digest':['else if(await hash.sha256Bytes(artifact.blob)!==descriptor.sha256)','else if(false)']},[before,after]=mutations[fault]||[];assert(before&&source.split(before).length===2,'STARTUP_BOUNDARY_FAULT_ANCHOR');source=source.replace(before,after);}
  const fresh=()=>projectStoreRuntime({sourceOverrides:{'project-store.js':source}}),cases=[];
  const scan=async r=>{await r.store.recoverResponseStaging();};

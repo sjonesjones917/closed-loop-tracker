@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual} from 'node:util';
+import {browserRealms} from './test-checkpoint-observed-custody.mjs';
 import {storedArtifactBody,projectStoreRuntime} from './test-project-store-runtime.mjs';
 const sourceOverrides=Object.fromEntries([['PROJECT_STORE_SOURCE','project-store.js'],['WORKFLOW_SCHEMA_SOURCE','workflow-schema.js']].filter(([variable])=>process.env[variable]).map(([variable,file])=>[file,fs.readFileSync(process.env[variable],'utf8')]));
 const mutation=process.argv.find(value=>value.startsWith('--fault='))?.slice(8);
@@ -18,6 +19,10 @@ engine.registerArtifactBytes(next,copy({stage:1,artifactId,filename:file.filenam
 next.projectData.userEntered.suppliedArtifactFiles=copy({[artifactId]:{artifactId,filename:file.filename,mediaType:file.mediaType,byteSize:file.byteSize,sha256:file.sha256}});
 source=await store.writeProject(next,{expectedProjectRevision:source.revision});
 const sourceHash=source.projectSha256,request={commandId:'COPY_WITH_INPUT',sourceJobId:source.job.JOB_ID,expectedSourceSha256:sourceHash};
+// Snapshot the independent worker database before the direct copy. Check the
+// transaction first so a missing file or receipt is identified at commit,
+// before worker retry and receipt validation consume the stored result.
+const workerRows=mutation?null:new Map([...rows].map(([name,contents])=>[name,new Map(contents)]));
 const copied=await store.createProject(request),newFiles=await store.listArtifacts(copied.job.JOB_ID),receipt=await store.metaGet('cloneReceipt:'+request.commandId);
 assert.equal(newFiles.length,1,'COPY_FILE_CUSTODY_ORACLE: live copied files must commit with the new project');assert.notEqual(newFiles[0].artifactId,artifactId);assert.match(newFiles[0].artifactId,/^ARTIFACT-[0-9a-v]{32}$/);
 assert.deepEqual(new Uint8Array(await newFiles[0].blob.arrayBuffer()),new Uint8Array(await bytes.arrayBuffer()));
@@ -29,6 +34,37 @@ assert.ok(receipt,'COPY_RECEIPT_ORACLE: clone receipt must be outside the projec
 assert.ok(!(copied.projectData.commandReceipts||[]).some(row=>row.commandId===request.commandId));
 assert.equal((await store.historyList(source.job.JOB_ID)).commandReceipts['cloneReceipt:'+request.commandId].mappingManifestSha256,receipt.mappingManifestSha256);
 assert.equal((await store.historyList(copied.job.JOB_ID)).commandReceipts['cloneReceipt:'+request.commandId].mappingManifestSha256,receipt.mappingManifestSha256);
+if(!mutation){
+ const {page,worker,workerStarts}=browserRealms(sourceOverrides['project-store.js']??fs.readFileSync('project-store.js','utf8'),workerRows);
+ await page.store.ready;
+ const cloneRequest={...request,commandId:'COPY_ACROSS_WORKER'};
+ const beforeFailure=new Map([...workerRows].map(([name,contents])=>[name,new Map(contents)]));
+ page.runtime.__closedLoopStorageFault='before-transaction-commit';
+ await assert.rejects(page.store.createProject(cloneRequest),error=>error.code==='INJECTED_STORAGE_FAILURE','WORKER_COPY_REACHES_OWNED_TRANSACTION');
+ delete page.runtime.__closedLoopStorageFault;
+ assert.deepEqual(workerRows,beforeFailure,'WORKER_COPY_FAILURE_ROLLS_BACK_BOTH_HISTORIES_AND_FILES');
+ let port;
+ const dispatch=page.runtime.Worker.prototype.postMessage;
+ page.runtime.Worker.prototype.postMessage=function(message){port=this;return dispatch.call(this,message);};
+ const respond=worker.runtime.postMessage;
+ const loseNextReply=()=>{worker.runtime.postMessage=message=>{
+   if(!message.ok)return respond(message);
+   worker.runtime.postMessage=respond;port.onerror({message:'Result lost after the copy completed'});
+ };};
+ loseNextReply();
+ const result=await page.store.createProject(cloneRequest),id=result.job.JOB_ID,cloneReceipt=await page.store.metaGet('cloneReceipt:'+cloneRequest.commandId);
+ assert.equal(workerStarts(),1);assert.notEqual(id,source.job.JOB_ID);assert.ok(cloneReceipt,'COPY_RECEIPT_ORACLE: worker clone receipt must be stored outside the project');assert.equal(cloneReceipt.resultingJobId,id);
+ assert.equal((await page.store.readProject(source.job.JOB_ID)).projectSha256,sourceHash);
+ const workerFiles=await page.store.listArtifacts(id);
+ assert.equal(workerFiles.length,1,'COPY_FILE_CUSTODY_ORACLE: worker copy must commit exactly one supplied file');
+ const [copiedFile]=workerFiles;assert.notEqual(copiedFile.artifactId,artifactId);assert.equal(copiedFile.filename,file.filename);
+ assert.deepEqual(new Uint8Array(await copiedFile.blob.arrayBuffer()),new Uint8Array(await bytes.arrayBuffer()));
+ for(const jobId of [id,source.job.JOB_ID])assert.equal((await page.store.historyList(jobId)).commandReceipts['cloneReceipt:'+cloneRequest.commandId].mappingManifestSha256,cloneReceipt.mappingManifestSha256);
+ const populations=[...workerRows].map(([name,records])=>[name,records.size]);
+ loseNextReply();
+ assert.equal((await page.store.createProject(cloneRequest)).job.JOB_ID,id);
+ assert.deepEqual([...workerRows].map(([name,records])=>[name,records.size]),populations,'LOST_WORKER_COPY_REPLAY_MUST_HAVE_ONE_EFFECT');
+}
 note('Copy commits fresh canonical project and file identities with exact input bytes and external source-bound receipts; source and accepted work remain unchanged');
 const projectsBeforeRetry=rows.get('projects').size,mappingBeforeRetry=copy(receipt.mappingManifest);
 assert.equal((await store.createProject(request)).job.JOB_ID,copied.job.JOB_ID);

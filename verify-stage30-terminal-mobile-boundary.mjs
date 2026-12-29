@@ -1,4 +1,5 @@
 import {checkedVerifier} from './verify-conformance-regressions.mjs';
+import {appMarkup} from './test-app-markup.mjs';
 import {bindArtifactFixture} from './test-project-store-runtime.mjs';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {syntheticMobileOperations,syntheticMobileTargetFacts} from './mobile-evidence-test-fixture.mjs';
@@ -64,8 +65,29 @@ const captured=JSON.parse(fs.readFileSync(fixturePath,'utf8')),sourceProject=cap
 assert.equal(captured.schema,'closed-loop-stage30-ready-fixture/1','The Stage 30 fixture has the wrong schema.');
 for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','verify-full-cycle.mjs'])assert.equal(captured.sourceHashes?.[file],createHash('sha256').update(fs.readFileSync(file,'utf8')).digest('hex'),`The Stage 30 fixture has stale source: ${file}`);
 assert.equal(engine.terminalPrerequisites(sourceProject).complete,false,'JSON metadata alone must not preserve byte custody.');
+// Exercise the actual Workflow presentation before and after restoring the
+// same fixture's artifact bytes. These are markup checks, not browser events.
+function terminalWorkflow(restored){
+ const view={...sourceProject,activeView:'Workflow',activeStage:30};
+ const action=engine.operationalNextAction(view,30);
+ assert.equal(action.actionType,restored?'EXPORT_OR_SHARE_AUTHORIZED_ARTIFACTS':'BLOCKED','STAGE30_WORKFLOW_ACTION_ORACLE');
+ const html=appMarkup(globalThis,view,{source:appSource});
+ assert.match(html,/<input id="response-json-file"[^>]+ disabled>/,'STAGE30_WORKFLOW_RESPONSE_LOCK_ORACLE');
+ assert.doesNotMatch(html,/One final JSON response file is now required|Select response\.json, or a ZIP|id="next-export-prompt-file"|id="download-execution-package"/,'STAGE30_WORKFLOW_AGENT_HANDOFF_ORACLE');
+ if(restored){
+  assert.match(html,/id="export-authorized-artifacts" type="button">/,'STAGE30_WORKFLOW_AUTHORIZED_ARTIFACTS_ORACLE');
+  assert.match(html,/No agent response file is required for this operation/,'STAGE30_WORKFLOW_OPERATOR_MODE_ORACLE');
+ }else{
+  assert.match(html,/Required target availability is UNKNOWN/,'STAGE30_WORKFLOW_MISSING_BYTES_ORACLE');
+  assert.match(html,/CONTROLLING INSTRUCTION UNAVAILABLE/,'STAGE30_WORKFLOW_BLOCKED_PREVIEW_ORACLE');
+  assert.doesNotMatch(html,/id="export-authorized-artifacts"|id="independent-review-context-guidance"/,'STAGE30_WORKFLOW_BLOCKED_TRANSFER_ORACLE');
+  for(const id of ['save-prompt','copy-prompt','review-handoff','process-response-file'])assert(html.includes('id="'+id+'" disabled>'),'STAGE30_WORKFLOW_BLOCKED_CONTROLS_ORACLE: '+id);
+ }
+}
+terminalWorkflow(false);
 await bindArtifactFixture(captured.artifacts);
 assert.equal(engine.terminalPrerequisites(sourceProject).complete,true,'Exact restored bytes must restore terminal readiness.');
+terminalWorkflow(true);
 const fresh=()=>{const p=structuredClone(sourceProject);engine.ensureShape(p);return p;};
 const refresh=(p,family,record)=>engine.refreshRecordHashes(record,family);
 const terminalRecord=p=>engine.records(p,'deliveryRecords').at(-1);

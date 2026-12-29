@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import {validateMobileAcceptanceTarget,REQUIRED_MOBILE_EVIDENCE_ARTIFACTS} from './verify-mobile-acceptance-evidence.mjs';
 
-export const MOBILE_ACCEPTANCE_ORIGIN='https://sjonesjones917.github.io';
+export const MOBILE_ACCEPTANCE_ORIGIN='https://closed-loop-tracker.sjones-jones917.workers.dev';
 export const MOBILE_ACCEPTANCE_BASE_PATH='/closed-loop-tracker/';
 const SHA256=/^[0-9a-f]{64}$/;
 const COMMIT=/^[0-9a-f]{40}$/;

@@ -234,7 +234,7 @@ try{
 
   const workflow=fs.readFileSync('.github/workflows/pages.yml','utf8');
   const nodeVersions=[...workflow.matchAll(/^          node-version: '([^']+)'$/gm)].map(match=>match[1]);
-  assert.equal(nodeVersions.length,11,'CI_RUNTIME_IDENTITY_ORACLE: every proof job must select Node explicitly.');
+  assert.equal(nodeVersions.length,12,'CI_RUNTIME_IDENTITY_ORACLE: every proof job must select Node explicitly.');
   assert(nodeVersions.every(version=>/^22\.\d+\.\d+$/.test(version)&&version===nodeVersions[0]),'CI_RUNTIME_IDENTITY_ORACLE: all proof jobs require the same exact supported Node version.');
   const deferredDiagnostics=workflow.match(/      - name: Preserve deferred matrix diagnostics\n([\s\S]*?)(?=\n      - name:|\n  [a-z])/);
   assert(deferredDiagnostics,'CI_DEFERRED_DIAGNOSTICS_ORACLE: deferred diagnostics upload is required.');

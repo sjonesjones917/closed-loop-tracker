@@ -69,20 +69,25 @@ const engineFaults={
  'repeat-completed-adjudication':{before:'if(evaluation?.records){',after:'if(false){'},
  'retain-completed-adjudication':{before:'finally{completedStageAdjudications.delete(project);}',after:'finally{/* disposable retained-result fault */}'},
  'repeat-input-scope':{before:'if(byStage?.has(stage))return byStage.get(stage);',after:'if(false)return byStage.get(stage);'},
- 'retain-input-scope':{before:'finally{inputScopeEvaluation=null;}',after:'finally{if(!globalThis.__retainInputScopeFault)inputScopeEvaluation=null;}'}
+ 'retain-input-scope':{before:'finally{inputScopeEvaluation=null;}',after:'finally{if(!globalThis.__retainInputScopeFault)inputScopeEvaluation=null;}'},
+ 'repeat-record-digest':{before:'if(current)for(let index=0;index<entry.kinds.length;index++)if(entry.kinds[index]===kind)return entry.digests[index];',after:'if(false)for(let index=0;index<entry.kinds.length;index++)if(entry.kinds[index]===kind)return entry.digests[index];'},
+ 'trust-record-digest':{before:'current=digestReuseUnchanged(n,entry.copy,subject);',after:'current=true;'},
+ 'retain-record-digest':{before:'try{return action();}finally{digestReuseScope=null;}',after:'try{return action();}finally{/* disposable retained-digest fault */}'},
+ 'ignore-record-digest-native-baseline':{before:'pristine=hash.canonicalDigestScopeMatches(n.baseline,null)===true;',after:'pristine=true;'},
+ 'unbounded-record-digest':{before:'if((scope.slots-=4+keys.length)<0)return DIGEST_REUSE_UNSUPPORTED;',after:''}
 };
 if(faultMode&&!faults[faultMode]&&!engineFaults[faultMode])throw new Error('Unknown implementation fault: '+faultMode);
 // A fault in the measured skeleton reuse fails its own guard case first.
 if(faults[faultMode]?.measuredSkeleton){let faulted=source;for(const fault of faults[faultMode].changes||[faults[faultMode]]){assert.equal(faulted.split(fault.before).length-1,1);faulted=faulted.replace(fault.before,fault.after);}await verifyHistoryMeasuredSkeleton({source:faulted});}
 const capacity=2*1024*1024,changes=12;
-const anchor='maxCompressedProjectBytes:512*1024*1024';
-assert.equal(source.split(anchor).length-1,1);
 const parseAnchor='const decoded=await readPackageJson(file.blob,{compressed:false,spoolArtifacts:false});';
 const engineSource=fs.readFileSync(process.env.WORKFLOW_ENGINE_SOURCE||'workflow-engine.js','utf8');
 const inputProbeAnchor='function inputPayloadAtStage(payload,stage){';
 assert.equal(engineSource.split(inputProbeAnchor).length-1,1);
 let observedEngineSource=engineSource.replace(inputProbeAnchor,inputProbeAnchor+'globalThis.__historyInputProjection?.(payload,Number(stage));');
 if(engineFaults[faultMode]){const fault=engineFaults[faultMode];assert.equal(observedEngineSource.split(fault.before).length-1,1);observedEngineSource=observedEngineSource.replace(fault.before,fault.after);}
+// Count the digests the remembered-digest owner actually computes, inside a scope (true) and outside one (false).
+for(const [probeAnchor,probed] of [['const digest=compute();','globalThis.__historyRecordDigest?.(kind,true);const digest=compute();'],["typeof kind!=='string')return compute();","typeof kind!=='string'){globalThis.__historyRecordDigest?.(kind,false);return compute();}"]]){assert.equal(observedEngineSource.split(probeAnchor).length-1,1);observedEngineSource=observedEngineSource.replace(probeAnchor,probed);}
 const adjudicationProbeAnchor='for(const collection of collections)copy.projectData[collection]=safe(project?.projectData?.[collection]).map(record=>clone(record));';
 assert.equal(observedEngineSource.split(adjudicationProbeAnchor).length-1,1);
 observedEngineSource=observedEngineSource.replace(adjudicationProbeAnchor,'globalThis.__historyAdjudication?.(project);'+adjudicationProbeAnchor);
@@ -95,7 +100,7 @@ const projectionProbeAnchor='globalThis.closedLoopWorkflowEngine=Object.freeze({
 assert.equal(observedEngineSource.split(projectionProbeAnchor).length-1,1);
 observedEngineSource=observedEngineSource.replace(projectionProbeAnchor,'globalThis.__historyRecalculateKernel=recalculate;'+projectionProbeAnchor);
 const make=()=>{
- let implementation=source.replace(anchor,`maxCompressedProjectBytes:${capacity}`);
+ let implementation=source;
  if(faults[faultMode])for(const fault of faults[faultMode].changes||[faults[faultMode]]){assert.equal(implementation.split(fault.before).length-1,1);implementation=implementation.replace(fault.before,fault.after);}
  // Observe actual immutable-content decoding during an import, not a source
  // match or elapsed-time guess. No storage or return-value behavior changes.
@@ -110,11 +115,69 @@ p.job.EXACT_USER_OBJECTIVE_VERBATIM=content;engine.ensureShape(p);engine.recalcu
 p=await store.writeProject(p,{expectedProjectRevision:0});
 await store.beginHistorySession('CANONICAL-SHARING-SESSION');
 const start=(await store.historyList(p.job.JOB_ID)).activeId,versions=[{id:start,project:copy(p)}],cases=[];
+// Remembered record digests (workflow-engine.js rememberedDigest). One scope
+// computes the digest of an unchanged record at most twice. A record changed
+// inside the scope is digested again whatever the change: the engine withdraws
+// delivery records and refreshes statuses and record hashes inside one
+// recalculation. Nothing is remembered after the scope, under a changed hash
+// native, or beyond the copy bound. Every answer is compared with the hash API.
+{
+ const hashApi=r.runtime.closedLoopHash,remembered=engine.rememberedDigests;
+ const record=()=>copy({recordSha256:'',sha256:'',active:true,validity:'CURRENT',fields:{DELIVERY_ID:'DELIVERY-1',DELIVERY_STATE:'AUTHORIZED',STATUS:'PROPOSED',NOTE:'Aé中🙂 '.repeat(64),COUNT:3,PARTS:[1,'two',null,{deep:[true,false]}]},relationships:{ARTIFACT_IDS:['ART-1','ART-2']},evidenceRefs:['EV-1'],scope:{iterationId:'IT-1'}});
+ const fresh=row=>{try{return hashApi.recordSha256(row);}catch(error){return 'REFUSED '+error.message;}},read=row=>{try{return remembered.record(row);}catch(error){return 'REFUSED '+error.message;}};
+ let computed=0;r.runtime.__historyRecordDigest=()=>{computed++;};
+ const unchanged=record(),expected=hashApi.recordSha256(unchanged),repeated=remembered.scope(()=>Array.from({length:8},()=>remembered.record(unchanged)));
+ console.error(JSON.stringify({caseId:'HISTORY-RECORD-DIGEST-COST',digests:repeated.length,computed}));
+ assert.ok(/^[a-f0-9]{64}$/.test(expected)&&repeated.every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: a remembered digest must equal the hash API digest of the same record');
+ assert.equal(computed,2,'HISTORY_RECORD_DIGEST_COST_ORACLE: one scope must compute the digest of an unchanged record at most twice, not once per reader');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-COST',result:'PASS',digests:repeated.length,computed});
+ const changes={
+  'delivery-withdrawal':row=>{row.fields.DELIVERY_STATE='WITHDRAWN_FOR_FUTURE_USE';row.active=false;row.validity='SUPERSEDED';},
+  'status-refresh':row=>{row.fields.STATUS='RESOLVED';},
+  'record-hash-refresh':row=>{row.fields.STATUS='UNRESOLVED';row.recordSha256=hashApi.recordSha256(row);row.sha256=row.recordSha256;},
+  'nested-element':row=>{row.fields.PARTS[3].deep[1]=true;},
+  'array-append':row=>{row.evidenceRefs.push('EV-2');},
+  'key-added':row=>{row.fields.ADDED='x';},
+  'key-removed':row=>{delete row.fields.COUNT;},
+  'same-length-text':row=>{row.fields.DELIVERY_ID='DELIVERY-2';},
+  'negative-zero':row=>{row.fields.COUNT=-0;},
+  'undefined-value':row=>{row.fields.COUNT=undefined;},
+  'accessor-with-the-same-value':row=>{Object.defineProperty(row.fields,'COUNT',{get(){return 3;},enumerable:true,configurable:true});},
+  'symbol-key':row=>{row.fields[Symbol('hidden')]=1;},
+  'sparse-array':row=>{row.relationships.ARTIFACT_IDS.length=3;},
+  'prototype':row=>{Object.setPrototypeOf(row.fields,{});}
+ };
+ for(const [name,change] of Object.entries(changes)){
+  const row=record(),[before,after,again]=remembered.scope(()=>{const first=[read(row),read(row),read(row)].at(-1);change(row);return [first,read(row),read(row)];});
+  assert.equal(before,expected,'HISTORY_RECORD_DIGEST_EXACT_ORACLE: '+name+' before the change');
+  assert.equal(after,fresh(row),'HISTORY_RECORD_DIGEST_FRESH_ORACLE: a record changed inside one scope ('+name+') must be digested again, not answered from its earlier digest');
+  assert.equal(again,fresh(row),'HISTORY_RECORD_DIGEST_FRESH_ORACLE: '+name+' on the following read');
+  if(!['negative-zero','undefined-value','accessor-with-the-same-value','symbol-key','sparse-array','prototype'].includes(name))assert.notEqual(after,before,'HISTORY_RECORD_DIGEST_FRESH_ORACLE: '+name+' must change the digest');else assert.ok(after.startsWith('REFUSED '),'HISTORY_RECORD_DIGEST_FRESH_ORACLE: '+name+' must be refused as the hash API refuses it');
+ }
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-FRESH',result:'PASS',changes:Object.keys(changes)});
+ computed=0;const outside=Array.from({length:4},()=>remembered.record(unchanged));
+ assert.ok(outside.every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: outside a scope');
+ assert.equal(computed,4,'HISTORY_RECORD_DIGEST_SCOPE_ORACLE: no digest is remembered once its scope has ended');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-SCOPE',result:'PASS',computed});
+ // A scope whose hash natives are not those of the load baseline remembers nothing.
+ const nativeStringify=r.runtime.JSON.stringify;computed=0;let underChangedNative;
+ try{r.runtime.JSON.stringify=function(...args){return Reflect.apply(nativeStringify,this,args);};underChangedNative=remembered.scope(()=>Array.from({length:5},()=>remembered.record(unchanged)));}finally{r.runtime.JSON.stringify=nativeStringify;}
+ assert.ok(underChangedNative.every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: under a replaced native');
+ assert.equal(computed,5,'HISTORY_RECORD_DIGEST_NATIVE_ORACLE: a scope under a replaced hash native must compute every digest');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-NATIVE-BASELINE',result:'PASS',computed});
+ // The private copies are bounded: a record beyond the bound is digested every time and nothing after it is copied.
+ const large=copy({fields:{LIST:Array.from({length:600001},(_,index)=>index)}}),largeExpected=hashApi.recordSha256(large);computed=0;
+ const bounded=remembered.scope(()=>[...Array.from({length:4},()=>remembered.record(large)),...Array.from({length:4},()=>remembered.record(unchanged))]);
+ assert.ok(bounded.slice(0,4).every(value=>value===largeExpected)&&bounded.slice(4).every(value=>value===expected),'HISTORY_RECORD_DIGEST_EXACT_ORACLE: beyond the copy bound');
+ assert.equal(computed,8,'HISTORY_RECORD_DIGEST_BOUND_ORACLE: a record beyond the copy bound, and every record after the bound is spent, must be digested every time');
+ cases.push({caseId:'HISTORY-RECORD-DIGEST-COPY-BOUND',result:'PASS',computed});
+ delete r.runtime.__historyRecordDigest;
+}
 for(let i=0;i<changes;i++){
  const next=copy(p);next.job.JOB_TITLE='Retained human correction '+i;
  engine.recordHumanInputVersion(next,['JOB_TITLE'],'SYNTHETIC_VERIFIER');engine.recalculate(next);
  try{p=await store.writeProject(next,{expectedProjectRevision:p.revision});}
- catch(error){console.error(JSON.stringify({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'FAIL',sourceSha256:createHash('sha256').update(source).digest('hex'),completedChanges:i,expectedChanges:changes,errorCode:error.code,history:await store.historyList(p.job.JOB_ID)}));assert.fail('HISTORY_CANONICAL_CAPACITY_ORACLE: retained complete versions exhausted the bounded history budget before valid progression finished: '+error.code);}
+ catch(error){console.error(JSON.stringify({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'FAIL',sourceSha256:createHash('sha256').update(source).digest('hex'),completedChanges:i,expectedChanges:changes,errorCode:error.code,history:await store.historyList(p.job.JOB_ID)}));assert.fail('HISTORY_CANONICAL_PROGRESSION_ORACLE: valid checkpoint write failed before measuring the snapshot budget: '+error.code);}
  versions.push({id:(await store.historyList(p.job.JOB_ID)).activeId,project:copy(p)});
 }
 // Recovery's completed-stage checks must not multiply projection/hash work by
@@ -237,7 +300,10 @@ assert.ok(customAdjudications>1,'HISTORY_RECALCULATION_CUSTOM_ORACLE: custom con
 delete r.runtime.__historyAdjudication;
 cases.push({caseId:'HISTORY-RECALCULATION-CUSTOM-CALLBACKS',result:'PASS',changedPayloadRead:true,customContinuationAdjudications:customAdjudications});
 const history=await store.historyList(p.job.JOB_ID);
-assert.ok(history.retainedFileBytes<=history.limits.maxRetainedFileBytes,'The distinct retained-content limit remains binding.');
+assert.equal(history.retainedFileBytes,Object.values((await store.metaGet('recovery:'+p.job.JOB_ID)).files).reduce((n,file)=>n+file.byteSize,0),'The retained file accounting must match distinct file bytes.');
+// Only a measured budget overrun should identify duplicate canonical content.
+assert.ok(Number.isSafeInteger(history.compressedProjectBytes)&&history.compressedProjectBytes>0,'HISTORY_CANONICAL_MEASUREMENT_ORACLE: expected a positive snapshot byte count.');
+assert.ok(history.compressedProjectBytes<=capacity,'HISTORY_CANONICAL_CAPACITY_ORACLE: canonical sharing used '+history.compressedProjectBytes+' snapshot bytes, exceeding the '+capacity+' byte budget.');
 cases.push({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'PASS',changes,checkpoints:history.entries.length,compressedProjectBytes:history.compressedProjectBytes,retainedFileBytes:history.retainedFileBytes});
 for(const point of versions){const restored=await store.restoreCheckpoint(p.job.JOB_ID,point.id,{expectedProjectRevision:p.revision});p=restored.project;assert.deepEqual(p.job,point.project.job);assert.deepEqual(p.projectData,point.project.projectData);}
 cases.push({caseId:'HISTORY-CANONICAL-EXACT-RESTORATION',result:'PASS',versions:versions.length});
@@ -302,4 +368,4 @@ const next=copy(p);next.job.JOB_TITLE='Interrupted correction';engine.recordHuma
 await assert.rejects(()=>store.writeProject(next,{expectedProjectRevision:p.revision}),error=>error.code==='INJECTED_STORAGE_FAILURE');
 r.runtime.__closedLoopStorageFault=null;assert.deepEqual(await store.readProject(p.job.JOB_ID),before);assert.deepEqual(await store.historyList(p.job.JOB_ID),beforeHistory);
 cases.push({caseId:'HISTORY-CANONICAL-ATOMIC-FAILURE',result:'PASS'});
-console.log(JSON.stringify({smallPartAllocation,segmentedParts,synthetic:true,actualBrowser:false,productionByteCapacityTested:false,implementationFault:faultMode||null,sourceSha256:createHash('sha256').update(source).digest('hex'),disposableCapacity:capacity,cases},null,2));
+console.log(JSON.stringify({smallPartAllocation,segmentedParts,synthetic:true,actualBrowser:false,productionByteCapacityTested:false,implementationFault:faultMode||null,sourceSha256:createHash('sha256').update(source).digest('hex'),measuredSnapshotBudget:capacity,cases},null,2));

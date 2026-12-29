@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {instrumentNativeHumanCombinedSource} from './instrument-native-human-combined.mjs';
 import {HUMAN_COMBINED_TEST_SOURCES,completeHumanCombinedNative} from './native-human-combined-evidence-contract.mjs';
-const runtimeFiles=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'];
+const runtimeFiles=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'];
 const fixtureFiles=['test-human-combined-native.html','test-human-combined-cold.html','human-fixture.js','human-cases.js'];
 const requiredCases=['OMITTED_DECISION','CHANGED_FACT','ABORT_BEFORE_PROJECT_PUT','ABORT_AFTER_PROJECT_PUT','NATIVE_TRANSACTION_EXPIRED','VALID_COLD_COMMIT','LOST_COMPLETION_TIMEOUT_READBACK'];
 const digest=value=>createHash('sha256').update(value).digest('hex');

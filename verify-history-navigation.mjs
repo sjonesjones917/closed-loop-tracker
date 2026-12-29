@@ -8,6 +8,7 @@ const sourceOverrides={};
 const selectedCase=process.argv.find(value=>value.startsWith('--case='))?.slice(7)||null;
 const selectedFault=process.argv.find(value=>value.startsWith('--fault='))?.slice(8)||null;
 const restorationFaults=[
+ ['unchecked-pending-browser-reference','COMMITTED-VIEW-CHECKPOINT-REUSE','next&&hash(next)===reference.sha256&&saved.pendingMutation.baseProjectSha256','next&&saved.pendingMutation.baseProjectSha256'],
  ['browser-draft-selector','RESTORATION-BROWSER-DRAFT-LOOKUP',null,null],
  ['pending-feedback','RESTORATION-WAIT-FEEDBACK','historyRestoreVisible=true;paintOperatorAction();', 'historyRestoreVisible=false;paintOperatorAction();'],
  ['swallowed-checkpoint','RESTORATION-FAILED-DEPARTURE-CHECKPOINT','if(captureError)throw captureError;','void captureError;'],
@@ -22,20 +23,20 @@ const restorationFaults=[
  ['omitted-committed-view','RESTORATION-RAPID-FAILED-DESTINATION-COHERENCE','if(pendingRestoredPresentation?.project===current){','if(false){'],
  ['background-feedback','VIEW-CAPTURE-PENDING-FEEDBACK',"const capture=withStorageActivity('Saving draft and view',async()=>{","const capture=((label,work)=>work())('Saving draft and view',async()=>{"],
  ['startup-reload-restores','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','presented?.entryId&&presented.entryId!==entry.entryId&&','presented?.entryId&&'],
- ['startup-stale-view-drafts','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(stale&&!(work(entry.checkpointId)&&work(entry.checkpointId)===work(historyState.activeId))){','if(false){'],
- ['startup-same-work-foreign-view','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(stale&&!(work(entry.checkpointId)&&work(entry.checkpointId)===work(historyState.activeId))){','if(stale){'],
+ ['startup-stale-view-drafts','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(stale&&!(work(facts.source)&&work(facts.source)===work(facts.active))){','if(false){'],
+ ['startup-same-work-foreign-view','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(stale&&!(work(facts.source)&&work(facts.source)===work(facts.active))){','if(stale){'],
  ['startup-foreign-position','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','savedView={...active,...position,...(active&&','savedView={...active,...(active&&'],
- ['startup-unsaved-view-dropped','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(source&&!historyState.entries.some(','if(false&&!historyState.entries.some('],
+ ['startup-unsaved-view-dropped','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','if(source&&!facts.hasSourceView){','if(false&&!facts.hasSourceView){'],
  ['startup-entry-unrecorded','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','displayedHistoryEntryId=entry.entryId;rememberPresentedEntry();return entry;','displayedHistoryEntryId=entry.entryId;return entry;'],
  ['startup-stale-record-kept','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','}catch{try{sessionStorage.removeItem(PRESENTED_ENTRY_KEY);}catch{}}}','}catch{}}'],
  ['startup-foreign-storage','STARTUP-RELOAD-KEEPS-ACTIVE-VERSION','await refreshHistory();await refreshProjectStorage();}','await refreshHistory();}'],
- ['startup-restored-entry-unrecorded','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','{restored:true});else rememberPresentedEntry();','{restored:true});'],
+ ['startup-restored-entry-unrecorded','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD',' rememberPresentedEntry();finish();',' finish();'],
  ['startup-traversal-foreign-head','STARTUP-TRAVERSAL-KEEPS-PRESENTED-HEAD','presented.projectSha256&&presented.projectSha256===current.projectSha256','presented.projectSha256'],
  ['startup-damaged-project-unrecovered','STARTUP-RELOAD-RECOVERS-DAMAGED-PROJECT','if(!DAMAGED_PROJECT_CODES.has(error.code))throw error;damaged=true;','throw error;'],
  ['startup-unkept-input-silent','STARTUP-RELOAD-REPORTS-UNSTORED-PROJECT','if(unkept)reportActionFailure(','if(false)reportActionFailure('],
  ['statement-captured','PERFORMER-STATEMENT-NEVER-SAVED','&&!PERFORMER_STATEMENT_CONTROL_IDS.has(node.id);}',';}'],
  ['statement-applied','PERFORMER-STATEMENT-NEVER-SAVED','||PERFORMER_STATEMENT_CONTROL_IDS.has(node.id))continue;',')continue;'],
- ['view-version-per-capture','VIEW-HISTORY-HEADROOM','void captureCurrentView({coalesce:true,typed}).catch(reportActionFailure);','void captureCurrentView().catch(reportActionFailure);'],
+ ['view-version-per-capture','VIEW-HISTORY-HEADROOM','void captureCurrentView({coalesce,typed}).catch(reportActionFailure);','void captureCurrentView({typed}).catch(reportActionFailure);'],
  ['typed-control-not-named','VIEW-HISTORY-HEADROOM','isWorkflowDraftControl(event.target))preserveView(event.target);','isWorkflowDraftControl(event.target))preserveView();'],
  ['rewritten-form-named-as-typed','VIEW-HISTORY-HEADROOM',"await captureCurrentView({coalesce:true});}\n      catch(error){","await captureCurrentView({coalesce:true,typed:document.querySelector('#response-note')});}\n      catch(error){"],
  ['committed-view-not-named','VIEW-HISTORY-HEADROOM',' savedDraftView=committedView;\n',''],
@@ -52,12 +53,12 @@ const node={value:'',textContent:'',disabled:false,hidden:true,isConnected:true,
 let source=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');if(selectedFault&&selectedFault!=='browser-draft-selector'){const fault=restorationFaults.find(row=>row[0]===selectedFault);assert.ok(fault,'Unknown restoration fault');assert.equal(source.split(fault[2]).length-1,1,'Restoration fault must match exactly once');source=source.replace(fault[2],fault[3]);}if(process.env.CLOSED_LOOP_STARTUP_DRAFT_FAULT==='1'){const anchor='render();applySavedView(startupView);';assert.ok(source.includes(anchor),'Startup draft fault anchor missing');source=source.replace(anchor,'render();');}vm.runInContext(source.slice(0,source.indexOf('globalThis.closedLoopAppReady=false;'))+`
  core=closedLoopCore;schema=closedLoopWorkflowSchema;engine=closedLoopWorkflowEngine;ingestion=closedLoopResponseIngestion;projectStore=closedLoopProjectStore;current=selected;projects=[current];
  render=()=>{};const realReportActionFailure=reportActionFailure;reportActionFailure=error=>{navigationErrors.push(error.code||error.message);realReportActionFailure(error);};loadAcceptanceSession=async()=>{};unloadInactiveProjects=()=>{};
- globalThis.navigationTest={initialize:initializeHistoryNavigation,navigate:navigateWithinVersion,restore:restoreHistoryVersion,restoreTail:()=>historyRestoreTail,save: persistReplacement,capture:captureView,capturePersist:captureCurrentView,clear:clearUnsavedResponse,saveFiles:saveFileSelection,readFiles:readFileSelection,current:()=>current,run:work=>runOperatorAction('Test operation',work),storeOverride:value=>{projectStore=value;},renderOverride:value=>{render=value;},committedBoundary:recordCommittedBoundary,replacementReviewOverride:value=>{replacementReview=value;},
+ globalThis.navigationTest={resolveEntryView:materializeBrowserEntryView,rememberEntry:writeBrowserEntry,rememberRetained:writeRetainedBrowserEntry,initialize:initializeHistoryNavigation,navigate:navigateWithinVersion,restore:restoreHistoryVersion,restoreTail:()=>historyRestoreTail,save: persistReplacement,capture:captureView,capturePersist:captureCurrentView,clear:clearUnsavedResponse,saveFiles:saveFileSelection,readFiles:readFileSelection,current:()=>current,run:work=>runOperatorAction('Test operation',work),storeOverride:value=>{projectStore=value;},renderOverride:value=>{render=value;},committedBoundary:recordCommittedBoundary,replacementReviewOverride:value=>{replacementReview=value;},
   // A new document in the same tab: nothing in memory survives. The stored
   // projects are read again; selected is the project another tab opened last,
   // whose stored files startup totals before it reads the browser entry.
   storage:()=>projectStorage,
-  reload:async(selected=current.job.JOB_ID)=>{current=await projectStore.readProject(selected);projects=[current,...(await projectStore.listProjectSummaries()).filter(project=>project.job.JOB_ID!==selected)];displayedHistoryEntryId=null;savedDraftView=null;savedViewSignature=null;pendingRestoredPresentation=null;await refreshProjectStorage();await initializeHistoryNavigation();}};
+  reload:async(selected=current.job.JOB_ID)=>{current=await projectStore.readProject(selected);projects=[current,...(await projectStore.listProjectSummaries()).filter(project=>project.job.JOB_ID!==selected)];displayedHistoryEntryId=null;savedDraftView=null;savedViewSignature=null;pendingRestoredPresentation=null;if(typeof retainedBrowserView!=='undefined')retainedBrowserView=null;await refreshProjectStorage();await initializeHistoryNavigation();}};
 })();`,runtime);
 const ui=runtime.navigationTest,cases=[],note=name=>cases.push({name,result:'PASS'});
 // A new document is handed its own copy of the browser entry it is loaded on.
@@ -102,9 +103,88 @@ if(selectedCase){
   formNodes[1].value='A changed draft remains recoverable';await ui.capturePersist();const changedDraftWrites=captures.length-matchingViewWrites,changedDraft=(await store.readHistoryView(jobId)).drafts['#response-note'].value;
   let candidate=copy(ui.current());candidate.job.JOB_TITLE='A committed view with fresh identity';await ui.save(candidate);const afterCommit=captures.length;await ui.capturePersist();const repeatedCommittedViewWrites=captures.length-afterCommit;
   const validSha=ui.current().projectSha256;ui.current().projectSha256='f'.repeat(64);const beforeStale=captures.length;let staleError;try{await ui.capturePersist();}catch(error){staleError=error.code;}ui.current().projectSha256=validSha;const changedStateWrites=captures.length-beforeStale;
-  ui.storeOverride({...countedStore,historyList:async()=>{throw Object.assign(new Error('Controlled committed History refresh failure'),{code:'CONTROLLED_HISTORY_REFRESH_FAILURE'});}});candidate=copy(ui.current());candidate.job.JOB_TITLE='Commit survived unavailable History refresh';await ui.save(candidate);ui.storeOverride(countedStore);const beforeRefreshRecovery=captures.length;await ui.capturePersist();const failedRefreshRecoveryWrites=captures.length-beforeRefreshRecovery,committedTitle=(await store.readProject(jobId)).job.JOB_TITLE;
-  const pending=copy(ui.current());pending.job.JOB_TITLE='Unaccepted replacement must remain a draft';ui.replacementReviewOverride(copy({next:pending,impact:{requiresConfirmation:true,replaces:[],affected:[]},expectedProjectRevision:ui.current().revision}));const beforePendingCapture=captures.length;await ui.capturePersist();const pendingReplacementWrites=captures.length-beforePendingCapture,pendingReplacementTitle=(await store.readHistoryView(jobId)).pendingMutation?.next?.job?.JOB_TITLE;
-  actual={matchingViewWrites,changedDraftWrites,changedDraft,repeatedCommittedViewWrites,changedStateWrites,staleError,failedRefreshRecoveryWrites,committedTitle,pendingReplacementWrites,pendingReplacementTitle};
+  ui.storeOverride({...countedStore,readHistoryPage:async()=>{throw Object.assign(new Error('Controlled committed History refresh failure'),{code:'CONTROLLED_HISTORY_REFRESH_FAILURE'});}});candidate=copy(ui.current());candidate.job.JOB_TITLE='Commit survived unavailable History refresh';await ui.save(candidate);ui.storeOverride(countedStore);const beforeRefreshRecovery=captures.length;await ui.capturePersist();const failedRefreshRecoveryWrites=captures.length-beforeRefreshRecovery,committedTitle=(await store.readProject(jobId)).job.JOB_TITLE;
+  const pending=copy(ui.current());pending.job.JOB_TITLE='Unaccepted replacement must remain a draft';pending.projectData.userEntered.reviewDraftText='Large saved replacement '.repeat(12000);ui.replacementReviewOverride(copy({next:pending,impact:{requiresConfirmation:true,replaces:[],affected:[]},expectedProjectRevision:ui.current().revision}));const beforePendingCapture=captures.length;await ui.capturePersist();const pendingReplacementWrites=captures.length-beforePendingCapture,pendingReplacementTitle=(await store.readHistoryView(jobId)).pendingMutation?.next?.job?.JOB_TITLE;
+  // Browsers may cap one pushState/replaceState payload. Only the committed
+  // candidate moves out of the entry; typed screen values still travel with it.
+  const compact=copy(runtime.history.state),entryBytes=Buffer.byteLength(JSON.stringify(compact)),candidateBytes=Buffer.byteLength(JSON.stringify(pending));
+  assert.equal(compact.view.pendingMutation.next,null,'DURABLE_REVIEW_BROWSER_STATE_ORACLE');
+  assert.equal(compact.pendingProject.checkpointId,compact.checkpointId);
+  assert(entryBytes<10000&&candidateBytes>250000);
+  const reopened=await ui.resolveEntryView(compact);
+  assert.deepEqual(reopened.pendingMutation.next,pending);
+  const inline={...compact,view:reopened};delete inline.pendingProject;assert.deepEqual(await ui.resolveEntryView(inline),reopened);
+  const invalidReference=copy(compact);invalidReference.pendingProject.sha256='0'.repeat(64);
+  await assert.rejects(ui.resolveEntryView(invalidReference),/could not be verified/,selectedCase+'_ORACLE: corrupted browser references must be refused');
+  const changed=copy(reopened);changed.pendingMutation.next.job.JOB_TITLE='A genuinely unsaved change';
+  ui.rememberEntry(compact.checkpointId,changed,{replace:true});
+  assert.equal(runtime.history.state.view.pendingMutation.next.job.JOB_TITLE,changed.pendingMutation.next.job.JOB_TITLE);
+  assert.equal(runtime.history.state.pendingProject,undefined);
+  const previousWriter=runtime.history.replaceState;
+  const sizeLimitedWriter=runtime.history.replaceState=function(entry,...args){
+   if(JSON.stringify(entry).length>10000)throw Object.assign(new Error('Browser history state is too large.'),{name:'DataCloneError'});
+   return previousWriter.call(this,entry,...args);
+  };
+  const originalNote=formNodes[1].value,largeNote='abcdefgh'.repeat(8192);
+  formNodes[1].closest=selector=>selector==='#screen'?formNodes[1]:null;
+  formNodes[1].value=largeNote;documentListeners.get('input')({target:formNodes[1]});
+  // Joining the admitted capture must retain the exact field against an immutable checkpoint.
+  await ui.capturePersist();const smallHeader=copy(runtime.history.state);
+  const exactView=await store.readHistoryView(jobId,smallHeader.checkpointId,{originalCheckpoint:true});
+  assert.equal(exactView.drafts['#response-note'].value,largeNote);
+  assert.equal(smallHeader.view.drafts,undefined);
+  assert.deepEqual(await ui.resolveEntryView(smallHeader),exactView);
+  await assert.rejects(ui.resolveEntryView({...smallHeader,storedViewSha256:'0'.repeat(64)}),/does not match/);
+  formNodes[1].value='';await loadDocument(jobId);
+  assert.equal(formNodes[1].value,largeNote,'Native size fallback must restore the entire draft on reload');
+  formNodes[1].value=originalNote;
+  runtime.history.replaceState=previousWriter;
+  // Undo a real canonical change back to a checkpoint that holds a proposed replacement.
+  formNodes[1].value=largeNote;
+  const beforeAccept=copy(ui.current()),accepted=copy(beforeAccept);accepted.job.JOB_TITLE='Accepted change before Undo';
+  await ui.save(accepted);
+  const prior=(await store.historyList(jobId)).undoId;assert(prior);
+  await ui.restore(prior,{mode:'UNDO'});
+  const afterUndo=ui.capture(),redo=(await store.historyList(jobId)).redo;assert(redo.length>0);
+  assert(afterUndo.pendingMutation?.next,'UNDO_REBASED_REVIEW_FIXTURE_ORACLE');
+  const immutable=await store.readHistoryView(jobId,prior,{originalCheckpoint:true});
+  assert.notEqual(immutable.pendingMutation.baseProjectSha256,afterUndo.pendingMutation.baseProjectSha256);
+  assert.notEqual(immutable.pendingMutation.next.revision,afterUndo.pendingMutation.next.revision);
+  const hash=runtime.closedLoopHash.sha256Value,immediate=copy(runtime.history.state);
+  assert.equal(immediate.pendingProject?.sha256,hash(immutable.pendingMutation.next),'UNDO_REBASED_REVIEW_SOURCE_ORACLE');
+  const legacy=copy({...immediate,pendingProject:{jobId,checkpointId:prior,sha256:hash(afterUndo.pendingMutation.next)},view:{...afterUndo,pendingMutation:{...afterUndo.pendingMutation,next:null}}});
+  assert.deepEqual(copy(await ui.resolveEntryView(legacy)),copy(afterUndo),'UNDO_LEGACY_OVERLAY_EXACT_ORACLE');
+  const forged=copy(legacy);forged.view.pendingMutation.expectedProjectRevision--;
+  await assert.rejects(ui.resolveEntryView(forged),/could not be verified/);
+  let sourceReads=0;
+  ui.storeOverride({...countedStore,readHistoryView:(...args)=>{sourceReads++;return store.readHistoryView(...args);}});
+  const amended=copy(afterUndo);
+  for(const value of ['typed first','typed again']){
+   amended.drafts['#response-note'].value=value;
+   await ui.rememberRetained(prior,amended,{replace:true},()=>true);
+   assert.equal(runtime.history.state.view.drafts['#response-note'].value,value);
+  }
+  assert.equal(sourceReads,0,'UNDO_REBASED_REVIEW_REUSE_IMMUTABLE_SOURCE_ORACLE');
+  runtime.history.replaceState=sizeLimitedWriter;
+  amended.drafts['#response-note'].value='unsaved'.repeat(12000);
+  await assert.rejects(ui.rememberRetained(prior,amended,{replace:true},()=>true),{name:'DataCloneError'});
+  assert(sourceReads>0,'UNDO_CHANGED_DRAFT_CANNOT_REUSE_WHOLE_VIEW_ORACLE');
+  ui.storeOverride(countedStore);
+  await ui.capturePersist();const undoEntry=copy(runtime.history.state),beforeReloadErrors=errors.length;
+  assert.equal(undoEntry.storedViewSha256,hash(immutable),'UNDO_REBASED_FULL_VIEW_SOURCE_ORACLE');
+  await loadDocument(jobId);
+  assert.deepEqual(errors.slice(beforeReloadErrors),[],'UNDO_REBASED_REVIEW_RELOAD_ORACLE');
+  assert.deepEqual(copy(ui.capture().pendingMutation),copy(afterUndo.pendingMutation),'UNDO_REBASED_REVIEW_EXACT_ORACLE');
+  assert.deepEqual(copy((await store.historyList(jobId)).redo),copy(redo),'UNDO_REBASED_REVIEW_REDO_ORACLE');
+  assert(JSON.stringify(undoEntry).length<10000,'UNDO_REBASED_REVIEW_BOUNDED_ORACLE');
+  assert.equal(formNodes[1].value,largeNote);
+  runtime.history.replaceState=previousWriter;
+  await ui.restore(redo.at(-1),{mode:'REDO'});
+  assert.equal(ui.current().job.JOB_TITLE,accepted.job.JOB_TITLE,'UNDO_REBASED_REVIEW_REDO_RESTORE_ORACLE');
+  await assert.rejects(ui.resolveEntryView(legacy),/could not be verified/);
+  assert.deepEqual(copy(await ui.resolveEntryView(undoEntry)),copy(immutable));
+  formNodes[1].value=originalNote;
+  actual={entryBytes,candidateBytes,sizeLimitedEntryBytes:JSON.stringify(smallHeader).length,restoredDraftLength:largeNote.length,matchingViewWrites,changedDraftWrites,changedDraft,repeatedCommittedViewWrites,changedStateWrites,staleError,failedRefreshRecoveryWrites,committedTitle,pendingReplacementWrites,pendingReplacementTitle};
   passed=matchingViewWrites===0&&changedDraftWrites===1&&changedDraft===formNodes[1].value&&repeatedCommittedViewWrites===0&&changedStateWrites===1&&staleError==='STALE_PROJECT_REVISION'&&failedRefreshRecoveryWrites===1&&committedTitle==='Commit survived unavailable History refresh'&&pendingReplacementWrites===1&&pendingReplacementTitle==='Unaccepted replacement must remain a draft';
  }else if(selectedCase==='VIEW-SCROLL-COALESCING'){
   expected='A typed draft is saved at once. A continuous scroll then saves only its final view, as the current view of the active version; the explicit capture that follows retains that same view once; page departure flushes a pending position and draft immediately.';
@@ -204,7 +284,7 @@ if(selectedCase){
   await savedElsewhere('Independent work on the same stage');await viewedElsewhere({activeView:'Workflow',activeStage:ownStage,drafts:noteDraft('Draft of the other writer on this stage')});
   const foreignCommitSameStage=await reloadEntry();
   // This tab commits, and the History refresh that writes its browser entry fails.
-  formNodes[1].value='Draft committed with this tab\'s own work';await ui.capturePersist();ui.storeOverride({...store,historyList:async()=>{throw Object.assign(new Error('Controlled committed History refresh failure'),{code:'CONTROLLED_HISTORY_REFRESH_FAILURE'});}});
+  formNodes[1].value='Draft committed with this tab\'s own work';await ui.capturePersist();ui.storeOverride({...store,readHistoryPage:async()=>{throw Object.assign(new Error('Controlled committed History refresh failure'),{code:'CONTROLLED_HISTORY_REFRESH_FAILURE'});}});
   const candidate=copy(ui.current());candidate.job.JOB_TITLE='Committed before its entry was written';await ui.save(candidate);ui.storeOverride(store);
   const unrecordedCommit=await reloadEntry();
   // Another tab saves only a view of the same work, with its own draft; the project head is unchanged.

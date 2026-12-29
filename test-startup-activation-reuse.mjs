@@ -31,7 +31,42 @@ export async function verifyStartupActivationReuse({source=fs.readFileSync('app-
  for(const mode of ['same-job-url','different-job-url']){
   const current=project('A'),target=project('B'),calls={read:[],refresh:[],combined:[],view:[],checkpoint:[],render:0},savedView={activeStage:1,activeView:'Workflow',drafts:{'#draft':{value:'retained draft'}},pendingMutation:null};
   const context=createVerifierRuntime({console,URL,setTimeout,clearTimeout,location:{href:'https://example.invalid/?project='+(mode==='same-job-url'?'A':'B')},history:{state:null},window:{addEventListener(){}},document:{addEventListener(){}},APPLICATION_SESSION_ID:'SYNTHETIC_STARTUP',current,projects:[current,target],schema:{STAGE_COUNT:30},historyState:{activeId:'CHECKPOINT'},displayedHistoryEntryId:null,operatorActionInFlight:null,historyRestoreController:null,restoringHistory:false,async refreshHistory(){},async restoreHistoryVersion(){throw Error('Unexpected restore');},selectSavedView:v=>v,render(){calls.render++;},applySavedView(v){assert.equal(v.drafts['#draft'].value,'retained draft');},captureView:()=>savedView,writeBrowserEntry(){},reportActionFailure:e=>{throw e;},projectStore:{async metaGet(){return {checkpoints:{A:'CHECKPOINT'}};},async readProject(id,options={}){calls.read.push(id);if(options.refreshProjection){calls.combined.push(id);calls.refresh.push(id);return id==='A'?current:target;}return id==='A'?current:target;},async refreshProjectProjection(id){calls.refresh.push(id);return target;},async readHistoryView(id){calls.view.push(id);return savedView;},async saveCheckpoint(id){calls.checkpoint.push(id);}},});
-  createVerifierRuntime.loadScript(context,extract('async function materializeProject(','function unloadInactiveProjects(')+extract('async function initializeHistoryNavigation(){','\nfunction syncStagePickerShell('));await context.initializeHistoryNavigation();const expected=mode==='same-job-url'?'A':'B';assert.equal(context.current.job.JOB_ID,expected);assert.deepEqual(calls.read,mode==='same-job-url'?[]:['B'],'STARTUP_REUSE_URL_READ_ORACLE');assert.deepEqual(calls.refresh,mode==='same-job-url'?[]:['B']);assert.deepEqual(calls.combined,mode==='same-job-url'?[]:['B'],'STARTUP_REUSE_URL_COMBINED_ORACLE');assert.deepEqual(calls.view,[expected]);assert.deepEqual(calls.checkpoint,[expected]);cases.push({caseId:mode,result:'PASS',reads:calls.read,refreshes:calls.refresh,combinedReads:calls.combined,savedViewRestored:true,sessionCheckpointRetained:true});
+  createVerifierRuntime.loadScript(context,extract('async function materializeProject(','function unloadInactiveProjects(')+extract('async function initializeHistoryNavigation(','\nfunction syncStagePickerShell('));await context.initializeHistoryNavigation();const expected=mode==='same-job-url'?'A':'B';assert.equal(context.current.job.JOB_ID,expected);assert.deepEqual(calls.read,mode==='same-job-url'?[]:['B'],'STARTUP_REUSE_URL_READ_ORACLE');assert.deepEqual(calls.refresh,mode==='same-job-url'?[]:['B']);assert.deepEqual(calls.combined,mode==='same-job-url'?[]:['B'],'STARTUP_REUSE_URL_COMBINED_ORACLE');assert.deepEqual(calls.view,[expected]);assert.deepEqual(calls.checkpoint,[expected]);cases.push({caseId:mode,result:'PASS',reads:calls.read,refreshes:calls.refresh,combinedReads:calls.combined,savedViewRestored:true,sessionCheckpointRetained:true});
+ }
+ // Drive the actual session writer, retained decoder and paged overview. The
+ // application gets the first capture from beginHistorySession, just as load()
+ // does. Only DOM presentation and counting of calls are supplied here.
+ if(!fault){
+  const r=projectStoreRuntime({storageWorker:false}),id='SESSION-REOPEN',session='OPEN-TAB';
+  let current=r.core.createBlankState(id);r.engine.ensureShape(current);r.engine.recalculate(current);
+  current=await r.store.writeProject(current,{expectedProjectRevision:0});
+  const view=r.copy({activeView:'Workflow',activeStage:1,scrollY:32});
+  await r.store.saveCheckpoint(id,{expectedProjectRevision:current.revision,view});
+  const starts=await r.store.beginHistorySession(session),checkpoint=starts[id],before=await r.store.historyList(id);
+  const observations={writes:0,reads:0,presented:[],entry:null};
+  let afterRead=null;
+  const context=createVerifierRuntime({console,URL,setTimeout,clearTimeout,location:{href:'https://example.invalid/'},history:{state:null},
+   window:{addEventListener(){}},document:{addEventListener(){}},APPLICATION_SESSION_ID:session,current,projects:[current],schema:{STAGE_COUNT:30},
+   displayedHistoryEntryId:null,operatorActionInFlight:null,historyRestoreController:null,restoringHistory:false,
+   historyState:null,async refreshHistory(){context.historyState=(await r.store.readHistoryPage(id,{sessionId:session})).overview;},
+   selectSavedView:v=>v,render(){},applySavedView:v=>observations.presented.push(v.scrollY),captureView:()=>view,
+   writeBrowserEntry(entry){observations.entry=entry;},reportActionFailure:error=>{throw error;},
+   projectStore:{metaGet:key=>r.store.metaGet(key),async readHistoryView(job){observations.reads++;const found=await r.store.readHistoryView(job);if(afterRead)await afterRead();return found;},
+    async saveCheckpoint(...args){observations.writes++;return r.store.saveCheckpoint(...args);}}});
+  createVerifierRuntime.loadScript(context,extract('async function initializeHistoryNavigation(','\nfunction syncStagePickerShell('));
+  await context.initializeHistoryNavigation(starts);
+  assert.deepEqual(observations,{writes:0,reads:1,presented:[32,32],entry:checkpoint},'STARTUP_ALREADY_CAPTURED_SESSION_ORACLE');
+  assert.deepEqual(await r.store.historyList(id),before,'STARTUP_SESSION_HISTORY_UNCHANGED_ORACLE');
+  await context.initializeHistoryNavigation({[id]:'obsolete'});
+  assert.equal(observations.writes,1,'STARTUP_MISSING_SESSION_CAPTURE_FALLBACK_ORACLE');
+  afterRead=()=>r.store.saveCheckpoint(id,{expectedProjectRevision:current.revision,view:r.copy({...view,scrollY:64})});
+  await context.initializeHistoryNavigation(starts);
+  assert.equal(observations.writes,2,'STARTUP_MOVED_SESSION_HEAD_FALLBACK_ORACLE');afterRead=null;
+  assert.equal((await r.store.readHistoryView(id)).scrollY,64);assert.equal((await r.store.historyList(id)).sessions[session].checkpointId,checkpoint);
+  const last=(await r.store.historyList(id)).activeId,rows=r.rows.get('meta'),key='recovery:'+id+':snapshot:'+last,row=rows.get(key);
+  rows.set(key,{...row,value:{...row.value,blob:new Blob(['broken snapshot'])}});
+  await assert.rejects(()=>context.initializeHistoryNavigation(starts),/History is available|checkpoint|snapshot|integrity|saved|establish/i,'STARTUP_SESSION_VERIFIES_RETAINED_BYTES_ORACLE');
+  assert.equal(observations.writes,2);rows.set(key,row);
  }
  return {caseId:'STARTUP_ACTIVATION_REUSE',result:'PASS',appSha256:createHash('sha256').update(source).digest('hex'),cases,actualBrowser:false,storeSchedulingDoubles:true};
 }
@@ -64,8 +99,8 @@ export async function verifyLegacy5ProjectionActivation({sourceOverrides={},fixt
  const quarantinedIdentity=async(r,expected)=>{assert.equal(r.rows.get('projects').has(fixture.jobId),false,'PROJECTION7_DAMAGED_SOURCE_NOT_ACTIVE_ORACLE');const entries=await r.store.listQuarantinedProjects(),entry=entries.find(row=>row.jobId===fixture.jobId);assert(entry,'PROJECTION7_EXACT_QUARANTINE_ENTRY_ORACLE');const saved=await r.store.metaGet(entry.key);assert.equal(saved.schema,'closed-loop-quarantine/1');assert.deepEqual(await encodeIdentity(saved.row),expected,'PROJECTION7_EXACT_QUARANTINED_SOURCE_ORACLE');await retained(r);};
  const add=(caseId,detail={})=>cases.push({caseId,status:'PASS',...detail});
  const r=await make(),schema=r.runtime.closedLoopWorkflowSchema,source=sourceProject(r),originalStored=r.copy(r.rows.get('projects').get(fixture.jobId));
- assert.equal(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id,'closed-loop-derivation/project-current-projection/19','PROJECTION7_DISTINCT_VERSION_BOUNDARY_ORACLE');
- assert.equal(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.version,19,'PROJECTION7_DISTINCT_VERSION_BOUNDARY_ORACLE');
+ assert.equal(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.id,'closed-loop-derivation/project-current-projection/21','PROJECTION7_DISTINCT_VERSION_BOUNDARY_ORACLE');
+ assert.equal(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT.version,21,'PROJECTION7_DISTINCT_VERSION_BOUNDARY_ORACLE');
  assert.equal(schema.PROJECT_SCHEMA,fixture.projectSchema,'PROJECTION7_PROJECT_SCHEMA_UNCHANGED_ORACLE');
  for(const [key,definition]of Object.entries(fixture.legacyDefinitions)){
   assert.equal(JSON.stringify(schema[key]),definition,'PROJECTION7_IMMUTABLE_LEGACY_DEFINITION_ORACLE: '+key);
@@ -80,11 +115,11 @@ export async function verifyLegacy5ProjectionActivation({sourceOverrides={},fixt
  const current=await r.store.readProject(fixture.jobId);
  assert.equal(current.revision,source.revision+1,'PROJECTION7_FRESH_REVISION_ORACLE');
  assert.notEqual(current.projectSha256,source.projectSha256,'PROJECTION7_FRESH_PROJECT_SHA_ORACLE');
- assert.equal(current.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/19','PROJECTION7_ACTUAL_READ_ACTIVATION_ORACLE');
+ assert.equal(current.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/21','PROJECTION7_ACTUAL_READ_ACTIVATION_ORACLE');
  assert.equal(r.store.validateProjectIntegrity(current).valid,true,'PROJECTION7_CURRENT_RECEIPT_AND_INTEGRITY_ORACLE');
- assert.equal(current.projectData.applicationProjection.receipt.derivationVersion,19);assert.equal(current.projectData.applicationProjection.receipt.registryEntrySha256,r.runtime.closedLoopHash.sha256Value(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT),'PROJECTION7_CURRENT_REGISTRY_RECEIPT_ORACLE');assert.notEqual(current.projectData.applicationProjection.observedAt,source.projectData.applicationProjection.observedAt,'PROJECTION7_FRESH_OBSERVATION_ORACLE');
+ assert.equal(current.projectData.applicationProjection.receipt.derivationVersion,21);assert.equal(current.projectData.applicationProjection.receipt.registryEntrySha256,r.runtime.closedLoopHash.sha256Value(schema.PROJECT_PROJECTION_DERIVATION_CONTRACT),'PROJECTION7_CURRENT_REGISTRY_RECEIPT_ORACLE');assert.notEqual(current.projectData.applicationProjection.observedAt,source.projectData.applicationProjection.observedAt,'PROJECTION7_FRESH_OBSERVATION_ORACLE');
  const activations=current.projectData.history.filter(row=>row.type==='APPLICATION_PROJECTION_DERIVATION_ACTIVATED');assert.equal(activations.length,1,'PROJECTION7_SINGLE_ACTIVATION_ORACLE');
- assert.equal(activations[0].previousDerivationId,'closed-loop-derivation/project-current-projection/5');assert.equal(activations[0].derivationId,'closed-loop-derivation/project-current-projection/19');assert.equal(activations[0].sourceProjectSha256,source.projectSha256);assert.equal(activations[0].historicalProvenanceClaimed,false);
+ assert.equal(activations[0].previousDerivationId,'closed-loop-derivation/project-current-projection/5');assert.equal(activations[0].derivationId,'closed-loop-derivation/project-current-projection/21');assert.equal(activations[0].sourceProjectSha256,source.projectSha256);assert.equal(activations[0].historicalProvenanceClaimed,false);
  add('legacy5-to15-actual-atomic-read-activation',{oldRevision:source.revision,currentRevision:current.revision,sourceProjectSha256:source.projectSha256,currentProjectSha256:current.projectSha256});
  await retained(r);assert.deepEqual(await encodeIdentity(originalStored),sourceIdentity,'PROJECTION7_ISOLATED_ORIGINAL_SOURCE_ORACLE');
  const history=await r.store.historyList(fixture.jobId);assert(Array.isArray(history.entries),'PROJECTION7_HISTORY_LIST_OBJECT_ENTRIES_ORACLE');assert(history.entries.some(row=>row.projectSha256===source.projectSha256),'PROJECTION7_ORIGINAL_HISTORY_ENTRY_ORACLE');
@@ -109,7 +144,7 @@ export async function verifyLegacy5ProjectionActivation({sourceOverrides={},fixt
  for(const phase of ['before-project-transaction','before-transaction-commit']){
   const failed=await make(),before=await rowsIdentity(failed);failed.runtime.__closedLoopStorageFault=phase;
   await assert.rejects(()=>failed.store.readProject(fixture.jobId),error=>error.code==='INJECTED_STORAGE_FAILURE','PROJECTION7_ATOMIC_FAILURE_ORACLE: '+phase);assert.equal(await rowsIdentity(failed),before,'PROJECTION7_ABORT_ALL_ROWS_UNCHANGED_ORACLE: '+phase);await retained(failed);delete failed.runtime.__closedLoopStorageFault;
-  const recovered=await failed.store.readProject(fixture.jobId);assert.equal(recovered.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/19');assert.equal(failed.store.validateProjectIntegrity(recovered).valid,true);add('legacy5-activation-'+phase+'-abort-and-retry',{phase,code:'INJECTED_STORAGE_FAILURE',allRowsPreserved:true,retryActivated15:true});
+  const recovered=await failed.store.readProject(fixture.jobId);assert.equal(recovered.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/21');assert.equal(failed.store.validateProjectIntegrity(recovered).valid,true);add('legacy5-activation-'+phase+'-abort-and-retry',{phase,code:'INJECTED_STORAGE_FAILURE',allRowsPreserved:true,retryActivated15:true});
  }
  {
   const expectedConcurrentIdentity=await rowsIdentity({rows:new Map(fixture.concurrent.rows.map(store=>[store.store,new Map(store.entries.map(entry=>[entry.key,decode(entry.row)]))]))});
@@ -117,7 +152,7 @@ export async function verifyLegacy5ProjectionActivation({sourceOverrides={},fixt
   raced.runtime.openStorageTransaction=async(names,mode)=>{if(!injected&&mode==='readwrite'&&(Array.isArray(names)?names:[names]).includes('projects')){install(raced,fixture.concurrent.rows);injected=true;}return open(names,mode);};
   await assert.rejects(()=>raced.store.readProject(fixture.jobId),error=>error.code==='STALE_PROJECT_REVISION','PROJECTION7_ACTIVATION_CONCURRENT_CAS_ORACLE');assert.equal(injected,true);assert.equal(await rowsIdentity(raced),expectedConcurrentIdentity,'PROJECTION7_CONCURRENT_ALL_LAST_VALID_ROWS_ORACLE');
   const row=raced.rows.get('projects').get(fixture.jobId);assert.equal(row.revision,fixture.concurrent.revision);assert.equal(row.projectSha256,fixture.concurrent.projectSha256);assert.equal(raced.engine.validateLegacyApplicationProjection(sourceProject(raced)).valid,true,'PROJECTION7_CONCURRENT_LAST_VALID_LEGACY_SOURCE_ORACLE');await retained(raced);
-  const retry=await raced.store.readProject(fixture.jobId);assert.equal(retry.revision,fixture.concurrent.revision+1);assert.equal(retry.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/19');assert.equal(raced.store.validateProjectIntegrity(retry).valid,true);add('legacy5-activation-concurrent-cas-rejected-and-current-source-retried',{code:'STALE_PROJECT_REVISION',lastValidConcurrentSha256:fixture.concurrent.projectSha256,retryRevision:retry.revision});
+  const retry=await raced.store.readProject(fixture.jobId);assert.equal(retry.revision,fixture.concurrent.revision+1);assert.equal(retry.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/21');assert.equal(raced.store.validateProjectIntegrity(retry).valid,true);add('legacy5-activation-concurrent-cas-rejected-and-current-source-retried',{code:'STALE_PROJECT_REVISION',lastValidConcurrentSha256:fixture.concurrent.projectSha256,retryRevision:retry.revision});
  }
  return {projection5Activation15:'PASS',cases,fixtureSha256:digest(bytes),fixtureByteSize:bytes.length,generationSourceSha256:fixture.generationSourceSha256,synthetic:true,actualBrowser:false,nativeIndexedDB:false,transactionAdapter:true,wholeClauseProof:false,elapsedMs:performance.now()-start,boundary:'Actual production read/receipt validation/atomic activation/history and write CAS through Node Map transaction adapter. Retained /1–4 definitions/registry unchanged; only an actual /5 receipt is executed. Fixture was generated by guarded old production create/save; no gate or receipt renaming.'};
 }
@@ -228,14 +263,14 @@ r.rows.get('projects').set(stored.job.JOB_ID, {
 
 const activated = await r.store.readProject(stored.job.JOB_ID);
 assert.equal(activated.revision, expected.sourceRevision + 1, 'STAGE19_PROJECTION7_ACTIVATION_REVISION');
-assert.equal(activated.projectData.applicationProjection.receipt.derivationId, 'closed-loop-derivation/project-current-projection/19');
+assert.equal(activated.projectData.applicationProjection.receipt.derivationId, 'closed-loop-derivation/project-current-projection/21');
 assert.equal(r.store.validateProjectIntegrity(activated).valid, true, 'STAGE19_PROJECTION7_ACTIVATION_INTEGRITY');
 const activationEvents = activated.projectData.history.filter(row => row.type === 'APPLICATION_PROJECTION_DERIVATION_ACTIVATED');
 assert.equal(activationEvents.length, sourceHistory.filter(row => row.type === 'APPLICATION_PROJECTION_DERIVATION_ACTIVATED').length + 1);
 const activation = activationEvents.at(-1);
 assert.equal(activation.sourceProjectSha256, sourceProjectSha256);
 assert.equal(activation.previousDerivationId, 'closed-loop-derivation/project-current-projection/3');
-assert.equal(activation.derivationId, 'closed-loop-derivation/project-current-projection/19');
+assert.equal(activation.derivationId, 'closed-loop-derivation/project-current-projection/21');
 assert.deepEqual(plain(activated.projectData.history.slice(0, sourceHistory.length)), sourceHistory, 'STAGE19_SOURCE_HISTORY_PREFIX_PRESERVED');
 assert.deepEqual(retainedCohort(activated), sourceCohort, 'STAGE19_ACTIVATION_PRESERVES_COHORT');
 assert.equal(await mapIdentity('artifacts'), sourceArtifactRowsSha256, 'STAGE19_ACTIVATION_PRESERVES_ARTIFACT_BYTES');
@@ -273,7 +308,7 @@ assert.equal(convergenceImpact.stage, 18);
 const saved = await r.store.writeProject(convergenceDraft, {expectedProjectRevision: activated.revision, expectedStateSha256: activated.projectSha256, mutationConfirmation: convergenceImpact});
 const reloaded = await r.store.readProject(saved.job.JOB_ID);
 assert.equal(r.store.validateProjectIntegrity(reloaded).valid, true);
-assert.equal(reloaded.projectData.applicationProjection.receipt.derivationId, 'closed-loop-derivation/project-current-projection/19');
+assert.equal(reloaded.projectData.applicationProjection.receipt.derivationId, 'closed-loop-derivation/project-current-projection/21');
 assert.equal(e.gate(17, reloaded).complete, true);
 assert.equal(e.gate(18, reloaded).complete, true);
 const activeConvergences = e.records(reloaded, 'convergenceRecords').filter(row => row.active !== false && !row.invalidatedBy);

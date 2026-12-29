@@ -10,6 +10,10 @@ const source=fs.readFileSync('project-store.js','utf8');
 const start=source.indexOf('async function readPackageJson('),end=source.indexOf('\nasync function base64BlobToBlob(',start);
 assert.ok(start>=0&&end>start);
 const parser=source.slice(start,end);
+const helperStart=source.indexOf('function createBlobAccumulator(){'),helperEnd=source.indexOf('// Decode the unchanged JSON package',helperStart);
+assert.equal(source.split('function createBlobAccumulator(){').length,2,'BACKUP_PARSER_HELPER_START_ORACLE');
+assert.ok(helperStart>=0&&helperEnd>helperStart&&helperEnd<start,'BACKUP_PARSER_HELPER_END_ORACLE');
+const helpers=source.slice(helperStart,helperEnd);
 function runtime(fault=null){
  let implementation=parser;
  if(fault){assert.ok(implementation.includes(fault.before),'Implementation fault anchor must exist');implementation=implementation.replace(fault.before,fault.after);}
@@ -22,7 +26,7 @@ function runtime(fault=null){
  // Load its real production dependencies in their normal browser order.
  for(const file of ['workbook.js','hash.js','workflow-schema.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context,{filename:file});
  vm.runInContext('globalThis.hash=closedLoopHash;',context);
- vm.runInContext(implementation+'\nglobalThis.decode=readPackageJson;',context);
+ vm.runInContext(helpers+'\n'+implementation+'\nglobalThis.decode=readPackageJson;',context);
  return context;
 }
 const compressed=text=>new Blob([gzipSync(Buffer.from(text,'utf8'))]);
@@ -93,7 +97,7 @@ note('Fixed metadata byte budget, exact overflow continuation and malformed/inva
 const unboundedMetadata=observeNativeReads(runtime({before:'if(metadataText&&expandedBytes>METADATA_PARSE_BYTE_LIMIT)',after:'if(false)'}));
 await unboundedMetadata.decode(compressed(oversizeText),{spoolArtifacts:false});
 assert.ok(Math.max(...unboundedMetadata.nativeParseBytes)>metadataByteLimit,'Removed metadata byte bound must be detected by the same buffer oracle');
-const repeatedMetadata=runtime({before:'let metadataText=spoolArtifacts||capturePackageExtensions?null:[];',after:'let metadataText=null;'});
+const repeatedMetadata=runtime({before:'let metadataText=spoolArtifacts||capturePackageExtensions||spoolCiphertext?null:[];',after:'let metadataText=null;'});
 await repeatedMetadata.decode(compressed(metadataText),{spoolArtifacts:false});
 assert.ok(repeatedMetadata.parserSteps>=metadataStepBound,'Repeated metadata scanning fault must violate the same cost oracle');
 note('Targeted repeated-metadata-work and removed-buffer-bound faults are detected without weakening byte or format checks');

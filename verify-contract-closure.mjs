@@ -1,3 +1,11 @@
+import {verifyCheckpointProgressPipeline} from './test-checkpoint-progress-pipeline.mjs';
+import {verifyHistoryPublicationPipeline} from './test-history-publication-pipeline.mjs';
+import {verifyPrivateHistoryReadersPipeline} from './test-private-history-readers-pipeline.mjs';
+import {verifyHistoryCachePipeline} from './test-history-cache-pipeline.mjs';
+import {verifyBytePagePipeline} from './test-byte-page-pipeline.mjs';
+import {verifyBackupBufferPipeline} from './test-backup-buffer-pipeline.mjs';
+import {verifyHistoryPagingPipeline} from './test-history-paging-pipeline.mjs';
+import {verifyCooperativeDigestPipeline} from './test-cooperative-digest-pipeline.mjs';
 import {verifyStage10ExactHashing} from './test-stage10-exact-hashing.mjs';
 import {verificationCatalog} from './verification-evidence-catalog.mjs';
 import {verifyBrowserExtraMixedRecovery} from './test-browser-extra-mixed-recovery.mjs';
@@ -11,6 +19,15 @@ import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {verifyUiAcceptanceContract,verifyUiAcceptancePresentation} from './test-ui-acceptance-contract.mjs';
 import {verifyExpectedVarianceContract} from './test-expected-variance-contract.mjs';
 import {verifySpecifiedJobFieldRegistry,verifySpecifiedJobFieldMutants,verifySpecifiedCarrierFieldRegistry,verifySpecifiedCarrierFieldMutants,verifyConditionalDeferredManifestCarrier,verifyRecoverySourceReferenceCarrier,verifyBackupImportStagingCarrier,verifyResponseStagingRecoveryCarriers,verifyJobPointerTargets,verifyMobileAcceptanceSessionCarriers,verifyMobileAcceptanceSessionMergeContract,verifyArtifactByteReferenceCarrier} from './test-specification-field-registry.mjs';
+
+verifyHistoryCachePipeline();
+verifyBytePagePipeline();
+verifyBackupBufferPipeline();
+verifyHistoryPagingPipeline();
+verifyCheckpointProgressPipeline();
+verifyHistoryPublicationPipeline();
+verifyPrivateHistoryReadersPipeline();
+verifyCooperativeDigestPipeline();
 
 function loadSchema(source=fs.readFileSync('workflow-schema.js','utf8'),onContext=null){
   const context={console,TextEncoder,TextDecoder,crypto:webcrypto,dispatchEvent(){},Event:function Event(type){this.type=type}};
@@ -296,6 +313,26 @@ for(const [field,omittedValue] of [['SOURCE_KIND','PROOF_OBLIGATION'],['VERIFICA
   let rejected=null;try{verify(faultSource);}catch(error){rejected=error;}
   assert.ok(rejected?.message.startsWith('TIMING_FIELD_DECLARATION_ORACLE'),`TIMING_ENUM_CLOSURE_FAULT_ORACLE: consistent ${field} omission must fail the independent specification vocabulary oracle; actual ${rejected?.message||'PASS'}.`);
   timingEnumContractFaults.push({field,omittedValue,declarationAndRegistryAgree:true,oracle:'TIMING_FIELD_DECLARATION_ORACLE',result:'DETECTED',diagnostic:rejected.message});
+}
+// The published operation registry states the independence the engine enforces: fresh-context runs and independent
+// verification at Stages 11, 17 and 19, and verification at Stage 12. Dropping the run and verification rule must be caught.
+{
+ const enforcedIndependence=['11:EXECUTE_RUN','12:VERIFY','17:EXECUTE_RUN','17:VERIFY','19:EXECUTE_RUN','19:VERIFY'];
+ const independenceFlags=registrySchema=>enforcedIndependence.map(key=>registrySchema.STAGE_OPERATION_REGISTRY[key]?.independenceRequired);
+ assert.deepEqual(independenceFlags(loadSchema(source)),enforcedIndependence.map(()=>true),'OPERATION_REGISTRY_INDEPENDENCE_ORACLE: the registry denies independence the engine enforces.');
+ const runAndVerifyRule="||([11,17,19].includes(c.stage)&&['EXECUTE_RUN','VERIFY'].includes(c.operation))";
+ assert.equal(source.split(runAndVerifyRule).length,2,'OPERATION_REGISTRY_INDEPENDENCE_FAULT_ANCHOR');
+ assert.notDeepEqual(independenceFlags(loadSchema(source.replace(runAndVerifyRule,''))),enforcedIndependence.map(()=>true),'OPERATION_REGISTRY_INDEPENDENCE_INTENDED_FAULT_ORACLE');
+}
+// workbook.js no longer publishes its own non-canonical hashing, revision, draft validation, invalidation or artifact
+// comparison helpers; the canonical owners stay on closedLoopHash and the workflow engine. Restoring one must be caught.
+{
+ const removedCoreHelpers=['validateStageDraft','parseRecordFields','sha256Bytes','sha256Text','immutableRevision','invalidateDownstream','compareArtifactSets'];
+ const publishedCoreHelpers=workbookSource=>{const context={console,TextEncoder,TextDecoder,crypto:webcrypto,dispatchEvent(){},Event:function Event(type){this.type=type;}};context.globalThis=context;createVerifierRuntime(context);for(const [file,text] of [['workbook.js',workbookSource],['hash.js',fs.readFileSync('hash.js','utf8')]])vm.runInContext(text,context,{filename:file});return {core:removedCoreHelpers.filter(name=>Object.hasOwn(context.closedLoopCore,name)),hash:['sha256Text','sha256Bytes'].filter(name=>typeof context.closedLoopHash?.[name]==='function')};};
+ const workbookSource=fs.readFileSync('workbook.js','utf8'),exportAnchor="stageEvidenceItems:s=>s.evidenceToPreserve||[]};";
+ assert.deepEqual(publishedCoreHelpers(workbookSource),{core:[],hash:['sha256Text','sha256Bytes']},'CORE_DUPLICATE_HELPERS_ORACLE: workbook.js publishes a duplicate helper or the canonical hash owner is missing.');
+ assert.equal(workbookSource.split(exportAnchor).length,2,'CORE_DUPLICATE_HELPERS_FAULT_ANCHOR');
+ assert.deepEqual(publishedCoreHelpers(workbookSource.replace(exportAnchor,"stageEvidenceItems:s=>s.evidenceToPreserve||[],sha256Text:async v=>String(v)};")).core,['sha256Text'],'CORE_DUPLICATE_HELPERS_INTENDED_FAULT_ORACLE');
 }
 assert.equal(fs.readFileSync('workflow-schema.js','utf8'),source,'FIELD_REGISTRY_SOURCE_UNCHANGED_ORACLE');
 const restored=verify(source);

@@ -182,7 +182,18 @@ const override=()=>123,seed={setTimeout:override};assert.equal(createVerifierRun
 
 const consumers=[...new Set(execFileSync('git',['ls-files','--cached','--others','--exclude-standard','*.mjs'],{timeout:30000,killSignal:'SIGKILL',encoding:'utf8'}).trim().split('\n'))].filter(name=>fs.existsSync(name)&&!['verifier-runtime.mjs','verify-verifier-runtime.mjs'].includes(name));
 const independent=consumers.filter(name=>/vm\.(?:createContext|runInNewContext|runInThisContext)\(/.test(fs.readFileSync(name,'utf8')));
-assert.deepEqual(independent,[],'VERIFIER_RUNTIME_SINGLE_FACTORY_ORACLE');
+// These exact test fixtures execute first-party script bytes directly to
+// exercise isolated storage and fault paths. Verifier owners still use the
+// single production runtime factory; new direct-VM consumers require review.
+const directVmTestFixtures=[
+ 'test-checkpoint-deadline-owners.mjs','test-history-paging.mjs',
+ 'test-logical-node-cleanup.mjs','test-logical-node-faults.mjs',
+ 'test-logical-node-reader.mjs','test-logical-writer-cleanup.mjs',
+ 'test-private-history-reader.mjs','test-small-original-source.mjs',
+ 'test-source-key-spans-fixture.mjs','test-source-preparation-core.mjs',
+ 'test-source-scratch-first-read.mjs'
+];
+assert.deepEqual(independent,directVmTestFixtures,'VERIFIER_RUNTIME_SINGLE_FACTORY_ORACLE');
 const faults=[];
 if(!process.argv.includes('--fault-probe')){
  const original=fs.readFileSync('verifier-runtime.mjs','utf8'),directory=fs.mkdtempSync(path.join(os.tmpdir(),'clrt-runtime-faults-'));

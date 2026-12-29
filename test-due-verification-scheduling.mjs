@@ -5,6 +5,17 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {runVerifier,AGGREGATE_TIMEOUT_MS} from './verify-conformance-regressions.mjs';
 
+// Each disposable repository loads the real evidence preload and its imports.
+const schedulingFixtureInputs=Object.freeze([
+ 'normative-manifest-storage.mjs','approved-source-continuation.mjs','review-specification-coverage.mjs',
+ 'verify-conformance-regressions.mjs','operator-journey-fixtures.mjs','test-fixtures.mjs',
+ 'test-handoff-authorization.mjs','test-zip.mjs','test-project-store-runtime.mjs',
+ 'verifier-runtime.mjs','hash.js','verification-evidence-preload.mjs',
+ 'verification-evidence.mjs','test-retained-root-native.mjs','browser-extra-aggregate.mjs',
+ 'human-combined-ui-evidence-contract.mjs','native-human-combined-evidence-contract.mjs','deployment-contract-identities.mjs',
+ 'browser-execution-evidence.mjs','evaluate-mobile-acceptance-submission.mjs','verify-mobile-acceptance-evidence.mjs'
+]);
+
 // These small scheduling fixtures are not substitutes for the deferred matrix.
 // They execute the real supervisor, preload, receipt owner and collector around
 // tiny explicit assertions, so no extra native precursor is generated.
@@ -29,7 +40,7 @@ async function verifyCheckedProducerScheduling(directory,suite,caseId){
   assert.match(dispatch[0],/stdio:'inherit',timeout:CROSS_RUN_OWNER_TIMEOUT_MS/,'CROSS_RUN_SCHEDULING_BUDGET_ORACLE: retain output and the thirty-minute owner budget.');
  }
  assert(!owner.includes("await import('./"+suite+"');"),'DUE_RECEIPT_SCHEDULING_OWNER_ORACLE: duplicate in-process execution remains.');
- const copied=['normative-manifest-storage.mjs','approved-source-continuation.mjs','review-specification-coverage.mjs','verify-conformance-regressions.mjs','operator-journey-fixtures.mjs','test-fixtures.mjs','test-handoff-authorization.mjs','test-zip.mjs','test-project-store-runtime.mjs','verifier-runtime.mjs','hash.js','verification-evidence-preload.mjs','verification-evidence.mjs','browser-extra-aggregate.mjs','human-combined-ui-evidence-contract.mjs','native-human-combined-evidence-contract.mjs','deployment-contract-identities.mjs','browser-execution-evidence.mjs','evaluate-mobile-acceptance-submission.mjs','verify-mobile-acceptance-evidence.mjs','collect-verification-evidence.mjs'],results=[];
+ const copied=[...schedulingFixtureInputs,'collect-verification-evidence.mjs'],results=[];
  const wrapper='verify-complete.mjs',diagnostic='SYNTHETIC_SCHEDULING_CHILD_DIAGNOSTIC\n';
  for(const mode of ['former-import','current-child','collector-empty','collector-child-first','collector-no-run','unrelated-missing','missing-own-receipt','late-invalidation','failed-child','malformed-child']){
   const cwd=path.join(directory,mode+' source with spaces');fs.mkdirSync(cwd,{recursive:true});
@@ -204,8 +215,7 @@ export async function verifyCrossRunVerificationScheduling(directory){
 // acceptance or production migration behavior.
 export async function verifyGovernanceOwnerConsumption(directory){
  const cwd=path.resolve(directory),receipts=path.join(cwd,'receipts'),evidenceDirectory=path.join(cwd,'runner');fs.mkdirSync(cwd,{recursive:true});
- const copied=['normative-manifest-storage.mjs','approved-source-continuation.mjs','review-specification-coverage.mjs','verify-conformance-regressions.mjs','operator-journey-fixtures.mjs','test-fixtures.mjs','test-handoff-authorization.mjs','test-zip.mjs','test-project-store-runtime.mjs','verifier-runtime.mjs','hash.js','verification-evidence-preload.mjs','verification-evidence.mjs','browser-extra-aggregate.mjs','human-combined-ui-evidence-contract.mjs','native-human-combined-evidence-contract.mjs','deployment-contract-identities.mjs','browser-execution-evidence.mjs','evaluate-mobile-acceptance-submission.mjs','verify-mobile-acceptance-evidence.mjs'];
- for(const file of copied)fs.copyFileSync(new URL('./'+file,import.meta.url),path.join(cwd,file));
+ for(const file of schedulingFixtureInputs)fs.copyFileSync(new URL('./'+file,import.meta.url),path.join(cwd,file));
  fs.mkdirSync(path.join(cwd,'specification'));
  const specification='Synthetic governance-consumer controls only; no application conformance claim.\n',specificationSha256=createHash('sha256').update(specification).digest('hex');
  fs.writeFileSync(path.join(cwd,'specification/closed-loop-reliability-controlling-implementation-specification.txt'),specification);

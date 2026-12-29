@@ -3,7 +3,7 @@ import http from 'node:http';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
-const runtimeFiles=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'];
+const runtimeFiles=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'];
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const expectedCases=['writeProject:valid-append','writeAll:valid-append','writeProject:valid-new-superseding-definition','writeProject:rewrite-prior-definition','writeProject:delete-prior-definition','writeAll:rewrite-prior-definition','writeAll:delete-prior-definition','writeProject:stale-valid-append','writeProject:abort-during-history-write','writeAll:stale-valid-append','writeAll:abort-during-history-write','readProject:fresh-document-cold-read'];
 export function assertAppendOnlyNativeReport(report){
