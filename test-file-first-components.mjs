@@ -6,7 +6,9 @@ export const FILE_FIRST_COMPONENT_BOUNDARY='\n__CLOSED_LOOP_FILE_FIRST_COMPONENT
 // together, then recovery and lifecycle individually. Real handoff and
 // lifecycle fixtures each take over 30s on the local release machine.
 // Each fault matrix opts in to its own serial allocation by name.
-const matrixComponentTimeouts=Object.freeze([30000,120000,120000,30000]);
+// Keep the same five-minute serial allocation. Handoff and core each
+// need a full minute under load. Recovery and lifecycle retain 90s each.
+const matrixComponentTimeouts=Object.freeze([60000,90000,90000,60000]);
 const componentPolicies=Object.freeze({
  default:Object.freeze({workers:4,exclusiveLifecycle:false,timeouts:Object.freeze([30000,30000,30000,30000])}),
  ingestion:Object.freeze({workers:2,exclusiveLifecycle:true,timeouts:Object.freeze([60000,60000,60000,60000])}),

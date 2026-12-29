@@ -177,7 +177,7 @@ for(let i=0;i<changes;i++){
  const next=copy(p);next.job.JOB_TITLE='Retained human correction '+i;
  engine.recordHumanInputVersion(next,['JOB_TITLE'],'SYNTHETIC_VERIFIER');engine.recalculate(next);
  try{p=await store.writeProject(next,{expectedProjectRevision:p.revision});}
- catch(error){console.error(JSON.stringify({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'FAIL',sourceSha256:createHash('sha256').update(source).digest('hex'),completedChanges:i,expectedChanges:changes,errorCode:error.code,history:await store.historyList(p.job.JOB_ID)}));assert.fail('HISTORY_CANONICAL_CAPACITY_ORACLE: retained complete versions exhausted the bounded history budget before valid progression finished: '+error.code);}
+ catch(error){console.error(JSON.stringify({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'FAIL',sourceSha256:createHash('sha256').update(source).digest('hex'),completedChanges:i,expectedChanges:changes,errorCode:error.code,history:await store.historyList(p.job.JOB_ID)}));assert.fail('HISTORY_CANONICAL_PROGRESSION_ORACLE: valid checkpoint write failed before measuring the snapshot budget: '+error.code);}
  versions.push({id:(await store.historyList(p.job.JOB_ID)).activeId,project:copy(p)});
 }
 // Recovery's completed-stage checks must not multiply projection/hash work by
@@ -301,7 +301,9 @@ delete r.runtime.__historyAdjudication;
 cases.push({caseId:'HISTORY-RECALCULATION-CUSTOM-CALLBACKS',result:'PASS',changedPayloadRead:true,customContinuationAdjudications:customAdjudications});
 const history=await store.historyList(p.job.JOB_ID);
 assert.equal(history.retainedFileBytes,Object.values((await store.metaGet('recovery:'+p.job.JOB_ID)).files).reduce((n,file)=>n+file.byteSize,0),'The retained file accounting must match distinct file bytes.');
-assert.ok(history.compressedProjectBytes<=capacity,'Canonical sharing must stay within the measured snapshot budget.');
+// Only a measured budget overrun should identify duplicate canonical content.
+assert.ok(Number.isSafeInteger(history.compressedProjectBytes)&&history.compressedProjectBytes>0,'HISTORY_CANONICAL_MEASUREMENT_ORACLE: expected a positive snapshot byte count.');
+assert.ok(history.compressedProjectBytes<=capacity,'HISTORY_CANONICAL_CAPACITY_ORACLE: canonical sharing used '+history.compressedProjectBytes+' snapshot bytes, exceeding the '+capacity+' byte budget.');
 cases.push({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'PASS',changes,checkpoints:history.entries.length,compressedProjectBytes:history.compressedProjectBytes,retainedFileBytes:history.retainedFileBytes});
 for(const point of versions){const restored=await store.restoreCheckpoint(p.job.JOB_ID,point.id,{expectedProjectRevision:p.revision});p=restored.project;assert.deepEqual(p.job,point.project.job);assert.deepEqual(p.projectData,point.project.projectData);}
 cases.push({caseId:'HISTORY-CANONICAL-EXACT-RESTORATION',result:'PASS',versions:versions.length});
