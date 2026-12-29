@@ -10,10 +10,10 @@ const STORE_BUILD_ID=(STORE_SCRIPT_URL?new URL(STORE_SCRIPT_URL).searchParams.ge
 // The window and its storage worker are one writer. A delayed notification of
 // that writer's own verified commit must not revoke its receiving-side proof.
 const STORE_CONTEXT_ID=(STORE_WORKER?new URLSearchParams(globalThis.location.search).get('storeContext'):null)||crypto.randomUUID();
-if(STORE_WORKER){const query=globalThis.location.search;importScripts(...['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'].map(file=>file+query));}
+if(STORE_WORKER){const query=globalThis.location.search;importScripts(...['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js'].map(file=>file+query));}
 
 const DB_NAME='closed-loop-reliability';
-const DB_VERSION=3;
+const DB_VERSION=4;
 const PROJECTS='projects';
 const ARTIFACTS='artifacts';
 const META='meta';
@@ -297,10 +297,13 @@ const fault=phase=>{const configured=globalThis.__closedLoopStorageFault;if(conf
 // These are native I/O deadlines, not the delayed UI indicator threshold.
 const STORAGE_IO_TIMEOUT_MS=30000;
 const STORAGE_WORKER_TIMEOUT_MS=600000;
+// A checkpoint verifies dependencies serially inside one atomic transaction.
+// Bound time without completed verification progress; native I/O stays bounded.
+const STORAGE_CHECKPOINT_TIMEOUT_MS=120000;
 // Deadline provenance is private and transaction-specific. Error code strings are public diagnostics,
 // so they cannot prove that this exact transaction was already aborted by storageEvent.
 const storageDeadlineTransactions=new WeakMap();
-function storageEvent(kind,subscribe,transaction=null){
+function storageEvent(kind,subscribe,transaction=null,timeoutMs=STORAGE_IO_TIMEOUT_MS){
   return new Promise((resolve,reject)=>{
     let settled=false;
     const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
@@ -308,10 +311,10 @@ function storageEvent(kind,subscribe,transaction=null){
       if(settled)return;
       // Aborting one transaction does not prove that every earlier operation
       // in the operator action was rolled back. Require read-back recovery.
-      const error=Object.assign(new Error(`Storage ${kind.toLowerCase()} did not return within ${STORAGE_IO_TIMEOUT_MS} ms. Reload and verify the saved project before retrying.`),{code:`STORAGE_${kind}_TIMEOUT`,existingProjectsUnchanged:false});
+      const error=Object.assign(new Error(`Storage ${kind.toLowerCase()} did not return within ${timeoutMs} ms. Reload and verify the saved project before retrying.`),{code:`STORAGE_${kind}_TIMEOUT`,existingProjectsUnchanged:false});
       if(transaction)storageDeadlineTransactions.set(error,transaction);
       finish(error);try{transaction?.abort();}catch{/* A commit may already have happened; its outcome remains unconfirmed. */}
-    },STORAGE_IO_TIMEOUT_MS);
+    },timeoutMs);
     try{subscribe(value=>finish(null,value),error=>finish(error),()=>!settled);}catch(error){finish(error);}
   });
 }
@@ -327,6 +330,39 @@ const projectSha256=project=>hash.sha256Value(canonicalProject(project));
 const storageError=(message,code)=>Object.assign(new Error(message),{code});
 let operationWorker=null;
 const workerRequests=new Map();
+const CHECKPOINT_PROGRESS=Symbol('checkpointProgress');
+const CHECKPOINT_PROGRESS_SCHEMA='closed-loop-checkpoint-progress/1';
+const BACKUP_PROGRESS=Symbol('backupProgress');
+const BACKUP_PROGRESS_SCHEMA='closed-loop-backup-progress/1';
+function createCheckpointOperationProgress(operationId, backup=false){
+  const field=backup?'backupProgress':'checkpointProgress';
+  const schema=backup?BACKUP_PROGRESS_SCHEMA:CHECKPOINT_PROGRESS_SCHEMA;
+  const send=globalThis.postMessage.bind(globalThis);let open=true,sequence=0,lastSent=null;
+  return Object.freeze({
+    advance(){
+      if(!open)throw storageError('Checkpoint progress owner is closed.','HISTORY_PROGRESS_CLOSED');
+      if(!Number.isSafeInteger(sequence+1))throw storageError('Checkpoint progress counter overflowed.','HISTORY_PROGRESS_INVALID');
+      sequence++;const at=typeof globalThis.performance?.now==='function'?globalThis.performance.now():Date.now();
+      // Coalesce only completed work. No heartbeat or delayed flush owns a timer.
+      if(lastSent===null||at-lastSent>=250||at<lastSent){send({operationId,buildIdentity:STORE_BUILD_ID,[field]:{schema,sequence}});lastSent=at;}
+    },
+    close(){open=false;}
+  });
+}
+function captureCheckpointProgressFrame(message, backup=false){
+  const field=backup?'backupProgress':'checkpointProgress';
+  const schema=backup?BACKUP_PROGRESS_SCHEMA:CHECKPOINT_PROGRESS_SCHEMA;
+  const invalid=()=>{throw storageError('Storage worker returned invalid checkpoint progress.','INVALID_STORAGE_WORKER_PROGRESS');};
+  if(!message||typeof message!=='object'||Array.isArray(message))invalid();
+  const fields=Object.getOwnPropertyDescriptors(message),keys=Reflect.ownKeys(fields);
+  if(keys.length!==3||keys.some(key=>typeof key!=='string'||!['operationId','buildIdentity',field].includes(key))||keys.some(key=>!Object.hasOwn(fields[key],'value')))invalid();
+  const operationId=fields.operationId.value,buildIdentity=fields.buildIdentity.value,progress=fields[field].value;
+  if(typeof operationId!=='string'||!operationId||typeof buildIdentity!=='string'||!progress||typeof progress!=='object'||Array.isArray(progress))invalid();
+  const data=Object.getOwnPropertyDescriptors(progress),names=Reflect.ownKeys(data);
+  if(names.length!==2||!names.includes('schema')||!names.includes('sequence')||names.some(key=>!Object.hasOwn(data[key],'value'))||data.schema.value!==schema||!Number.isSafeInteger(data.sequence.value)||data.sequence.value<1)invalid();
+  return {operationId,buildIdentity,sequence:data.sequence.value};
+}
+
 function recordWorkerCommit(tx,operationId,project,digest,checkpointId=null){if(operationId)tx.objectStore(META).put({key:'storageOperation:'+operationId,value:{operationId,jobId:projectIdentity(project),revision:project.revision,projectSha256:digest,...(checkpointId?{checkpointId}:{})},updatedAt:now()});}
 async function clearWorkerCommit(operationId){try{const tx=await openTransaction(META,'readwrite');tx.objectStore(META).delete('storageOperation:'+operationId);await complete(tx);}catch{/* An unacknowledged minimal receipt remains recoverable. */}}
 async function recoverWorkerOperation(pending,error){
@@ -351,7 +387,7 @@ async function recoverWorkerOperation(pending,error){
       if(saved.projectSha256!==receipt.projectSha256||Number(saved.project.revision)!==Number(receipt.revision))throw storageError('The saved view does not match its committed project.','HISTORY_VERSION_MISMATCH');
       await clearWorkerCommit(pending.operationId);pending.resolve(receipt.checkpointId);return;
     }
-    const project=await readProject(receipt.jobId);if(!project||projectIdentity(project)!==receipt.jobId||!Number.isSafeInteger(project.revision)||project.revision<receipt.revision||project.revision===receipt.revision&&project.projectSha256!==receipt.projectSha256)throw Object.assign(storageError('The operation committed, but its project is no longer available with the recorded revision and identity. Reload the current stored state.','COMMITTED_PROJECT_UNAVAILABLE'),{existingProjectsUnchanged:false});await clearWorkerCommit(pending.operationId);pending.resolve(project);return;}pending.reject(Object.assign(error,{existingProjectsUnchanged:true}));}
+    const project=await readProject(receipt.jobId);if(!project||projectIdentity(project)!==receipt.jobId||!Number.isSafeInteger(project.revision)||project.revision<receipt.revision||project.revision===receipt.revision&&project.projectSha256!==receipt.projectSha256)throw Object.assign(storageError('The operation committed, but its project is no longer available with the recorded revision and identity. Reload the current stored state.','COMMITTED_PROJECT_UNAVAILABLE'),{existingProjectsUnchanged:false});await clearWorkerCommit(pending.operationId);pending.resolve(project);return;}pending.reject(Object.assign(error,{existingProjectsUnchanged:error?.existingProjectsUnchanged!==false}));}
   catch(recoveryError){pending.reject(Object.assign(storageError(`The storage outcome could not be confirmed. Reload and verify the stored project before retrying: ${recoveryError.message||recoveryError}`,'STORAGE_OUTCOME_UNCONFIRMED'),{existingProjectsUnchanged:false}));}
 }
 // Structured serialization repeats primitive strings even when equal values
@@ -360,27 +396,90 @@ async function recoverWorkerOperation(pending,error){
 const STORAGE_STRING_TABLE_SCHEMA='closed-loop-storage-string-table/1';
 const STORAGE_SHARED_STRING_MIN=65536;
 function storageWireObject(value){return value!==null&&typeof value==='object'&&(Array.isArray(value)||Object.prototype.toString.call(value)==='[object Object]');}
-function packStorageWorkerValue(value){
- if(!storageWireObject(value))return {value};
- const copies=new WeakMap(),strings=new Map(),root=Array.isArray(value)?new Array(value.length):{},queue=[{source:value,target:root,path:[]}];copies.set(value,root);
- for(let offset=0;offset<queue.length;offset++){
-  const {source,target,path}=queue[offset];
-  for(const key of Object.keys(source)){
-   const descriptor=Object.getOwnPropertyDescriptor(source,key);
-   // Preserve native getter execution and opaque-container cross references.
-   // Canonical project graphs use data properties; unusual caller graphs keep
-   // the existing native serialization path without changing their meaning.
-   if(!descriptor||!Object.hasOwn(descriptor,'value'))return {value};
-   const child=descriptor.value,childPath=[...path,key];let copied=child;
-   if(child!==null&&typeof child==='object'&&!storageWireObject(child)&&!(child instanceof Blob)&&!(child instanceof ArrayBuffer)&&!ArrayBuffer.isView(child)&&!(child instanceof Date))return {value};
-   if(storageWireObject(child)){copied=copies.get(child);if(!copied){copied=Array.isArray(child)?new Array(child.length):{};copies.set(child,copied);queue.push({source:child,target:copied,path:childPath});}}
-   Object.defineProperty(target,key,{value:copied,writable:true,enumerable:true,configurable:true});
-   if(typeof child==='string'&&child.length>=STORAGE_SHARED_STRING_MIN){let row=strings.get(child);if(!row){row={value:child,slots:[]};strings.set(child,row);}row.slots.push({target,key,path:childPath});}
+function packStorageWorkerValue(value) {
+  if (!storageWireObject(value)) return {value};
+  // A frame is an optional wire optimization. Cap its bookkeeping even when
+  // a caller supplies many distinct large strings or very deeply nested keys.
+  const maxStrings=4096, maxSlots=32768, maxPathKeys=65536, maxDepth=256;
+  const visited=new WeakSet(), strings=new Map();
+  let sharedNodes=false, slotCount=0, pathKeys=0;
+  const root={source:value,parent:null,depth:0};
+  const stack=[];
+  function visit(node) {
+    visited.add(node.source);
+    stack.push({node,keys:Object.keys(node.source),index:0});
   }
- }
- const values=[],slots=[];
- for(const row of strings.values())if(row.slots.length>1){const index=values.length;values.push(row.value);for(const slot of row.slots){slot.target[slot.key]=null;slots.push([slot.path,index]);}}
- return values.length?{value:root,stringTable:{schema:STORAGE_STRING_TABLE_SCHEMA,values,slots}}:{value:root};
+  visit(root);
+  while (stack.length) {
+    const frame=stack[stack.length-1];
+    if (frame.index===frame.keys.length) {stack.pop();continue;}
+    const node=frame.node, key=frame.keys[frame.index++];
+    const desc=Object.getOwnPropertyDescriptor(node.source,key);
+    if (!desc||!Object.hasOwn(desc,'value')) return {value};
+    const child=desc.value;
+    if (storageWireObject(child)) {
+      if (visited.has(child)) sharedNodes=true;
+      else visit({source:child,key,parent:node,depth:node.depth+1});
+    } else if (child!==null&&typeof child==='object'&&!(child instanceof Blob)&&
+               !(child instanceof ArrayBuffer)&&!ArrayBuffer.isView(child)&&!(child instanceof Date)) {
+      return {value}; // Native serialization owns opaque containers and their references.
+    } else if (typeof child==='string'&&child.length>=STORAGE_SHARED_STRING_MIN&&
+               node.depth<maxDepth&&slotCount<maxSlots&&pathKeys+node.depth+1<=maxPathKeys) {
+      let matches=strings.get(child);
+      if (!matches) {
+        if (strings.size>=maxStrings) continue;
+        matches=[];
+        strings.set(child,matches);
+      }
+      matches.push({node,key});
+      slotCount++;
+      pathKeys+=node.depth+1;
+    }
+  }
+  if (![...strings.values()].some(matches=>matches.length>1)) return {value};
+  const copies=new WeakMap();
+  const define=(target,key,child)=>Object.defineProperty(target,key,{value:child,writable:true,enumerable:true,configurable:true});
+  function shallow(source) {
+    const copy=Array.isArray(source)?new Array(source.length):{};
+    for (const key of Object.keys(source)) define(copy,key,Object.getOwnPropertyDescriptor(source,key).value);
+    copies.set(source,copy);
+    return copy;
+  }
+  if (sharedNodes) {
+    // A shared or cyclic child can lead back into a changed branch. Preserve
+    // every such edge in the transport graph. Binary leaves retain native sharing.
+    const pending=[value];
+    shallow(value);
+    while (pending.length) {
+      const source=pending.pop(), copy=copies.get(source);
+      for (const key of Object.keys(copy)) {
+        const child=copy[key];
+        if (!storageWireObject(child)) continue;
+        if (!copies.has(child)) {shallow(child);pending.push(child);}
+        define(copy,key,copies.get(child));
+      }
+    }
+  }
+  function changedContainer(node) {
+    if (copies.has(node.source)) return copies.get(node.source);
+    const copy=shallow(node.source);
+    if (node.parent) define(changedContainer(node.parent),node.key,copy);
+    return copy;
+  }
+  const values=[], slots=[];
+  for (const [string,matches] of strings) {
+    if (matches.length<2) continue;
+    const index=values.length;
+    values.push(string);
+    for (const {node,key} of matches) {
+      define(changedContainer(node),key,null);
+      const path=new Array(node.depth+1);
+      path[node.depth]=key;
+      for (let edge=node;edge.parent;edge=edge.parent) path[edge.depth-1]=edge.key;
+      slots.push([path,index]);
+    }
+  }
+  return {value:copies.get(value),stringTable:{schema:STORAGE_STRING_TABLE_SCHEMA,values,slots}};
 }
 function unpackStorageWorkerValue(value,stringTable){
  if(stringTable===undefined)return value;
@@ -407,7 +506,16 @@ async function requestStoreWorker(method,args){
     const url=new URL(STORE_SCRIPT_URL);url.searchParams.set('storeWorker','1');url.searchParams.set('storeContext',STORE_CONTEXT_ID);const worker=new Worker(url.href);operationWorker=worker;
     const lost=event=>{if(operationWorker!==worker)return;operationWorker=null;worker.terminate();const pending=[...workerRequests.values()];workerRequests.clear();for(const entry of pending){clearTimeout(entry.timer);void recoverWorkerOperation(entry,storageError(event?.message||'Storage worker stopped before returning its result.','STORAGE_WORKER_STOPPED'));}};
     worker.onerror=lost;worker.onmessageerror=lost;
-    worker.onmessage=event=>{if(operationWorker!==worker)return;const message=event.data||{},pending=workerRequests.get(message.operationId);if(!pending)return;if(message.buildIdentity!==STORE_BUILD_ID){lost({message:'Storage worker build identity mismatch.'});return;}if(message.ok&&pending.method!=='SAVE_CHECKPOINT'&&pending.method!=='EXPORT_PACKAGE')try{message.project=unpackStorageWorkerValue(message.project,message.projectStrings);}catch(error){lost({message:error.message});return;}workerRequests.delete(message.operationId);clearTimeout(pending.timer);armStoreWorkerWatchdog(worker);if(message.ok){
+    worker.onmessage=event=>{if(operationWorker!==worker)return;const message=event.data||{};
+      const backup=Object.hasOwn(message,'backupProgress');
+      if(backup||Object.hasOwn(message,'checkpointProgress')){
+        try{const frame=captureCheckpointProgressFrame(message,backup),head=workerRequests.values().next().value;
+          const belongs=backup?head?.method==='EXPORT_PACKAGE'||head?.method==='IMPORT_PACKAGE':head?.method==='SAVE_CHECKPOINT';
+          if(!belongs||head.operationId!==frame.operationId||frame.buildIdentity!==STORE_BUILD_ID||frame.sequence<=(head.progressSequence||0))throw storageError('Checkpoint progress does not belong to the active command.','INVALID_STORAGE_WORKER_PROGRESS');
+          head.progressSequence=frame.sequence;clearTimeout(head.timer);head.timer=null;armStoreWorkerWatchdog(worker);
+        }catch(error){lost({message:error?.message||'Invalid checkpoint progress.'});}return;
+      }
+      const pending=workerRequests.get(message.operationId);if(!pending)return;if(message.buildIdentity!==STORE_BUILD_ID){lost({message:'Storage worker build identity mismatch.'});return;}if(message.ok&&pending.method!=='SAVE_CHECKPOINT'&&pending.method!=='EXPORT_PACKAGE')try{message.project=unpackStorageWorkerValue(message.project,message.projectStrings);}catch(error){lost({message:error.message});return;}workerRequests.delete(message.operationId);clearTimeout(pending.timer);armStoreWorkerWatchdog(worker);if(message.ok){
       if(pending.method==='SAVE_CHECKPOINT'){
         if(typeof message.checkpointId!=='string'||!message.checkpointId){void recoverWorkerOperation(pending,storageError('Storage worker returned an invalid saved-view identity.','INVALID_STORAGE_WORKER_RESULT'));return;}
         void clearWorkerCommit(message.operationId);pending.resolve(message.checkpointId);return;
@@ -415,14 +523,11 @@ async function requestStoreWorker(method,args){
       // The verified backup is the worker's own Blob; it carries no project
       // value to unpack and changes no custody observation in this realm. Its
       // receipt, committed with the verified-export record, is then cleared.
-      if(pending.method==='EXPORT_PACKAGE'){if(!(message.packageBlob instanceof Blob)){void recoverWorkerOperation(pending,storageError('Storage worker returned an invalid backup.','INVALID_STORAGE_WORKER_RESULT'));return;}void clearWorkerCommit(message.operationId);pending.resolve(message.packageBlob);return;}
+      if(pending.method==='EXPORT_PACKAGE'){if(!(message.packageBlob instanceof Blob)){void recoverWorkerOperation(pending,storageError('Storage worker returned an invalid backup.','INVALID_STORAGE_WORKER_RESULT'));return;}void clearWorkerCommit(message.operationId);if(message.exportRecorded===false)unrecordedExports.add(message.packageBlob);pending.resolve(message.packageBlob);return;}
       void observeProjectArtifactCustody(message.project).then(()=>{void clearWorkerCommit(message.operationId);pending.resolve(message.project);},error=>recoverWorkerOperation(pending,error));}else void recoverWorkerOperation(pending,Object.assign(new Error(message.error?.message||'Storage operation failed.'),message.error));};
   }
-  // A complete backup export or import verifies every retained History version
-  // this worker holds no proof of; it has the measured History bound
-  // STORAGE_WORKER_HISTORY_TIMEOUT_MS (derived beside HISTORY_LIMITS). Every
-  // other command has STORAGE_WORKER_TIMEOUT_MS. Each bound runs only while its
-  // command is the worker's current one (armStoreWorkerWatchdog).
+  // Only the executing command has a deadline. Verified work in a backup or
+  // checkpoint renews its own deadline, so total project size sets no timer.
   const operationId=crypto.randomUUID(),worker=operationWorker;return new Promise((resolve,reject)=>{const timeoutMs=method==='EXPORT_PACKAGE'||method==='IMPORT_PACKAGE'?STORAGE_WORKER_HISTORY_TIMEOUT_MS:STORAGE_WORKER_TIMEOUT_MS;workerRequests.set(operationId,{operationId,method,jobId:method==='SAVE_CHECKPOINT'||method==='EXPORT_PACKAGE'?String(args[0]):method==='WRITE_PROJECT'?projectIdentity(args[0]):method==='COMMIT_NATIVE_PRODUCT_RESULTS'?String(args[0]?.jobId||''):null,resolve,reject,timer:null,timeoutMs});try{const packed=packStorageWorkerValue(args);worker.postMessage({operationId,method,args:packed.value,...(packed.stringTable?{argumentStrings:packed.stringTable}:{}),buildIdentity:STORE_BUILD_ID,fault:globalThis.__closedLoopStorageFault||null});armStoreWorkerWatchdog(worker);}catch(error){workerRequests.delete(operationId);reject(Object.assign(error,{existingProjectsUnchanged:true}));}});
 }
 // The storage worker runs commands one at a time in the order they are posted
@@ -434,7 +539,7 @@ function armStoreWorkerWatchdog(worker){
   if(operationWorker!==worker)return;
   const head=workerRequests.values().next().value;
   if(!head||head.timer!==null)return;
-  head.timer=setTimeout(()=>{if(workerRequests.get(head.operationId)===head&&operationWorker===worker)worker.onerror({message:`Storage worker did not return ${head.method} within ${head.timeoutMs} ms. Its durable commit receipt is being checked before retry is permitted.`});},head.timeoutMs);
+  const timer=setTimeout(()=>{if(head.timer===timer&&workerRequests.get(head.operationId)===head&&operationWorker===worker)worker.onerror({message:`Storage worker did not return ${head.method} within ${head.timeoutMs} ms. Its durable commit receipt is being checked before retry is permitted.`});},head.timeoutMs);head.timer=timer;
 }
 const useStoreWorker=()=>Boolean(STORE_SCRIPT_URL&&typeof Worker==='function');
 const runSynchronousMutator=(mutator,next,before)=>{const result=mutator(next,before);if(result&&typeof result.then==='function')throw storageError('Project transaction mutators must be synchronous. Complete asynchronous work before opening the canonical IndexedDB transaction.','ASYNC_TRANSACTION_MUTATOR');return result;};
@@ -529,13 +634,39 @@ function resetDatabaseConnection(db=null){
   databaseHandle=null;
   databasePromise=null;
 }
+// The v3 → v4 transition fences older writers without rebuilding existing data.
+function existingV3Layout(db, transaction) {
+  const stores = [
+    [PROJECTS, 'jobId', 'picker', true],
+    [ARTIFACTS, 'artifactId', 'jobId', false],
+    [META, 'key', null, false]
+  ];
+  if (db.objectStoreNames.length !== stores.length) return false;
+  for (const [name, keyPath, indexName, unique] of stores) {
+    if (!db.objectStoreNames.contains(name)) return false;
+    const store = transaction.objectStore(name);
+    if (store.keyPath !== keyPath || store.autoIncrement !== false) return false;
+    if (store.indexNames.length !== (indexName ? 1 : 0)) return false;
+    if (indexName) {
+      if (!store.indexNames.contains(indexName)) return false;
+      const index = store.index(indexName);
+      if (index.keyPath !== indexName || index.unique !== unique || index.multiEntry !== false) return false;
+    }
+  }
+  return true;
+}
 function openDatabase(){
   if(!globalThis.indexedDB)return Promise.reject(Object.assign(new Error('IndexedDB is required by the supported browser contract.'),{code:'INDEXEDDB_REQUIRED'}));
   if(databasePromise)return databasePromise;
   let requestHandle=null,expired=false;
   const opening=storageEvent('OPEN',(resolve,reject,active)=>{
     const req=indexedDB.open(DB_NAME,DB_VERSION);requestHandle=req;
-    req.onupgradeneeded=event=>{if(expired||!active()){try{req.transaction?.abort();}catch{}return;}const db=req.result;if(!db.objectStoreNames.contains(PROJECTS))db.createObjectStore(PROJECTS,{keyPath:'jobId'});if(!db.objectStoreNames.contains(ARTIFACTS))db.createObjectStore(ARTIFACTS,{keyPath:'artifactId'});if(!db.objectStoreNames.contains(META))db.createObjectStore(META,{keyPath:'key'});const artifacts=req.transaction.objectStore(ARTIFACTS);if(!artifacts.indexNames.contains('jobId'))artifacts.createIndex('jobId','jobId',{unique:false});const projects=req.transaction.objectStore(PROJECTS);if(!projects.indexNames.contains('picker')){if(event.oldVersion>=2){req.transaction.abort();return;}projects.createIndex('picker','picker',{unique:true});const scan=projects.openCursor();scan.onsuccess=()=>{if(!active())return;const cursor=scan.result;if(!cursor)return;const row=cursor.value;if(Object.hasOwn(row,'storageEncoding')){req.transaction.abort();return;}row.picker=projectPickerKey(row.project,row.revision,String(row.jobId));cursor.update(row);cursor.continue();};}};
+    req.onupgradeneeded=event=>{if(expired||!active()){try{req.transaction?.abort();}catch{}return;}const db=req.result;
+      if(event.oldVersion===3){
+        if(!existingV3Layout(db,req.transaction))req.transaction.abort();
+        return;
+      }
+      if(!db.objectStoreNames.contains(PROJECTS))db.createObjectStore(PROJECTS,{keyPath:'jobId'});if(!db.objectStoreNames.contains(ARTIFACTS))db.createObjectStore(ARTIFACTS,{keyPath:'artifactId'});if(!db.objectStoreNames.contains(META))db.createObjectStore(META,{keyPath:'key'});const artifacts=req.transaction.objectStore(ARTIFACTS);if(!artifacts.indexNames.contains('jobId'))artifacts.createIndex('jobId','jobId',{unique:false});const projects=req.transaction.objectStore(PROJECTS);if(!projects.indexNames.contains('picker')){if(event.oldVersion>=2){req.transaction.abort();return;}projects.createIndex('picker','picker',{unique:true});const scan=projects.openCursor();scan.onsuccess=()=>{if(!active())return;const cursor=scan.result;if(!cursor)return;const row=cursor.value;if(Object.hasOwn(row,'storageEncoding')){req.transaction.abort();return;}row.picker=projectPickerKey(row.project,row.revision,String(row.jobId));cursor.update(row);cursor.continue();};}};
     req.onsuccess=()=>{const db=req.result;if(expired||!active()){try{db.close();}finally{if(databasePromise===opening)resetDatabaseConnection();}return;}databaseHandle=db;db.onclose=()=>resetDatabaseConnection(db);db.onversionchange=()=>{resetDatabaseConnection(db);try{db.close();}catch{}};resolve(db);};
     req.onerror=()=>{if(databasePromise===opening)resetDatabaseConnection();reject(req.error||new Error('IndexedDB open failed.'));};
     req.onblocked=()=>{expired=true;reject(Object.assign(new Error('IndexedDB upgrade is blocked by another tab. Close other application tabs, then reload.'),{code:'INDEXEDDB_BLOCKED'}));};
@@ -655,19 +786,45 @@ function mergeMobileAcceptanceSession(prior,value){
  if(!Object.hasOwn(value,'receiptPersistenceError'))delete merged.receiptPersistenceError;
  return merged;
 }
+// The private History carrier is inspect-only until every lifecycle writer
+// understands its closure. Own marker presence reserves the outer namespace,
+// including malformed/future markers; legacy readers must not infer absence.
+function hasPrivateHistoryCarrier(row){return Boolean(row&&typeof row==='object'&&Object.hasOwn(row,'historyStorage'));}
+function assertLegacyHistoryCarrier(row){if(hasPrivateHistoryCarrier(row))throw storageError('This build can inspect private History but cannot use it through legacy storage operations. Original rows were preserved.','PRIVATE_HISTORY_STORAGE_UNSUPPORTED');return row;}
+async function assertLegacyHistoryForJob(tx,jobId){
+  const meta=tx.objectStore(META),row=assertLegacyHistoryCarrier(await request(meta.get(historyKey(jobId))));
+  return hydrateHistoryPages(meta,row);
+}
+// Reserve the entire physical namespace, including ownership controls and
+// malformed/future suffixes. Generic metadata cannot mint or rebind its rows.
+function privatePageNamespace(key){return key.startsWith('privatePage:v2:');}
 async function metaPut(key,value,tx=null){
  // The key is read once before the transaction is selected; every later read of
  // it happens while writing through the owned or supplied transaction, where a
  // failure aborts that transaction unless it is this transaction's own deadline.
  const name=String(key);
+ if(name.startsWith(EXPORT_NONCE_PREFIX)||name.startsWith(EXPORT_TICKET_PREFIX))throw storageError('Backup protection reservations are managed by protected export.','BACKUP_NONCE_WRITE_RESERVED');
  if(name.startsWith('responseStaging:')&&value?.blob instanceof Blob&&(value.blob.size!==value.byteSize||await hash.sha256Bytes(value.blob)!==value.sha256))throw storageError('Response staging bytes failed identity verification.','RESPONSE_STAGE_REHASH_MISMATCH');
  const physicalKey=name.startsWith('responseOperations:')||name.startsWith('quarantine:'),own=tx||await openTransaction(physicalKey?[PROJECTS,META]:META,'readwrite'),store=own.objectStore(META);
  try{
+  if(name.startsWith(HISTORY_ENTRY_NAMESPACE)||name.startsWith(HISTORY_INDEX_NAMESPACE)||name.startsWith(HISTORY_LISTING_NAMESPACE))throw storageError('History pages belong to their project transaction.','HISTORY_PAGE_WRITE_RESERVED');
+  if(privateBytePageOwner(name)!==null||privatePageNamespace(name))throw storageError('This reader-only build cannot write private byte pages.','PRIVATE_BYTE_STORAGE_WRITE_DISABLED');
+  const priorRow=assertLegacyHistoryCarrier(await request(store.get(key)));
+  if(name==='recoveryCatalog'&&catalogSize(priorRow)!==null){for(const listing of await historyListingKeys(store))store.delete(listing);}
+  if(priorRow?.historyPages){
+    const directory=historyDirectory(priorRow);
+    if(indexedSchema(directory)){
+      const prefix=historyIndexPrefix(priorRow.value.jobId),range=IDBKeyRange.bound(prefix,prefix.slice(0,-1)+';',false,true);
+      for(const indexKey of await request(store.getAllKeys(range)))store.delete(indexKey);
+    }
+    dropHistoryEntryPages(store,priorRow.value.jobId,directory);
+  }
+  if(/^recovery:.+:bytes:[a-f0-9]{64}$/s.test(name)){const existing=await request(store.get(key));if(existing&&Object.hasOwn(existing,'byteStorage'))throw storageError('This reader-only build cannot replace a paged byte binding.','PRIVATE_BYTE_STORAGE_WRITE_DISABLED');}
   let saved=value;if(String(key).startsWith('stage30MobileAcceptance.v1:')){const prior=(await request(store.get(key)))?.value;assertMobileAcceptanceSessionWrite(key,value,prior);saved=mergeMobileAcceptanceSession(prior,value);}
   const logicalRow={key,value:String(key).startsWith('responseStaging:')&&saved?.blob instanceof Blob?await sharedByteRecord(own,saved):saved,updatedAt:now()};if(physicalKey){const prepared=await preparePhysicalRowPut(own,logicalRow,META,'value');commitPhysicalRowPut(own,prepared,logicalRow);}else store.put(logicalRow);if(!tx)await complete(own);return saved;
  }catch(error){if(storageDeadlineTransactions.get(error)!==own){try{own.abort();}catch{}}throw error;}
 }
-async function metaGet(key){const tx=await openTransaction(META,'readonly');const source=await readPhysicalStoredSource(tx,META,key,'value'),row=source.logical,value=String(key).startsWith('responseStaging:')?await hydrateByteRecord(tx,row?.value):hydrateQuarantineValue(source);await complete(tx);return value;}
+async function metaGet(key){const tx=await openTransaction(META,'readonly');const source=await readPhysicalStoredSource(tx,META,key,'value'),row=source.logical,value=String(key).startsWith('responseStaging:')?await hydrateByteRecord(tx,row?.value,{deferPrivateBytes:true}):hydrateQuarantineValue(source);await complete(tx);if(row&&Object.hasOwn(row,'byteStorage'))return materializePrivateByteBody(row);return resolveDeferredByteRecord(value);}
 // Operational response work is owned by META and bound to one canonical row.
 // Its closed patch contains no accepted-work authority. Canonical commits fold
 // the resulting audit records into their complete snapshot and retire the patch.
@@ -1038,6 +1195,7 @@ function unchangedVerifiedProject(receipt,project,digest){return receipt?.kind==
 function capturedPrivateCopy(value){const proof=copyCheckpointValueSnapshot(value);if(proof.nodes&&proof.snapshot&&typeof proof.snapshot==='object')capturedValueProofs.set(proof.snapshot,proof);return proof.snapshot;}
 function privateCopyMatches(copy,current){const proof=copy&&typeof copy==='object'?capturedValueProofs.get(copy):undefined;return proof?unchangedCheckpointValueSnapshot(proof,current):verifiedValuesEqual(copy,current);}
 // Private physical storage only. Canonical values and their hash schemas do not change.
+const PHYSICAL_SHARED_STRING_SCHEMA='closed-loop-record-parts/2';
 const PHYSICAL_RECORD_SCHEMA='closed-loop-record-parts/1',PHYSICAL_PART_SCHEMA='closed-loop-record-part/1';
 const QUARANTINE_RECORD_SCHEMA='closed-loop-quarantine-record-parts/1',QUARANTINE_OPAQUE_SCHEMA='closed-loop-quarantine-physical-json/1';
 // Inline threshold on the weighted graph estimate (64 B per scalar, 128 B per object or field, 2 B per string code unit;
@@ -1101,8 +1259,17 @@ function encodePhysicalRow(row,ownerStore,payloadField,{force=false,quarantineEn
  const parts=[],stamp=now();let part=null,partUnits=0,commandCount=0,stringCodeUnits=0,nextString=0;const nodes=new Map(),queue=[],blobs=new Map();
  const newPart=()=>{part={key:physicalPartKey(generation,parts.length),value:{schema:PHYSICAL_PART_SCHEMA,ownerStore,ownerKey,generation,index:parts.length,last:false,commands:[]},updatedAt:stamp};partUnits=physicalPartHeaderUnits(part);if(partUnits>PHYSICAL_PART_UNITS/2)throw physicalUnsupported;parts.push(part);};
  const emit=command=>{const units=physicalStringUnits(command);if(units>PHYSICAL_PART_UNITS/2)throw physicalInvalid('physical command is too large');if(!part||part.value.commands.length>=PHYSICAL_PART_COMMANDS||partUnits+units>PHYSICAL_PART_UNITS)newPart();part.value.commands.push(command);partUnits+=units;commandCount++;};
+ // The public project and backup still contain ordinary strings. Native rows
+ // share repeated long strings inside this generation, including after reload.
+ const sharedStrings=new Map();let usesSharedStrings=false;
  const textToken=text=>{stringCodeUnits+=text.length;if(!Number.isSafeInteger(stringCodeUnits))throw physicalInvalid('logical string count overflow');if(text.length<=PHYSICAL_INLINE_STRING)return ['string',text];
-  const id=nextString++;emit(['stringStart',id]);let index=0;for(let offset=0;offset<text.length;offset+=PHYSICAL_STRING_FRAGMENT)emit(['stringPart',id,index++,text.slice(offset,offset+PHYSICAL_STRING_FRAGMENT)]);emit(['stringEnd',id,text.length]);return ['stringRef',id];};
+  if(!quarantineEncoding&&sharedStrings.has(text)){
+    usesSharedStrings=true;
+    return ['sharedStringRef',sharedStrings.get(text)];
+  }
+  const id=nextString++;
+  if(!quarantineEncoding&&sharedStrings.size<4096)sharedStrings.set(text,id);
+  emit(['stringStart',id]);let index=0;for(let offset=0;offset<text.length;offset+=PHYSICAL_STRING_FRAGMENT)emit(['stringPart',id,index++,text.slice(offset,offset+PHYSICAL_STRING_FRAGMENT)]);emit(['stringEnd',id,text.length]);return ['stringRef',id];};
  const token=item=>{if(item===null)return ['null'];switch(typeof item){case 'undefined':return ['undefined'];case 'boolean':return ['boolean',item];case 'string':return textToken(item);case 'number':return ['number',Object.is(item,-0)?'-0':Number.isNaN(item)?'NaN':item===Infinity?'Infinity':item===-Infinity?'-Infinity':item];case 'object':break;default:throw physicalUnsupported;}
   if(item instanceof Blob){if(physicalBlobMetadataUnits(item)>PHYSICAL_PART_UNITS/4)throw physicalUnsupported;let id=blobs.get(item);if(id===undefined){id=blobs.size;blobs.set(item,id);emit(['blob',id,item]);}return ['blobRef',id];}
   let entry=nodes.get(item);if(!entry){entry={id:nodes.size,kind:Array.isArray(item)?'array':'object',value:item,entries:physicalGraphFields(item)};nodes.set(item,entry);queue.push(entry);}return ['objectRef',entry.id,entry.kind];};
@@ -1111,13 +1278,13 @@ function encodePhysicalRow(row,ownerStore,payloadField,{force=false,quarantineEn
   for(let at=0;at<queue.length;at++){const entry=queue[at];emit(['node',entry.id,entry.kind]);for(const [key,value]of entry.entries){const keyToken=textToken(key),valueToken=token(value);emit(['property',entry.id,keyToken,valueToken]);}emit(['endNode',entry.id,entry.entries.length,entry.kind==='array'?entry.value.length:null]);}
  }catch(error){if(error===physicalUnsupported)return {logical:row,root:row,parts:[],packed:false};throw error;}
  parts.at(-1).value.last=true;
- const storageEncoding={schema:quarantineEncoding?QUARANTINE_RECORD_SCHEMA:PHYSICAL_RECORD_SCHEMA,payloadField,ownerStore,ownerKey,generation,partCount:parts.length,commandCount,stringCodeUnits},root={...row,storageEncoding};delete root[payloadField];
+ const storageEncoding={schema:quarantineEncoding?QUARANTINE_RECORD_SCHEMA:usesSharedStrings?PHYSICAL_SHARED_STRING_SCHEMA:PHYSICAL_RECORD_SCHEMA,payloadField,ownerStore,ownerKey,generation,partCount:parts.length,commandCount,stringCodeUnits},root={...row,storageEncoding};delete root[payloadField];
  return {logical:row,root,parts,packed:true};
 }
 function physicalEnvelope(row,ownerStore,payloadField){
  if(!row||!Object.hasOwn(row,'storageEncoding'))return null;
  const e=row.storageEncoding,ownerKey=ownerStore===PROJECTS?row.jobId:row.key;
- if(!physicalExactKeys(e,['schema','payloadField','ownerStore','ownerKey','generation','partCount','commandCount','stringCodeUnits'])||!(e.schema===PHYSICAL_RECORD_SCHEMA||e.schema===QUARANTINE_RECORD_SCHEMA&&ownerStore===META&&typeof ownerKey==='string'&&ownerKey.startsWith('quarantine:')&&payloadField==='value'&&quarantineOwnMarker(row))||e.payloadField!==payloadField||e.ownerStore!==ownerStore||e.ownerKey!==ownerKey||typeof ownerKey!=='string'||typeof e.generation!=='string'||!/^[-a-zA-Z0-9]{1,128}$/.test(e.generation)||Object.hasOwn(row,payloadField)||!Number.isSafeInteger(e.partCount)||e.partCount<1||!Number.isSafeInteger(e.commandCount)||e.commandCount<1||!Number.isSafeInteger(e.stringCodeUnits)||e.stringCodeUnits<0)throw physicalInvalid('root envelope');
+ if(!physicalExactKeys(e,['schema','payloadField','ownerStore','ownerKey','generation','partCount','commandCount','stringCodeUnits'])||!(e.schema===PHYSICAL_RECORD_SCHEMA||e.schema===PHYSICAL_SHARED_STRING_SCHEMA||e.schema===QUARANTINE_RECORD_SCHEMA&&ownerStore===META&&typeof ownerKey==='string'&&ownerKey.startsWith('quarantine:')&&payloadField==='value'&&quarantineOwnMarker(row))||e.payloadField!==payloadField||e.ownerStore!==ownerStore||e.ownerKey!==ownerKey||typeof ownerKey!=='string'||typeof e.generation!=='string'||!/^[-a-zA-Z0-9]{1,128}$/.test(e.generation)||Object.hasOwn(row,payloadField)||!Number.isSafeInteger(e.partCount)||e.partCount<1||!Number.isSafeInteger(e.commandCount)||e.commandCount<1||!Number.isSafeInteger(e.stringCodeUnits)||e.stringCodeUnits<0)throw physicalInvalid('root envelope');
  return e;
 }
 function decodePhysicalRow(row,ownerStore,payloadField,parts){
@@ -1127,13 +1294,18 @@ function decodePhysicalRow(row,ownerStore,payloadField,parts){
  const integer=(value,label)=>{if(!Number.isSafeInteger(value)||value<0)throw physicalInvalid(label);return value;};
  const text=tok=>{if(!physicalOwnArray(tok,2))throw physicalInvalid('string token shape');let value;if(tok[0]==='string'){if(typeof tok[1]!=='string'||tok[1].length>PHYSICAL_INLINE_STRING)throw physicalInvalid('inline string');value=tok[1];}
   else if(tok[0]==='stringRef'){const s=strings.get(integer(tok[1],'string reference'));if(!s?.finished||s.used)throw physicalInvalid('unresolved or repeated string reference');s.used=true;value=s.value;}
-  else throw physicalInvalid('expected string token');stringCodeUnits+=value.length;if(!Number.isSafeInteger(stringCodeUnits))throw physicalInvalid('logical string overflow');return value;};
+  else if(tok[0]==='sharedStringRef'&&e.schema===PHYSICAL_SHARED_STRING_SCHEMA){
+   const s=strings.get(integer(tok[1],'shared string reference'));
+   if(!s?.finished||!s.used)throw physicalInvalid('unresolved shared string reference');
+   value=s.value;
+  }
+  else throw physicalInvalid('expected string token');stringCodeUnits+=value.length;if(!Number.isSafeInteger(stringCodeUnits)||stringCodeUnits>e.stringCodeUnits)throw physicalInvalid('logical string overflow');return value;};
  const token=tok=>{if(!physicalOwnArray(tok)||typeof tok[0]!=='string')throw physicalInvalid('token shape');switch(tok[0]){
   case 'null':if(tok.length!==1)throw physicalInvalid('null token');return null;
   case 'undefined':if(tok.length!==1)throw physicalInvalid('undefined token');return undefined;
   case 'boolean':if(tok.length!==2||typeof tok[1]!=='boolean')throw physicalInvalid('boolean token');return tok[1];
   case 'number':if(tok.length!==2)throw physicalInvalid('number token');if(typeof tok[1]==='number'&&Number.isFinite(tok[1])&&!Object.is(tok[1],-0))return tok[1];if(tok[1]==='-0')return -0;if(tok[1]==='NaN')return NaN;if(tok[1]==='Infinity')return Infinity;if(tok[1]==='-Infinity')return -Infinity;throw physicalInvalid('number value');
-  case 'string':case 'stringRef':return text(tok);
+  case 'string':case 'stringRef':case 'sharedStringRef':return text(tok);
   case 'blobRef':if(tok.length!==2||!blobs.has(integer(tok[1],'blob reference')))throw physicalInvalid('unresolved blob');usedBlobs.add(tok[1]);return blobs.get(tok[1]);
   case 'objectRef':{if(tok.length!==3||!['object','array'].includes(tok[2]))throw physicalInvalid('object reference');const id=integer(tok[1],'object id');let n=nodes.get(id);if(!n){if(id!==nodes.size)throw physicalInvalid('nonconsecutive object id');n={kind:tok[2],value:tok[2]==='array'?[]:{},keys:new Set(),started:false,finished:false};nodes.set(id,n);}if(n.kind!==tok[2])throw physicalInvalid('object kind mismatch');return n.value;}
   default:throw physicalInvalid('unknown token');
@@ -1177,7 +1349,9 @@ function physicalValuesEqual(before,after){
 function physicalGeneration(value){return typeof value==='string'&&/^[-a-zA-Z0-9]{1,128}$/.test(value)?value:null;}
 async function physicalGenerationRecords(tx,generation){
  if(!physicalGeneration(generation))return {keys:[],records:[],unavailable:true};
- const meta=tx.objectStore(META),prefix=physicalPartPrefix(generation),all=await request(meta.getAllKeys()),keys=all.filter(key=>typeof key==='string'&&key.startsWith(prefix)),records=[];
+ // The trailing colon has a finite exclusive successor. Select this complete
+ // generation in IndexedDB so unrelated metadata/page keys are never cloned.
+ const meta=tx.objectStore(META),prefix=physicalPartPrefix(generation),range=IDBKeyRange.bound(prefix,prefix.slice(0,-1)+';',false,true),all=await request(meta.getAllKeys(range)),keys=all.filter(key=>typeof key==='string'&&key.startsWith(prefix)),records=[];
  // Count comes from actual storage, never the untrusted envelope. Preserve
  // actual keys separately from row.key so damaged identities remain evidence.
  for(let offset=0;offset<keys.length;offset+=32){const slice=keys.slice(offset,offset+32),values=await Promise.all(slice.map(key=>request(meta.get(key))));for(let i=0;i<slice.length;i++)records.push({key:slice[i],row:values[i]});}
@@ -1192,6 +1366,14 @@ function orderedPhysicalParts(root,ownerStore,payloadField,inventory){
 }
 async function readPhysicalStoredSource(tx,ownerStore,key,payloadField,providedRoot){
  const root=arguments.length>=5?providedRoot:await request(tx.objectStore(ownerStore).get(key));
+ if(ownerStore===META){
+   assertLegacyHistoryCarrier(root);
+   if(key==='recoveryCatalog'&&catalogSize(root)!==null)return {logical:await readHistoryListings(tx.objectStore(META),root),root,records:[],identity:null,packed:false};
+   if(root&&Object.hasOwn(root,'historyPages')){
+     if(root.key!==key)throw invalidHistoryPages();
+     return {logical:await hydrateHistoryPages(tx.objectStore(META),root),root,records:[],identity:null,packed:false};
+   }
+ }
  if(ownerStore===META&&typeof key==='string'&&key.startsWith('quarantine:')&&root&&Object.hasOwn(root,'quarantineEncoding')&&root.storageEncoding?.schema!==QUARANTINE_RECORD_SCHEMA)throw physicalInvalid('quarantine reserved marker without its version');
  if(!root||!Object.hasOwn(root,'storageEncoding'))return {logical:root,root,records:[],identity:null,packed:false};
  let inventory={keys:[],records:[],unavailable:true};
@@ -1419,7 +1601,7 @@ async function writeOperationalProject(project,options={}){
   // a receipt of its own.
   const historyCandidate=pair?pair.snapshot:integrity.snapshot,historyIntegrity=pair?null:verifiedProjectIntegrity(historyCandidate,digest);
   const prepared=await prepareHistoryCommit(historyCandidate,prior,{label:options.historyLabel||'Response work saved',view:options.historyView,artifactRows:pendingArtifacts.length?[...byId.values()]:null,verifiedDigests:[[prior,prior.projectSha256],[historyCandidate,digest,pair?.workSha256]],verifiedIntegrity:[verifiedRead,...(historyIntegrity?[historyIntegrity]:[])],verifiedDigestPair:pair,[IN_SESSION_HISTORY_PAIRS]:true});
-  assertOperationalCandidate();fault('before-project-transaction');const tx=await openTransaction(pendingArtifacts.length?[PROJECTS,ARTIFACTS,META]:[PROJECTS,META],'readwrite');
+  assertOperationalCandidate();prepareHistoryPublication(prepared);fault('before-project-transaction');const tx=await openTransaction(pendingArtifacts.length?[PROJECTS,ARTIFACTS,META]:[PROJECTS,META],'readwrite');
   try{
     const meta=tx.objectStore(META),sources={},current=await projectRowWithOperations(tx,id,verifiedRead,null,sources),baseSource=sources.rowSource,base=baseSource.logical;
     if(current?.projectSha256!==prior.projectSha256)throw storageError('Another session changed the pending response.','STALE_PROJECT_REVISION');
@@ -1647,7 +1829,7 @@ async function prepareQuarantineRowPut(tx,row){
 function commitQuarantineRowPut(tx,write,original){write.assertCompact?.();assertOriginalQuarantineRow(write.snapshot,original);commitPhysicalRowPut(tx,write.prepared,write.row);write.assertCompact?.();assertOriginalQuarantineRow(write.snapshot,original);}
 
 async function preservePhysicalQuarantine(tx,rowCapture,journalCapture,reason,title){
- const meta=tx.objectStore(META),id=String(rowCapture.key),artifacts=await hydrateArtifactRows(tx,await request(tx.objectStore(ARTIFACTS).index('jobId').getAll(id)),{diagnostic:true,preserveDamagedBytes:true}),key=`quarantine:${id||'UNKNOWN'}:${crypto.randomUUID()}`,capturedAt=now(),catalog=clone((await request(meta.get('quarantineCatalog')))?.value||{});
+ const meta=tx.objectStore(META),id=String(rowCapture.key);await assertLegacyHistoryForJob(tx,id);const artifacts=await hydrateArtifactRows(tx,await request(tx.objectStore(ARTIFACTS).index('jobId').getAll(id)),{diagnostic:true,preserveDamagedBytes:true}),key=`quarantine:${id||'UNKNOWN'}:${crypto.randomUUID()}`,capturedAt=now(),catalog=clone((await request(meta.get('quarantineCatalog')))?.value||{});
  const packed=rowCapture.packed||journalCapture.packed,completeSnapshot=Boolean(rowCapture.facts.complete&&journalCapture.facts.complete);
  // Never reconstruct corrupt canonical values for preservation. The new owned
  // graph contains original physical roots/rows and compact inventory facts.
@@ -1679,7 +1861,12 @@ async function listQuarantinedProjects(){
   // Discover older preserved rows once. Normal startup reads the small catalog.
   const tx=await openTransaction(META,'readwrite'),store=tx.objectStore(META),current=await request(store.get('quarantineCatalog'));if(current){await complete(tx);return Object.values(current.value);}const keys=store.getAllKeys?await request(store.getAllKeys()):(await request(store.getAll())).map(row=>row.key),result={};
   for(const key of keys.filter(key=>String(key).startsWith('quarantine:'))){const source=await readPhysicalStoredSource(tx,META,key,'value'),saved=source.logical,value=hydrateQuarantineValue(source);result[key]={key,jobId:String(value.row?.jobId||''),title:String(value.row?.project?.job?.JOB_TITLE||'Project needing recovery'),reason:String(value.reason||'Integrity validation failed'),capturedAt:value.capturedAt||saved.updatedAt,artifactCount:value.artifacts?.length??null,completeSnapshot:value.completeSnapshot===false?false:Array.isArray(value.artifacts)};}
-  store.put({key:'quarantineCatalog',value:result,updatedAt:now()});await complete(tx);return Object.values(result);
+  // The catalog is a cache of the rows just read. A quota refusal while
+  // indexing must not make the preserved evidence inaccessible. Return the
+  // completed scan only, without treating a failed write as durable.
+  try{store.put({key:'quarantineCatalog',value:result,updatedAt:now()});await complete(tx);}
+  catch(error){try{tx.abort();}catch{}if(!isStoreFullError(error))throw error;}
+  return Object.values(result);
 }
 
 // Structured-clone encoding is confined to recovery evidence. It is
@@ -1732,7 +1919,8 @@ async function exportHistoryRecoveryEvidence(jobId,{passphrase=null}={}){
       capturePhysicalStoredEvidence(tx,PROJECTS,owner,'project'),capturePhysicalStoredEvidence(tx,META,operationalKey(owner),'value'),
       request(tx.objectStore(ARTIFACTS).index('jobId').getAll(owner)),request(meta.getAllKeys())
     ]);
-    const selected=keys.filter(key=>typeof key==='string'&&(key===prefix||key.startsWith(prefix+':'))),metadata=[];
+    assertLegacyHistoryCarrier(await request(meta.get(prefix)));
+    const selected=keys.filter(key=>typeof key==='string'&&(key===prefix||key.startsWith(prefix+':')||key.startsWith(historyPagePrefix(owner))||key.startsWith(historyIndexPrefix(owner))||privateBytePageOwner(key)===owner)),metadata=[];
     for(let offset=0;offset<selected.length;offset+=64)metadata.push(...await Promise.all(selected.slice(offset,offset+64).map(key=>request(meta.get(key)))));
     await finished;
     if(!row.root&&!metadata.length)throw storageError('The retained project evidence is unavailable.','HISTORY_PROJECT_MISSING');
@@ -1768,7 +1956,6 @@ async function migrateLegacy(){
       if(source?.schema===globalThis.closedLoopWorkflowSchema.PROJECT_SCHEMA)try{assertJobPointerIntegrity(source);}catch(error){if(!legacyJobPointerProjection(source,{verifyDerived:false}))throw error;}
       const project=core.migrateState(clone(source));assertProjectCollectionShape(project);engine.ensureShape(project);
       const artifacts=[];for(const original of legacySourceSpans.get(source)||[])await retainProjectSource(project,original,artifacts);
-      if(artifacts.reduce((size,row)=>size+row.byteSize,0)>HISTORY_LIMITS.maxRetainedFileBytes)throw storageError('Original project sources exceed the supported recovery capacity. Original browser data is preserved.','HISTORY_LIMIT_REACHED');
       archiveUnacceptedAgentJobDefaults(project);engine.recalculate(project);assertProjectIntegrity(project,{verifyDerived:true});assertPackageArtifactCustody(project,artifacts);
       const id=projectIdentity(project);if(!id)throw storageError('Migrated legacy project has no JOB_ID.','LEGACY_MIGRATION_INVALID_PROJECT');
       prepared.push({project,artifacts,id});
@@ -1914,8 +2101,14 @@ async function readProjectMetadata(jobId,sourceProof=null,physicalCapture=null,p
     // and History reuse only private unchanged-value proofs; the transaction
     // still rereads both canonical row and operational journal before commit.
     const verifiedRead={row:verifiedSourceRow||storedSourceRowCopy(row,storedLabels),storage,journal:sourceProof?.journal||copyVerifiedTree(journal),...verifiedProjectIntegrity(active.project,active.projectSha256)};
+    const sourceWasCurrent=sourceProof?.current===true;
     if(sourceProof){sourceProof.current=false;delete sourceProof.checkpointDigestPair;}
-    const migrated=await migrateJobPointerProjection(active.project,{...(repaired||{project:clone(active.project),repairs:[]}),projectionActivation,varianceActivation},verifiedRead);return physicalCapture?readProjectMetadata(jobId,null,physicalCapture):migrated;
+    // Opening never needs the activation write. Only readProject (both branches) passes the fifth argument: when the
+    // browser refuses the commit of an activation alone, the verified project opens as read and the refused transaction
+    // left every stored row as it was. Every other caller, and every other error, behaves as before.
+    const deferrable=arguments[4]===DEFER_PROJECTION_ACTIVATION&&projectionActivation&&!repaired&&!unacceptedAgentJobDefaults(active.project).length&&!varianceActivation;
+    let migrated;try{migrated=await migrateJobPointerProjection(active.project,{...(repaired||{project:clone(active.project),repairs:[]}),projectionActivation,varianceActivation},verifiedRead);}catch(error){if(!deferrable||!browserRefusedWrite(error))throw error;if(sourceProof)sourceProof.current=sourceWasCurrent;deferredProjectionActivations.add(active.project);return active.project;}
+    return physicalCapture?readProjectMetadata(jobId,null,physicalCapture):migrated;
   }if(sourceProof?.checkpointDigestPair&&!checkpointPairMatches(sourceProof.checkpointDigestPair,active.project))delete sourceProof.checkpointDigestPair;if(packageSource){packageSource.current=true;packageSource.validators=packageSource.before&&rootValidatorsUnchanged(packageSource.before)?packageSource.before:null;}return active.project;
 }
 // A public read labels its own active project (revision and digest) after
@@ -1985,16 +2178,19 @@ async function migrateJobPointerProjection(prior,{project:next,repairs,projectio
   engine.reconcileReservationRevisions(next,{keep:new Set(keptOperationReservationIds)});if(repairs.length)engine.addHistory(next,'JOB_POINTER_PROJECTION_REPAIRED',{sourceProjectSha256:prior.projectSha256,repairs});if(projectionActivation)recordProjectionActivation(next,prior.projectSha256,keptOperationReservationIds.length?{previousRevision:Number(prior.revision),revision:next.revision,keptOperationReservationIds}:null);if(varianceActivation)activateLegacyExpectedVarianceContracts(next,prior.projectSha256);engine.recalculate(next);assertProjectIntegrity(next,{prior});
   const {projectSha256:digest,workSha256}=historyProjectDigests(next),integrity=verifiedProjectIntegrity(next,digest),preparedProof={read:verifiedRead,integrity,digest};
   const preparedHistory=await prepareHistoryCommit(next,prior,{label:historyLabel||(repairs.length?'Application identities repaired':varianceActivation?'Expected variance contracts established':projectionActivation?'Current projection provenance established':'Unaccepted Job defaults archived'),preserveActiveView:true,verifiedRead,verifiedDigests:[[next,digest,workSha256]],verifiedIntegrity:[verifiedRead,integrity]});
-  fault('before-project-transaction');const tx=await openTransaction([PROJECTS,META],'readwrite');
+  prepareHistoryPublication(preparedHistory);fault('before-project-transaction');const tx=await openTransaction([PROJECTS,META],'readwrite');
   try{const saved=await writeProjectRow(next,tx,{expectedProjectRevision:prior.revision,expectedStateSha256:prior.projectSha256,preparedHistory,incrementRevision:true,selectProject:false,[VERIFIED_CANONICAL_WRITE]:preparedProof});fault('before-transaction-commit');await complete(tx);notifyProjectChange(saved);return saved;}catch(error){try{tx.abort();}catch{}throw error;}
 }
 const PHYSICAL_SOURCE_CAPTURE=Symbol('private physical source capture');
-async function readProject(jobId,{refreshProjection=false,[PHYSICAL_SOURCE_CAPTURE]:physicalCapture=null}={}){if(refreshProjection){const verifiedRead=await readProjectForTransaction(jobId,STARTUP_REFRESH_READ);return verifiedRead?refreshStoredProjectProjection(verifiedRead.project,verifiedRead.canonicalReadIntegrity):null;}const project=await readProjectMetadata(jobId,null,physicalCapture);if(project)await observeProjectArtifactCustody(project);return project;}
+// A browser's refusal of a write (a full or failing store), never a store refusal (string code) or a programming fault.
+const DEFER_PROJECTION_ACTIVATION=Symbol('private deferred projection activation'),deferredProjectionActivations=new WeakSet();
+function browserRefusedWrite(error){if(typeof error?.code==='string')return false;if(['QuotaExceededError','NS_ERROR_DOM_QUOTA_REACHED','AbortError','UnknownError','InvalidStateError'].includes(error?.name)||error?.code===22)return true;return error?.name==='Error'&&['IndexedDB transaction failed.','IndexedDB transaction aborted.','IndexedDB request failed.'].includes(error.message);}
+async function readProject(jobId,{refreshProjection=false,[PHYSICAL_SOURCE_CAPTURE]:physicalCapture=null}={}){if(refreshProjection){const verifiedRead=await readProjectForTransaction(jobId,STARTUP_REFRESH_READ);return verifiedRead?refreshStoredProjectProjection(verifiedRead.project,verifiedRead.canonicalReadIntegrity):null;}const project=await readProjectMetadata(jobId,null,physicalCapture,null,physicalCapture?null:DEFER_PROJECTION_ACTIVATION);if(project)await observeProjectArtifactCustody(project);return project;}
 async function readProjectForTransaction(jobId,readPurpose=null){
- const sourceProof={readPurpose};let project=await readProjectMetadata(jobId,sourceProof);if(!project)return null;
+ const sourceProof={readPurpose},defer=readPurpose===STARTUP_REFRESH_READ?DEFER_PROJECTION_ACTIVATION:null;let project=await readProjectMetadata(jobId,sourceProof,null,null,defer);if(!project)return null;
  // A named migration has committed a different source. Verify its new read;
  // never reuse the pre-migration row or invent an unchanged-source receipt.
- if(!sourceProof.current)project=await readProjectMetadata(jobId,sourceProof);
+ if(!sourceProof.current)project=await readProjectMetadata(jobId,sourceProof,null,null,defer);
  if(!project)return null;
  // A checkpoint read whose fresh source matched a root certificate's private
  // copies adopts the snapshot compared in that same read instead of copying the
@@ -2021,7 +2217,7 @@ function cachedReadinessProjection(project){
 }
 function projectionActivationRequired(project){
  const schema=globalThis.closedLoopWorkflowSchema,id=project.projectData.applicationProjection?.receipt?.derivationId;
- return !Object.hasOwn(project.projectData||{},'applicationProjection')||[schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION18_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION19_DERIVATION_CONTRACT.id].includes(id);
+ return !Object.hasOwn(project.projectData||{},'applicationProjection')||[schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION18_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION19_DERIVATION_CONTRACT.id,schema.LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT.id].includes(id);
 }
 function archiveLegacySourceApplicability(project,sourceProjectSha256){
  const field='SOURCE_APPLICABILITY_DETERMINATION',stage=project.stages?.[2],values=[];
@@ -2072,6 +2268,7 @@ async function refreshStoredProjectProjection(project,canonicalReadIntegrity=nul
  // Preserve startup's full-validation/error owner while binding every value,
  // including draft fields that structural/projection checks do not consume.
  const assertCanonicalRead=()=>{if(canonicalReadIntegrity&&!unchangedVerifiedProject(canonicalReadIntegrity,project,expectedStateSha256))throw Object.assign(storageError('Saved readiness does not agree with its canonical records.','PROJECT_INTEGRITY_FAILED'),{issues:['Project changed during custody observation.']});};
+ if(!checked.valid&&deferredProjectionActivations.has(project)&&globalThis.closedLoopWorkflowEngine.validateLegacyApplicationProjection(project).valid===true&&validateProjectIntegrity(project,{verifyDerived:false,verifyProjection:true}).valid===true)return assertCanonicalRead(),project;
  if(checked.valid){assertCanonicalRead();return project;}
  const error=Object.assign(storageError('Saved readiness does not agree with its canonical records.','PROJECT_INTEGRITY_FAILED'),{issues:checked.issues});
  if(!historicalProjectionConsistent(project,error))throw error;
@@ -2089,7 +2286,7 @@ function readAll(storage){return storage?readAllLegacy(storage):readAllIndexed()
 
 // Full immutable checkpoints share the existing IndexedDB transaction owner.
 // Artifact occurrences and History share these content-addressed bodies. Agent
-// exports still resolve only their authorized canonical artifact identities. Reaching a bound fails before the dependent canonical commit.
+// exports still resolve only their authorized canonical artifact identities.
 const HISTORY_SCHEMA='closed-loop-recovery/1';
 const HISTORY_PROJECT_REFERENCE='closed-loop-recovery-project-reference/1';
 const HISTORY_PROJECT_PARTS='closed-loop-recovery-project-parts/1';
@@ -2101,71 +2298,12 @@ const HISTORY_PROJECT_PARTS_SEGMENTED='closed-loop-recovery-project-parts/2';
 const HISTORY_SEGMENTS_MAX=65536;
 const HISTORY_SOURCE_REFERENCE=globalThis.closedLoopWorkflowSchema.RECOVERY_SOURCE_REFERENCE_CONTRACT.schema;
 const HISTORY_ACTIVATION_FIELDS=globalThis.closedLoopWorkflowSchema.RECOVERY_SOURCE_REFERENCE_CONTRACT.activationFields;
-const HISTORY_LIMITS=Object.freeze({maxCheckpoints:2048,maxCompressedProjectBytes:512*1024*1024,maxRetainedFileBytes:1024*1024*1024,maxRestoredProjectBytes:32*1024*1024*1024});
-// The storage worker's watchdog for EXPORT_PACKAGE and IMPORT_PACKAGE. A
-// worker without History root proofs (after a reload, a lost worker or a new
-// build, and always on another device) verifies every retained version cold:
-// it restores every complete version and runs both digests and the strict
-// static check over it, so the work follows what each version restores, not
-// its compressed snapshot bytes. The bound charges each kind of work to the
-// declared limit that bounds it:
-//   every complete version this build writes declares its canonical
-//     project's UTF-8 length, projectBytes, in its body and descriptor (a /2
-//     version without it is refused); a cold decode checks the declared
-//     sizes against it before the restore and measures it in the digest pass,
-//     and the total is bounded by maxRestoredProjectBytes, 32 GiB, enforced at
-//     commit and import with HISTORY_LIMIT_REACHED. The real Stage 30 History
-//     of hosted run 42374851354 needs 16,046,911,459 bytes (14.94 GiB): 2.14x
-//     headroom;
-//   the segment and part references a version restores follow its declared
-//     bytes (a segment holds SEGMENT_MINIMUM bytes or more except an array's
-//     last and one before an item of SEGMENT_TARGET bytes; a value part holds
-//     4096 bytes or more), so they need no term of their own;
-//   the cost of a restored byte follows how many JSON values it holds, the
-//     same in /1 and /2, so it is charged at the slowest shape measured, not
-//     at the real store's rate;
-//   every version has a fixed cost, bounded by maxCheckpoints;
-//   a /1 version written before projectBytes existed declares none: its
-//     inline skeleton is charged by its compressed snapshot bytes at the real
-//     store's measured ratio, and the parts it shares with other versions are
-//     bounded by no declared limit (a gap that predates /2).
-// Rates measured in Node (this repository's container, 2026-11-11 and 12) in
-// a storage-worker realm on the production worker path:
-//   coldMsPerSnapshotMiB 3638: the real Stage 30 store as stored (/1, 431.86
-//     MiB of snapshots): a complete cold import took 1,570,846 ms (a cold
-//     export 1,006,893 ms), charged wholly to snapshot bytes;
-//   coldMsPerVersion 103: 129 complete versions of a blank project: a fully
-//     cold import took 13,289 ms (export 5,499 ms; 128 view references
-//     import in 972 ms), charged wholly to versions;
-//   coldMsPerRestoredMiB 8834: fully cold imports of synthetic /2 Histories,
-//     each charged wholly to its declared restored MiB (cold export in
-//     parentheses): text records 417 (196), long strings 135 (92), 5-byte
-//     integers 1,116 (486) and the same with every item closing a segment by
-//     hash 1,099 (476), small objects 1,646 (676), zeros 3,026 (1,278), empty
-//     arrays 5,770 (2,203), empty objects 8,834 (2,917), the slowest; the real
-//     store re-encoded as /2 took 122 (67). Arrays nested 8 deep are slower
-//     still per byte but exhaust the worker's memory first (in /1 as in /2),
-//     so time does not bound them;
-//   transportMsPerFileMiB 129: per retained-file MiB, export hashing and
-//     classification (3,091 ms / 87.15 MiB) plus base64, gzip and package
-//     digest (55,104 ms per 790.8 MiB of package text, 4/3 text per byte),
-//     from the Stage 30 design's transport-floor export of the same store;
-//   hostedSlowdown 2: the upper end of the 1.5-2x hosted/local factor the
-//     Stage 30 analysis assumes (an assumption, not a measurement).
-// Each rate charges a whole operation to one quantity, so work is counted
-// more than once.
-//   bound = slowdown * (coldMsPerSnapshotMiB * maxCompressedProjectBytes/MiB
-//                       + coldMsPerVersion * maxCheckpoints
-//                       + coldMsPerRestoredMiB * maxRestoredProjectBytes/MiB
-//                       + transportMsPerFileMiB * maxRetainedFileBytes/MiB)
-//         = 2 * (3638 * 512 + 103 * 2048 + 8834 * 32768 + 129 * 1024)
-//         = 583,356,416 ms (about 6.75 days), below setTimeout's 2^31-1 ms.
-// A History of the real store's shape needs a small fraction of it (its cold
-// import took 31 minutes); only a value-dense History near the limits, or a
-// hung worker, approaches it. A tighter bound needs a declared limit on the
-// JSON values a History restores.
-const HISTORY_WATCHDOG_MEASUREMENT=Object.freeze({coldMsPerSnapshotMiB:3638,coldMsPerVersion:103,coldMsPerRestoredMiB:8834,transportMsPerFileMiB:129,hostedSlowdown:2});
-const STORAGE_WORKER_HISTORY_TIMEOUT_MS=Math.ceil(HISTORY_WATCHDOG_MEASUREMENT.hostedSlowdown*(HISTORY_WATCHDOG_MEASUREMENT.coldMsPerSnapshotMiB*HISTORY_LIMITS.maxCompressedProjectBytes/1048576+HISTORY_WATCHDOG_MEASUREMENT.coldMsPerVersion*HISTORY_LIMITS.maxCheckpoints+HISTORY_WATCHDOG_MEASUREMENT.coldMsPerRestoredMiB*HISTORY_LIMITS.maxRestoredProjectBytes/1048576+HISTORY_WATCHDOG_MEASUREMENT.transportMsPerFileMiB*HISTORY_LIMITS.maxRetainedFileBytes/1048576));
+// Null denotes device-limited storage in the public History API.
+const HISTORY_LIMITS=Object.freeze({maxCheckpoints:null,maxCompressedProjectBytes:null,maxRetainedFileBytes:null,maxRestoredProjectBytes:null});
+const HISTORY_PROOFS_PER_JOB=2048;
+// Backup verification reports completed work. This bounds inactivity even
+// when an archive contains more checkpoints or bytes than earlier releases allowed.
+const STORAGE_WORKER_HISTORY_TIMEOUT_MS=600000;
 const historyKey=jobId=>'recovery:'+String(jobId);
 const snapshotKey=(jobId,id)=>historyKey(jobId)+':snapshot:'+id;
 const historyFileKey=(jobId,sha256)=>historyKey(jobId)+':bytes:'+sha256;
@@ -2323,7 +2461,9 @@ function validateRecoveryManifest(state){
   // This synchronous pass owns no cross-read validation result. A completed
   // path has already reached a root without a missing parent or cycle; later
   // entries can stop there while retaining first-failure traversal order.
-  const completedParents=new Set();
+  const mutationScope=scopedHistory(state);
+  if(mutationScope&&!verifiedValuesEqual(state.entries.slice(0,mutationScope.size),mutationScope.state.entries))throw invalidHistoryPages();
+  const completedParents=mutationScope?new Set(mutationScope.positions.keys()):new Set();
   for(const entry of state.entries){
     const seen=new Set();let current=entry;
     while(current){
@@ -2370,7 +2510,9 @@ function validateRecoveryManifest(state){
     }
   }
   validateHistoryCompatibility(state);
-  const snapshotBytes=state.entries.reduce((n,entry)=>n+Number(entry.byteSize),0),fileBytes=Object.values(state.files).reduce((n,file)=>n+Number(file.byteSize),0);
+  const additions=mutationScope?state.entries.slice(mutationScope.size):state.entries;
+  const newFiles=mutationScope?Object.entries(state.files).filter(([key])=>!Object.hasOwn(mutationScope.state.files,key)).map(([,file])=>file):Object.values(state.files);
+  const snapshotBytes=additions.reduce((n,entry)=>n+Number(entry.byteSize),mutationScope?.row.value.compressedProjectBytes||0),fileBytes=newFiles.reduce((n,file)=>n+Number(file.byteSize),mutationScope?.row.value.retainedFileBytes||0);
   if(!Number.isSafeInteger(snapshotBytes)||!Number.isSafeInteger(fileBytes)||snapshotBytes<0||fileBytes<0||snapshotBytes!==state.compressedProjectBytes||fileBytes!==state.retainedFileBytes)throw storageError('Recovery storage accounting does not match its retained contents.','HISTORY_VERSION_MISMATCH');
 }
 function checkpointCompatibilityObservation(facts){
@@ -2385,17 +2527,8 @@ function validateHistoryCompatibility(state){
   for(const issue of row.issues){const source=state.entries.find(item=>item.id===issue.checkpointId);if(!source||source.workSha256!==issue.declaredWorkSha256||(source.id!==entry.id&&source.id!==entry.projectReference?.checkpointId))throw storageError('Recovery observation does not identify its original work dependency.','HISTORY_VERSION_MISMATCH');}
  }
 }
-function nonactivatableHistoryEntry(state,id){return state.compatibility?.observations.some(row=>row.checkpointId===id)===true;}
-// The decode work a History holds: the canonical project bytes every complete
-// version written by this build declares (projectBytes). Only a /1 version
-// written before projectBytes existed lacks it (a /2 version without it is
-// refused: assertHistoryVersionProjectBytes); the watchdog derivation beside
-// HISTORY_LIMITS says what bounds such a version's decode work.
-function historyRestoredProjectBytes(state){return state.entries.reduce((total,entry)=>total+(Object.hasOwn(entry,'projectBytes')?Number(entry.projectBytes):0),0);}
-// No build writes a /2 version without projectBytes. A descriptor or body
-// whose part list is /2 and that does not declare a positive safe integer is
-// refused, so the decode work of every /2 version counts toward
-// HISTORY_LIMITS.maxRestoredProjectBytes.
+function nonactivatableHistoryEntry(state,id){return scopedHistory(state)?.unavailable?.has(id)===true||state.compatibility?.observations.some(row=>row.checkpointId===id)===true;}
+// Segmented versions bind their canonical byte length in both the descriptor and body.
 function assertHistoryVersionProjectBytes(descriptor,message='Recovery storage accounting does not match its retained contents.'){
   if(descriptor?.projectParts?.schema===HISTORY_PROJECT_PARTS_SEGMENTED&&!(Number.isSafeInteger(descriptor.projectBytes)&&descriptor.projectBytes>0))throw storageError(message,'HISTORY_VERSION_MISMATCH');
 }
@@ -2428,12 +2561,13 @@ function historyViewContinues(earlier,later,typedDraft){
 // records exactly this project, and only while the entry it becomes later
 // (its view, the file list and fixed identities) still fits.
 function historyCurrentViewAdmitted(state,active,projectDigest,view,files,supersedesViewSha256){
-  if(view.pendingMutation||!active?.viewSha256||active.projectSha256!==projectDigest||state.activeProjectSha256!==projectDigest||supersedesViewSha256!==(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):active.viewSha256))return false;
-  const bytes=new Blob([JSON.stringify({artifacts:files.map(historyDescriptor),view})]).size;
-  return state.compressedProjectBytes+Math.ceil(bytes*1.001)+4096<=HISTORY_LIMITS.maxCompressedProjectBytes;
+  if(view.pendingMutation||!active?.viewSha256||active.projectSha256!==projectDigest||state.activeProjectSha256!==projectDigest||supersedesViewSha256!==(overriddenViewDigest(state)||active.viewSha256))return false;
+  return true;
 }
-function assertHistoryLimits(state){
-  if(state.entries.length+(historyPendingView(state)?1:0)>HISTORY_LIMITS.maxCheckpoints||state.compressedProjectBytes>HISTORY_LIMITS.maxCompressedProjectBytes||state.retainedFileBytes>HISTORY_LIMITS.maxRetainedFileBytes||historyRestoredProjectBytes(state)>HISTORY_LIMITS.maxRestoredProjectBytes)throw storageError('History storage limit reached. The current project and every retained version are preserved. Export a complete backup before continuing in a new project.','HISTORY_LIMIT_REACHED');
+function assertHistoryAccounting(state){
+  for(const value of [state.compressedProjectBytes,state.retainedFileBytes]){
+    if(!Number.isSafeInteger(value)||value<0)throw storageError('Recovery byte totals cannot be represented exactly.','HISTORY_VERSION_MISMATCH');
+  }
 }
 function historyArtifactsSha256(rows){return hash.sha256Value(rows.map(historyDescriptor).sort((a,b)=>hash.compareUnicodeScalarSequence(a.artifactId,b.artifactId)));}
 function historyWorkSha256(project){const work={...project};for(const key of HISTORY_ACTIVATION_FIELDS)delete work[key];return hash.sha256Value(work);}
@@ -2578,8 +2712,8 @@ function retainHistoryProof(ledger,jobId,key,record){
   const job=String(jobId);let bucket=ledger.get(job);
   if(bucket)ledger.delete(job);else bucket=new Map();
   ledger.set(job,bucket);while(ledger.size>HISTORY_PROOF_JOBS)ledger.delete(ledger.keys().next().value);
-  // A job retains at most HISTORY_LIMITS.maxCheckpoints versions.
-  bucket.delete(key);bucket.set(key,record);while(bucket.size>HISTORY_LIMITS.maxCheckpoints)bucket.delete(bucket.keys().next().value);
+  // Eviction drops reusable proofs only. Every checkpoint remains in storage.
+  bucket.delete(key);bucket.set(key,record);while(bucket.size>HISTORY_PROOFS_PER_JOB)bucket.delete(bucket.keys().next().value);
 }
 function historyRootProof(jobId,sha256){return HISTORY_ROOT_PROOFS?historyRootProofs.get(String(jobId))?.get(String(sha256))||null:null;}
 // A pair is keyed by its project digest and the digest of the exact descriptor
@@ -3206,33 +3340,57 @@ function usableRootContinuation(proof,read,descriptor){
 }
 // External Blob work resumes in a live IndexedDB request event. A request-only
 // pump does not make an arbitrary promise continuation transaction-active.
-function checkpointTransactionOwner(tx,jobId){
+function checkpointTransactionOwner(tx,jobId,operationProgress=null){
   const meta=tx.objectStore(META),gates=new Set(),ready=[];
-  let running=true,terminal=false,failure=null,timer;
-  const stopGates=error=>{for(const gate of gates)gate.reject(error);gates.clear();ready.length=0;};
-  const completion=storageEvent('TRANSACTION',(resolve,reject,active)=>{
-    tx.oncomplete=()=>{terminal=true;running=false;clearTimeout(timer);if(gates.size)stopGates(storageError('Checkpoint transaction completed before verification.','HISTORY_TRANSACTION_INACTIVE'));if(active())resolve();};
-    tx.onerror=()=>{};
-    tx.onabort=()=>{terminal=true;running=false;clearTimeout(timer);const error=failure||tx.error||storageError('Checkpoint transaction aborted.','HISTORY_TRANSACTION_ABORTED');stopGates(error);if(active())reject(error);};
-  },tx);
-  completion.catch(()=>{});
-  const abort=error=>{failure=failure||error;running=false;clearTimeout(timer);stopGates(failure);if(!terminal)try{tx.abort();}catch{}return failure;};
-  const external=promise=>new Promise((resolve,reject)=>{
-    if(!running||terminal){reject(failure||storageError('Checkpoint transaction is closed.','HISTORY_TRANSACTION_INACTIVE'));return;}
-    const gate={resolve,reject};gates.add(gate);
-    Promise.resolve(promise).then(value=>{if(gates.has(gate))ready.push(()=>{gates.delete(gate);resolve(value);});},error=>{if(gates.has(gate))ready.push(()=>{gates.delete(gate);reject(error);});});
-  });
+  let phase='VERIFYING',settled=false,primary,outcome,timer=null,byteLease=null,abortRequested=false,resolveCompletion,rejectCompletion;
+  const completion=new Promise((resolve,reject)=>{resolveCompletion=resolve;rejectCompletion=reject;});completion.catch(()=>{});
+  const closedError=()=>primary===undefined?storageError('Checkpoint transaction is closed.','HISTORY_TRANSACTION_INACTIVE'):primary.error;
+  const closeGates=error=>{for(const gate of gates)gate.reject(error);gates.clear();ready.length=0;if(byteLease)byteLease.open=false;byteLease=null;};
+  const clearDeadline=()=>{if(timer!==null)clearTimeout(timer);timer=null;};
+  const settle=(ok,value,nativeTerminal=true,uncertainOutcome=false)=>{if(settled)return;settled=true;outcome={uncertain:uncertainOutcome,value};phase=nativeTerminal?'TERMINAL':'UNCONFIRMED';clearDeadline();closeGates(ok?storageError('Checkpoint transaction completed before verification.','HISTORY_TRANSACTION_INACTIVE'):value);ok?resolveCompletion(value):rejectCompletion(value);};
+  const uncertain=message=>{const error=Object.assign(storageError(message,'STORAGE_OUTCOME_UNCONFIRMED'),{existingProjectsUnchanged:false});if(primary!==undefined)error.cause=primary.error;return error;};
+  const requestAbort=()=>{if(abortRequested)return;abortRequested=true;try{tx.abort();}catch{/* Only a native terminal event or receipt read can confirm the outcome. */}};
+  const armTerminal=()=>{clearDeadline();timer=setTimeout(()=>{if(settled)return;const error=uncertain('Checkpoint transaction did not report its terminal outcome. Reload and verify the saved project before retrying.');storageDeadlineTransactions.set(error,tx);requestAbort();settle(false,error,false,true);},STORAGE_IO_TIMEOUT_MS);};
+  const abort=error=>{
+    if(primary===undefined)primary={error};
+    if(settled)return primary.error;
+    if(phase!=='ABORTING'){phase='ABORTING';clearDeadline();closeGates(primary.error);requestAbort();if(!settled)armTerminal();}
+    return primary.error;
+  };
+  const armVerification=()=>{clearDeadline();timer=setTimeout(()=>{if(phase!=='VERIFYING'||settled)return;const error=Object.assign(storageError('Checkpoint dependency verification stopped making progress.','HISTORY_TRANSACTION_TIMEOUT'),{existingProjectsUnchanged:false});storageDeadlineTransactions.set(error,tx);abort(error);},STORAGE_CHECKPOINT_TIMEOUT_MS);};
+  const progress=()=>{if(phase!=='VERIFYING'||settled)throw closedError();armVerification();operationProgress?.advance();};
+  tx.oncomplete=()=>{if(settled)return;if(phase==='FINISHING'&&primary===undefined)settle(true);else settle(false,uncertain('Checkpoint transaction completed without its confirmed publication boundary. Reload and verify the saved project before retrying.'),true,true);};
+  tx.onerror=()=>{};
+  tx.onabort=()=>{if(settled)return;settle(false,primary===undefined?(tx.error||storageError('Checkpoint transaction aborted.','HISTORY_TRANSACTION_ABORTED')):primary.error);};
+  const external=promise=>{
+    // Observe even a callback whose result arrives after ownership has closed.
+    const observed=Promise.resolve(promise);observed.catch(()=>{});
+    return new Promise((resolve,reject)=>{
+      if(phase!=='VERIFYING'||settled){reject(closedError());return;}
+      const gate={resolve,reject};gates.add(gate);
+      observed.then(value=>{if(gates.has(gate))ready.push(()=>{if(!gates.has(gate))return;gates.delete(gate);try{progress();resolve(value);}catch(error){reject(error);abort(error);}});},error=>{if(gates.has(gate))ready.push(()=>{if(!gates.has(gate))return;gates.delete(gate);reject(error);});});
+    });
+  };
+  const hashBytes=async blob=>{
+    if(phase!=='VERIFYING'||settled)throw closedError();
+    if(!(blob instanceof Blob)||byteLease)throw storageError('Checkpoint byte progress requires one owned Blob.','HISTORY_PROGRESS_INVALID');
+    const lease={size:blob.size,offset:0,open:true};byteLease=lease;
+    try{return await external(hash.sha256Bytes(blob,{onProgress(completed,total){
+      if(phase!=='VERIFYING'||settled||!lease.open||byteLease!==lease)throw closedError();
+      if(total!==lease.size||!Number.isSafeInteger(completed)||completed<=lease.offset||completed>lease.size||completed-lease.offset>65536)throw storageError('Checkpoint byte progress did not advance through its owned Blob.','HISTORY_PROGRESS_INVALID');
+      lease.offset=completed;progress();
+    }}));}finally{lease.open=false;if(byteLease===lease)byteLease=null;}
+  };
   const pump=()=>{
-    if(!running||terminal)return;
+    if(phase!=='VERIFYING'||settled)return;
     let pending;try{pending=meta.count(historyKey(jobId));}catch(error){abort(error);return;}
-    pending.onsuccess=()=>{const callbacks=ready.splice(0);for(const callback of callbacks)callback();if(running)pump();};
+    pending.onsuccess=()=>{if(phase!=='VERIFYING'||settled)return;const callbacks=ready.splice(0);for(const callback of callbacks)callback();if(phase==='VERIFYING'&&!settled)pump();};
     pending.onerror=event=>{event.preventDefault();abort(pending.error||storageError('Checkpoint verification request failed.','HISTORY_TRANSACTION_FAILED'));};
   };
-  timer=setTimeout(()=>abort(storageError('Checkpoint dependency verification timed out.','HISTORY_TRANSACTION_TIMEOUT')),STORAGE_IO_TIMEOUT_MS);
-  pump();
-  return {external,completion,abort,finish(){running=false;clearTimeout(timer);}};
+  armVerification();pump();
+  return Object.freeze({external,hashBytes,completion,abort,selectedFailure(){return outcome?.uncertain?outcome.value:primary===undefined?outcome?.value:primary.error;},finish(){if(phase!=='VERIFYING'||settled)throw closedError();if(gates.size||byteLease)throw storageError('Checkpoint publication still has pending verification.','HISTORY_TRANSACTION_INACTIVE');phase='FINISHING';clearDeadline();armTerminal();}});
 }
-async function commitRootCheckpoint(jobId,project,verifiedRead,prepared,operationId,checkpointId){
+async function commitRootCheckpoint(jobId,project,verifiedRead,prepared,operationId,checkpointId,checkpointProgress=null){
   const root=prepared.retainedRoot,primitive=root.primitive,rootValueCapture=copyCheckpointValueSnapshot(root.snapshot);let stateCapture=null;
   const pairInputs=captureHistoryProofInputs();
   try{
@@ -3241,21 +3399,21 @@ async function commitRootCheckpoint(jobId,project,verifiedRead,prepared,operatio
   const snapshotSources=prepared.snapshots.map(snapshot=>({blob:snapshot.blob,descriptor:copyVerifiedTree((({blob,...descriptor})=>descriptor)(snapshot))}));
   const newFileSources=prepared.newFiles.map(file=>({sha256:file.sha256,blob:file.blob,byteSize:file.blob?.size}));
   const gateUnchanged=()=>root.primitive===primitive&&rootDigestPrimitivesUnchanged(primitive)&&verifiedRead.project===project&&project.projectSha256===verifiedRead.digest&&verifiedRead.digest===root.projectSha256&&verifiedValuesEqual(rootDigests,{projectSha256:root.projectSha256,workSha256:root.workSha256})&&verifiedValuesEqual(rootDescriptorSnapshot,root.descriptor)&&unchangedCheckpointValueSnapshot(rootValueCapture,root.project)&&unchangedCheckpointValueSnapshot(rootValueCapture,canonicalProject(project))&&unchangedCheckpointValueSnapshot(stateCapture,prepared.state)&&verifiedValuesEqual(rootBodySnapshot,{...root.body,project:undefined,artifacts:root.body.artifacts.map(historyDescriptor)})&&snapshotSources.length===prepared.snapshots.length&&!snapshotSources.some((source,index)=>source.blob!==prepared.snapshots[index]?.blob||!verifiedValuesEqual(source.descriptor,(({blob,...descriptor})=>descriptor)(prepared.snapshots[index])))&&newFileSources.length===prepared.newFiles.length&&!newFileSources.some((source,index)=>source.blob!==prepared.newFiles[index]?.blob||source.sha256!==prepared.newFiles[index]?.sha256||source.byteSize!==prepared.newFiles[index]?.blob?.size);
-  const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),owner=checkpointTransactionOwner(tx,jobId),meta=tx.objectStore(META);
+  const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),owner=checkpointTransactionOwner(tx,jobId,checkpointProgress),meta=tx.objectStore(META);
   try{
-    const row=await projectRowWithOperations(tx,jobId,verifiedRead),current=(await request(meta.get(historyKey(jobId))))?.value;
+    const row=await projectRowWithOperations(tx,jobId,verifiedRead),historyRow=await transactionHistoryForPublication(tx,jobId,prepared.state),current=historyRow?.value;
     if(row?.projectSha256!==project.projectSha256)throw storageError('Project changed after checkpoint preparation.','STALE_PROJECT_REVISION');
     if(Number(current?.generation||0)!==prepared.expectedGeneration||!verifiedValuesEqual(current,root.baseState))throw storageError('Project History changed in another tab.','STALE_HISTORY_REVISION');
     validateRecoveryManifest(current);
     const storedRoot=(await request(meta.get(snapshotKey(jobId,root.descriptor.id))))?.value;
-    if(nonactivatableHistoryEntry(current,root.descriptor.id)||!verifiedValuesEqual((({blob,...descriptor})=>descriptor)(storedRoot||{}),root.descriptor)||!(storedRoot?.blob instanceof Blob)||storedRoot.blob.size!==root.descriptor.byteSize||await owner.external(hash.sha256Bytes(storedRoot.blob))!==root.descriptor.sha256)throw storageError('The retained root changed before checkpoint commit.','HISTORY_SNAPSHOT_INTEGRITY_FAILED');
+    if(nonactivatableHistoryEntry(current,root.descriptor.id)||!verifiedValuesEqual((({blob,...descriptor})=>descriptor)(storedRoot||{}),root.descriptor)||!(storedRoot?.blob instanceof Blob)||storedRoot.blob.size!==root.descriptor.byteSize||await owner.hashBytes(storedRoot.blob)!==root.descriptor.sha256)throw storageError('The retained root changed before checkpoint commit.','HISTORY_SNAPSHOT_INTEGRITY_FAILED');
     const bytes=new Map();
     const byteObservations=new WeakMap();
     async function retainedBytes(sha256,byteSize){
       const found=bytes.get(sha256);if(found){if(found.blob.size!==byteSize)throw storageError('Retained content sizes conflict.','HISTORY_VERSION_MISMATCH');return found;}
       const body=(await request(meta.get(historyFileKey(jobId,sha256))))?.value;
       const bytePrimitive=checkpointBytePrimitives(body?.blob);
-      if(body?.sha256!==sha256||!(body.blob instanceof Blob)||body.blob.size!==byteSize||await owner.external(hash.sha256Bytes(body.blob))!==sha256)throw storageError('Retained bytes changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
+      if(body?.sha256!==sha256||!(body.blob instanceof Blob)||body.blob.size!==byteSize||await owner.hashBytes(body.blob)!==sha256)throw storageError('Retained bytes changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
       if(checkpointBytePrimitivesMatch(bytePrimitive)){const observation={blob:body.blob,byteSize,sha256,primitive:bytePrimitive};checkpointByteObservations.add(observation);byteObservations.set(body.blob,observation);}
       bytes.set(sha256,body);return body;
     }
@@ -3264,15 +3422,15 @@ async function commitRootCheckpoint(jobId,project,verifiedRead,prepared,operatio
     for(const descriptor of root.body.artifacts){const body=await retainedBytes(descriptor.sha256,descriptor.byteSize);rootArtifacts.push({...historyDescriptor(descriptor),blob:body.blob});}
     const currentRows=await request(tx.objectStore(ARTIFACTS).index('jobId').getAll(String(jobId))),files=await hydrateArtifactRows(tx,currentRows,{backingBodies:{jobId:String(jobId),rows:bytes}});
     if(!verifiedValuesEqual(files.map(historyDescriptor),root.files))throw storageError('Artifact relationships changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
-    for(const file of files)if(!(file.blob instanceof Blob)||file.blob.size!==file.byteSize||(consumeCheckpointByteObservation(file,byteObservations.get(file.blob))||await owner.external(hash.sha256Bytes(file.blob)))!==file.sha256)throw storageError('Artifact bytes changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
+    for(const file of files)if(!(file.blob instanceof Blob)||file.blob.size!==file.byteSize||(consumeCheckpointByteObservation(file,byteObservations.get(file.blob))||await owner.hashBytes(file.blob))!==file.sha256)throw storageError('Artifact bytes changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
     await owner.external(hydrateLegacyRunPromptContexts(root.project,rootArtifacts));
     await owner.external(verifyOriginalSourceBindings(root.project,rootArtifacts));
     await owner.external(verifyOriginalSourceBindings(project,files));
     for(const snapshot of prepared.snapshots)if(await request(meta.get(snapshotKey(jobId,snapshot.id))))throw storageError('A retained version cannot be overwritten.','IMMUTABLE_HISTORY_CONFLICT');
-    for(const file of newFileSources)if(!(file.blob instanceof Blob)||prepared.state.files[file.sha256]?.byteSize!==file.byteSize||await owner.external(hash.sha256Bytes(file.blob))!==file.sha256)throw storageError('New retained bytes changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
+    for(const file of newFileSources)if(!(file.blob instanceof Blob)||prepared.state.files[file.sha256]?.byteSize!==file.byteSize||await owner.hashBytes(file.blob)!==file.sha256)throw storageError('New retained bytes changed before checkpoint commit.','HISTORY_FILE_INTEGRITY_FAILED');
     const checkpointViews=[];
     for(const snapshot of prepared.snapshots){const {payload}=await owner.external(readPackageJson(snapshot.blob,{spoolArtifacts:false}));checkpointViews.push(payload.view);}
-    const catalog=clone((await request(meta.get('recoveryCatalog')))?.value||{});
+    const catalog=clone((await readHistoryCatalog(meta,jobId))?.value||{});
     // Final synchronous gate: no await can intervene between these decisions
     // and every dependent write. Validation is carried only below, for this
     // gated root, under its unchanged recorded validators.
@@ -3319,9 +3477,8 @@ async function commitRootCheckpoint(jobId,project,verifiedRead,prepared,operatio
     if(!gateUnchanged())throw storageError('Checkpoint validation changed its source or write inputs.','HISTORY_VERSION_MISMATCH');
     for(const file of prepared.newFiles)meta.put({key:historyFileKey(jobId,file.sha256),value:{sha256:file.sha256,blob:file.blob},updatedAt:now()});
     for(const snapshot of prepared.snapshots)meta.put({key:snapshotKey(jobId,snapshot.id),value:snapshot,updatedAt:now()});
-    meta.put({key:historyKey(jobId),value:prepared.state,updatedAt:now()});
-    catalog[jobId]={jobId,title:prepared.state.title||'Saved project',activeId:prepared.state.activeId,activeRevision:prepared.state.activeRevision||0,removed:Boolean(prepared.state.removed)};
-    meta.put({key:'recoveryCatalog',value:catalog,updatedAt:now()});fault('during-history-write');recordWorkerCommit(tx,operationId,project,project.projectSha256,checkpointId);
+    installHistoryState(meta,prepared,jobId,prepared.state,historyRow);
+    installHistoryCatalog(meta,prepared,jobId,prepared.state,catalog);fault('during-history-write');recordWorkerCommit(tx,operationId,project,project.projectSha256,checkpointId);
     owner.finish();await owner.completion;
     rootCertificates.add(root);recentOperationalCommitRead=carryCapturedIntegrity({...verifiedRead,retainedRoot:root},verifiedRead);
     // The committed root's own artifact pair: its custody and source checks
@@ -3329,11 +3486,22 @@ async function commitRootCheckpoint(jobId,project,verifiedRead,prepared,operatio
     if(pairInputs&&root.validators)mintHistoryPairProof(jobId,root.projectSha256,rootArtifacts,root.derivedVerified?{derived:'STRICT',derivedAt:root.derivedAt,validators:root.validators,inputs:pairInputs}:{derived:carriedDerived?'NOT_CHECKED':'NOT_STRICT',validators:root.validators,inputs:pairInputs});
     if(HISTORY_ROOT_PROOFS)await proveCommittedReferences(jobId,prepared);
     return checkpointId;
-  }catch(error){const failure=owner.abort(error);await owner.completion.catch(()=>{});throw failure;}
+  }catch(error){owner.abort(error);await owner.completion.catch(()=>{});throw owner.selectedFailure();}
   }finally{releaseCheckpointValueSnapshot(rootValueCapture);if(stateCapture)releaseCheckpointValueSnapshot(stateCapture);}
 }
 
-function historyUndoId(state){const byId=new Map(state.entries.map(entry=>[entry.id,entry])),active=byId.get(state.activeId);if(!active)return null;const same=active.workSha256||active.projectSha256;let prior=byId.get(active.parentId);while(prior&&(nonactivatableHistoryEntry(state,prior.id)||(prior.workSha256||prior.projectSha256)===same))prior=byId.get(prior.parentId);return prior?.id||null;}
+function historyRedoId(state){return (state.redo||[]).find(id=>!nonactivatableHistoryEntry(state,id))||null;}
+function historyUndoId(state){
+  const byId=new Map(state.entries.map(entry=>[entry.id,entry])),active=byId.get(state.activeId);
+  if(!active)return null;
+  const same=active.workSha256||active.projectSha256;
+  let prior=byId.get(active.parentId),remaining=byId.size;
+  while(prior&&(nonactivatableHistoryEntry(state,prior.id)||(prior.workSha256||prior.projectSha256)===same)){
+    if(!remaining--)throw storageError('Recovery history contains a cycle.','HISTORY_VERSION_MISMATCH');
+    prior=byId.get(prior.parentId);
+  }
+  return prior?.id||null;
+}
 function assertRecoveryViewFiles(jobId,view,artifacts){
  const byId=new Map(artifacts.map(row=>[row.artifactId,row]));
  for(const selection of Object.values(view?.fileSelections||{})){
@@ -3341,7 +3509,7 @@ function assertRecoveryViewFiles(jobId,view,artifacts){
   for(const file of selection.files){const row=byId.get(file.artifactId);if(!row||row.lineage?.role!=='FILE_SELECTION_RECOVERY'||row.lineage?.selectionKind!==selection.kind||Number(row.lineage?.stage)!==Number(selection.stage)||row.filename!==file.filename||row.mediaType!==file.mediaType||row.byteSize!==file.byteSize||row.sha256!==file.sha256)throw storageError('A saved file selection is missing or incompatible.','HISTORY_FILE_INTEGRITY_FAILED');}
  }
 }
-async function readHistoryView(jobId,checkpointId=null){const state=await metaGet(historyKey(jobId)),id=checkpointId||state?.activeId;if(!id)return null;const saved=await readRetainedCheckpoint(jobId,id,state);return clone(id===state.activeId&&state.activeViewOverride?state.activeViewOverride:saved.view);}
+async function readHistoryView(jobId,checkpointId=null,{originalCheckpoint=false}={}){const state=await readHistoryForMutation(jobId,{digests:[],sessionId:null,checkpointId,includeView:!originalCheckpoint}),id=checkpointId||state?.activeId;if(!id)return null;const saved=await readRetainedCheckpoint(jobId,id,state);return clone(!originalCheckpoint&&id===state.activeId&&state.activeViewOverride?state.activeViewOverride:saved.view);}
 function assertHistoryProjectParts(parts){
   if(parts?.schema===HISTORY_PROJECT_PARTS_SEGMENTED)return assertSegmentedHistoryProjectParts(parts);
   const seen=new Set();
@@ -3452,15 +3620,8 @@ function assertHistoryRecordPartsRetained(state,entry,record){
 // write. A corrupted inline or state-form entry is refused, never converted or
 // carried forward. Entries named by a compatibility observation stay inline:
 // descriptorSha256 binds that shape.
-// Version skew: this conversion is one-way, and HISTORY_SCHEMA and DB_VERSION
-// are unchanged, so an earlier build cannot tell that the state is newer. A
-// tab still running a build without state-form support (during a deploy) or a
-// rollback to such a build compares its record with a converted entry and
-// refuses History reads, checkpoints, undo, restore and export with its
-// integrity errors (HISTORY_VERSION_MISMATCH, HISTORY_SNAPSHOT_INTEGRITY_FAILED);
-// plain project writes still succeed. Nothing is lost: every record keeps its
-// complete descriptor, and this build reads the state again. A rollback past
-// this build needs the state entries re-inflated from their records first.
+// Version 4 fences older database writers. Existing state-form and inline
+// entries remain readable. A pre-v4 build cannot open the upgraded database.
 // Segmented roots (closed-loop-recovery-project-parts/2) are one-way in the
 // same way: a build without /2 refuses every version written as /2 (reads,
 // restore, checkpoints from it, export and import of a backup holding it) in
@@ -3713,6 +3874,31 @@ function historyCanonicalIdentity(value){
 // every use reads the current archived row and binds its actual immutable Blob.
 // The private snapshot also detects mutation of the operation's parsed-part map.
 const importedPartProofs=new WeakMap();
+// Bound only the decoded values retained for reuse across a complete History
+// scan. This is an encoded-byte charge, not a JS heap measurement or a project
+// admission limit. Import also retains a private decoded snapshot, so charges
+// two copies. An oversized value is still decoded and checked by its reader;
+// it simply receives no cache entry. Restored projects and a current segmented
+// array's local values remain owned by their existing readers.
+const HISTORY_DECODED_PART_CACHE_BYTES=8*1024*1024,HISTORY_DECODED_PART_CACHE_ENTRIES=128;
+function decodedHistoryPartCache(copies=1){
+  const entries=new Map();let byteSize=0;
+  return Object.freeze({
+    get size(){return entries.size;},
+    get byteSize(){return byteSize;},
+    get(key){const entry=entries.get(key);if(!entry)return undefined;entries.delete(key);entries.set(key,entry);return entry.value;},
+    set(key,value){
+      const prior=entries.get(key);if(prior){entries.delete(key);byteSize-=prior.charge;}
+      const descriptor=value&&Object.getOwnPropertyDescriptor(value,'byteSize'),size=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:null;
+      if(!Number.isSafeInteger(size)||size<0||size>HISTORY_DECODED_PART_CACHE_BYTES/copies)return this;
+      const charge=size*copies;
+      while(entries.size&&(entries.size>=HISTORY_DECODED_PART_CACHE_ENTRIES||byteSize+charge>HISTORY_DECODED_PART_CACHE_BYTES)){
+        const oldest=entries.keys().next().value;byteSize-=entries.get(oldest).charge;entries.delete(oldest);
+      }
+      entries.set(key,{value,charge});byteSize+=charge;return this;
+    }
+  });
+}
 async function restoreHistoryProject(body,readFile,verifiedParts=new Map(),verifiedByteDigests=null){
   if(!body.projectParts)return bindImportDigestScope(body.project,verifiedParts);
   assertHistoryProjectParts(body.projectParts);
@@ -3830,7 +4016,7 @@ async function encodeCheckpoint(project,artifactRows,{id=crypto.randomUUID(),par
   // A write never commits a part list its own readers refuse.
   if(contents?.projectParts)assertHistoryProjectParts(contents.projectParts);
   // A complete version declares its canonical project's UTF-8 length, the
-  // decode work HISTORY_LIMITS.maxRestoredProjectBytes bounds, measured on
+  // decode work of this version, measured on
   // the encoding before its envelope is assembled.
   const projectBytes=contents?historyEncodedProjectBytes(contents):undefined;
   const body={schema:HISTORY_SCHEMA,id,jobId,parentId,label,workSha256,artifactManifestSha256,createdAt:now(),...(projectReference?{projectReference:clone(projectReference)}:contents),projectSha256:projectDigest,...(contents?{projectBytes}:{}),artifacts,view:clone(view)};
@@ -3968,14 +4154,33 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
   // static integrity fallback cannot authorize stale precomputed identities.
   const assertDigestPair=project=>{if(project!==next||!verifiedDigestPair)return null;const pair=verifiedDigestPair;if(!(project===pair.snapshot?checkpointPairSnapshotMatches(pair):checkpointPairMatches(pair,project))||digests.get(project)!==pair.projectSha256||workDigests.get(project)!==pair.workSha256)throw storageError('Checkpoint digest input changed during preparation.','HISTORY_VERSION_MISMATCH');return pair;};
   assertDigestPair(next);
-  const jobId=projectIdentity(next),existing=baseState||await metaGet(historyKey(jobId));
-  const state=clone(existing||{schema:HISTORY_SCHEMA,jobId,generation:0,activeId:null,activeProjectSha256:null,entries:[],sessions:{},files:{},compressedProjectBytes:0,retainedFileBytes:0,redo:[]});
+  const jobId=projectIdentity(next),existing=baseState||await readHistoryForMutation(jobId,prior&&!importProofs?{digests:[digest(prior),digest(next)],sessionId,deliveryCommands:(next.projectData?.deliveryAttempts||[]).map(row=>String(globalThis.closedLoopWorkflowEngine.recordValue(row,'COMMAND_ID')||'')).filter(Boolean)}:null);
+  const state=copyHistoryForMutation(existing||{schema:HISTORY_SCHEMA,jobId,generation:0,activeId:null,activeProjectSha256:null,entries:[],sessions:{},files:{},compressedProjectBytes:0,retainedFileBytes:0,redo:[]});
   slimHistoryStateEntries(state);
+  const savedScope=scopedHistory(state),viewReceipt=savedScope?.row.historyPages.metadata?.view;
+  // The exact prior draft is needed when a different action must retain it.
+  // A no-op capture and unmodified replacement review carry only its receipt.
+  let priorOverride;
+  async function previousOverride(){
+    if(Object.hasOwn(state,'activeViewOverride'))return state.activeViewOverride;
+    if(!viewReceipt)return null;
+    if(priorOverride)return priorOverride;
+    for(const supplied of [view,supersedesView])if(supplied&&hash.sha256Value(supplied)===viewReceipt.sha256){
+      priorOverride=copyVerifiedTree(supplied);return priorOverride;
+    }
+    const tx=await openTransaction(META,'readonly'),meta=tx.objectStore(META);
+    try{
+      if(!verifiedValuesEqual(await request(meta.get(historyKey(jobId))),savedScope.row))throw storageError('Project History changed before its draft could be read.','STALE_HISTORY_REVISION');
+      priorOverride=await loadMetadataDocument(meta,savedScope.trie,'activeViewOverride');
+      if(!verifiedValuesEqual(metadataView(priorOverride),viewReceipt))throw invalidHistoryPages();
+      await complete(tx);return priorOverride;
+    }catch(error){try{tx.abort();}catch{}throw error;}
+  }
   let preservedPriorView=null;
   if(preserveActiveView&&state.activeId){
     if(!prior||state.activeProjectSha256!==digest(prior))throw storageError('Project History changed before its view could be preserved.','STALE_HISTORY_REVISION');
     const saved=await readRetainedCheckpoint(jobId,state.activeId,state);
-    view=clone(state.activeViewOverride||saved.view);
+    view=clone(await previousOverride()||saved.view);
     if(view?.pendingMutation){
       const source=view.pendingMutation.baseProjectSha256;
       if(source!==digest(prior)&&source!==prior.restoredCandidates?.sourceProjectSha256)throw storageError('The saved correction belongs to another project version.','HISTORY_VERSION_MISMATCH');
@@ -3993,7 +4198,8 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
   // one named control). Any other commit
   // retains it first: as the view of 'Previous project' when that is appended
   // anyway, otherwise as its own entry.
-  const pendingView=historyPendingView(state),pendingViewSha256=pendingView?hash.sha256Value(pendingView):null;
+  const indexedPending=Boolean(!Object.hasOwn(state,'activeViewOverride')&&viewReceipt&&!viewReceipt.pending&&viewReceipt.sha256!==state.entries.find(entry=>entry.id===state.activeId)?.viewSha256);
+  const pendingView=indexedPending&&(view||!viewOnly)?await previousOverride():historyPendingView(state),pendingViewSha256=pendingView?hash.sha256Value(pendingView):null;
   const pendingViewKept=!pendingView||Boolean(view)&&(hash.sha256Value(view)===pendingViewSha256||historyViewRestates(pendingView,view)||Boolean(viewOnly&&coalesceView&&supersedesViewSha256===pendingViewSha256&&historyViewContinues(pendingView,view,typedDraft)));
   // A coalesced capture takes the place of the view it replaces (the current
   // view, else the one its writer names, which must be the view of that
@@ -4001,6 +4207,7 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
   // stays readable as its entry's own and the capture becomes an entry.
   const replacedView=pendingView||(supersedesView&&supersedesViewSha256&&hash.sha256Value(supersedesView)===supersedesViewSha256?supersedesView:null),continuesReplaced=Boolean(view&&replacedView)&&(historyViewRestates(replacedView,view)||historyViewContinues(replacedView,view,typedDraft));
   let files=artifactRows;try{files=files||await readJobArtifactRows(jobId,false);}catch(error){if(!['ARTIFACT_BYTE_REFERENCE_INVALID','ARTIFACT_BYTES_UNAVAILABLE','ARTIFACT_LEGACY_BYTES_INVALID'].includes(error.code))throw error;throw storageError('Cannot preserve History: a stored file is missing or corrupt.','HISTORY_FILE_INTEGRITY_FAILED');}const expectedGeneration=Number(state.generation||0),newFiles=[],snapshots=[];
+  await loadScopedFiles(state,files.map(row=>row.sha256));
   for(const row of files){
     if(!(row.blob instanceof Blob)||row.blob.size!==Number(row.byteSize)||await hash.sha256Bytes(row.blob)!==row.sha256)throw storageError(`Cannot preserve history: stored file ${row.filename} is missing or corrupt.`,'HISTORY_FILE_INTEGRITY_FAILED');
     if(!state.files[row.sha256]){newFiles.push({sha256:row.sha256,blob:row.blob});state.files[row.sha256]={byteSize:row.blob.size};state.retainedFileBytes+=row.blob.size;}
@@ -4009,6 +4216,7 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
   const verifiedValues=new Set();
   async function retainValue(sha256,blob){
     if(verifiedValues.has(sha256))return;
+    await loadScopedFiles(state,[sha256]);
     if(state.files[sha256]){
       const retained=newFiles.find(file=>file.sha256===sha256)||retainedFiles.find(file=>file.sha256===sha256)||await metaGet(historyFileKey(jobId,sha256));
       if(!(retained?.blob instanceof Blob)||retained.blob.size!==state.files[sha256].byteSize||await hash.sha256Bytes(retained.blob)!==sha256)throw storageError('Retained project contents are missing or corrupt. The new version was not committed.','HISTORY_FILE_INTEGRITY_FAILED');
@@ -4025,6 +4233,10 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     let projectReference=null,reusableWork=null,sourceUnchanged=false;
     if(usableBase){
       const retained=snapshots.find(entry=>entry.id===usableBase.id)||await metaGet(snapshotKey(jobId,usableBase.id));
+      // A version encoded by this same preparation is not stored yet: it is
+      // verified and written by the ordinary commit, never treated as a stored
+      // retained root.
+      const preparedHere=snapshots.some(entry=>entry.id===usableBase.id);
       if(!retained?.blob)throw storageError('A retained project body is unavailable. The new checkpoint was not committed.','HISTORY_PROJECT_REFERENCE_UNAVAILABLE');
       const {blob,...descriptor}=retained;
       const bytePrimitive=checkpointBytePrimitives(blob);
@@ -4035,14 +4247,14 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
       // a reused continuation commits only through commitRootCheckpoint, which
       // rereads and rehashes every part inside its transaction (requalification
       // failure throws before any fallback). Non-root preparations check here.
-      if(descriptor.projectParts){assertHistoryProjectParts(descriptor.projectParts);for(const part of historyPartFiles(descriptor.projectParts)){if(state.files[part.sha256]?.byteSize!==part.byteSize)throw storageError('A retained project content dependency is unavailable.','HISTORY_VERSION_MISMATCH');if(!rootPreparation)await retainValue(part.sha256,null);}}
+      if(descriptor.projectParts){assertHistoryProjectParts(descriptor.projectParts);await loadScopedFiles(state,historyPartFiles(descriptor.projectParts).map(part=>part.sha256));for(const part of historyPartFiles(descriptor.projectParts)){if(state.files[part.sha256]?.byteSize!==part.byteSize)throw storageError('A retained project content dependency is unavailable.','HISTORY_VERSION_MISMATCH');if(!rootPreparation||preparedHere)await retainValue(part.sha256,null);}}
       const measuredPair=rootPreparation&&checkpointPairMatches(verifiedRead.checkpointDigestPair,project)?verifiedRead.checkpointDigestPair:null;
       const decoded=await decodeCheckpoint(jobId,{...descriptor,blob},sha=>newFiles.find(file=>file.sha256===sha)||retainedFiles.find(file=>file.sha256===sha)||metaGet(historyFileKey(jobId,sha)),async id=>snapshots.find(entry=>entry.id===id)||metaGet(snapshotKey(jobId,id)),new Map(),new Map(),null,null,null,reuse,measuredPair,rootBytes,null,observedPairs&&!rootPreparation);
       if(measuredPair&&(!checkpointPairMatches(measuredPair,project)||!checkpointPairMatches(measuredPair,decoded.project)))throw storageError('Checkpoint digest input changed during verification.','HISTORY_VERSION_MISMATCH');
       // The current source is compared once here, after the decode await; the
       // same synchronous turn encodes it, and the commit transaction gates it
       // again before writing.
-      const rootQualified=rootPreparation&&rootPreparation.primitive&&unchangedVerifiedProject(rootPreparation.read,project,rootPreparation.read.digest)&&verifiedValuesEqual(canonicalProject(project),decoded.project)&&rootDigestPrimitivesUnchanged(rootPreparation.primitive);
+      const rootQualified=!preparedHere&&rootPreparation&&rootPreparation.primitive&&unchangedVerifiedProject(rootPreparation.read,project,rootPreparation.read.digest)&&verifiedValuesEqual(canonicalProject(project),decoded.project)&&rootDigestPrimitivesUnchanged(rootPreparation.primitive);
       sourceUnchanged=Boolean(rootQualified);
       if(reuse&&decoded.project===reuse.project&&!rootQualified)throw storageError('Deferred checkpoint validation lost its exact private source.','HISTORY_VERSION_MISMATCH');
       if(rootQualified){
@@ -4050,7 +4262,7 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
         // the consumed certificate hands it and its validation to the new candidate.
         // A cold root is validated by its commit transaction at the final gate.
         const inherited=reuse&&decoded.project===reuse.project;
-        rootPreparation.candidate={descriptor:copyVerifiedTree(descriptor),project:decoded.project,snapshot:inherited?reuse.snapshot:copyVerifiedTree(decoded.project),validators:inherited?reuse.validators:null,derivedVerified:inherited&&reuse.derivedVerified===true,derivedAt:inherited?reuse.derivedAt:0,body:decoded,primitive:rootPreparation.primitive,projectSha256:decoded.projectSha256,workSha256:decoded.workSha256,files:files.map(row=>({...historyDescriptor(row)})),baseState:copyVerifiedTree(existing)};
+        rootPreparation.candidate={descriptor:copyVerifiedTree(descriptor),project:decoded.project,snapshot:inherited?reuse.snapshot:copyVerifiedTree(decoded.project),validators:inherited?reuse.validators:null,derivedVerified:inherited&&reuse.derivedVerified===true,derivedAt:inherited?reuse.derivedAt:0,body:decoded,primitive:rootPreparation.primitive,projectSha256:decoded.projectSha256,workSha256:decoded.workSha256,files:files.map(row=>({...historyDescriptor(row)})),baseState:copyHistoryBaseline(existing)};
         if(inherited&&writeDerivations.has(reuse))writeDerivations.set(rootPreparation.candidate,writeDerivations.get(reuse));
       }
       reusableWork=decoded.workSha256||historyWorkSha256(decoded.project);
@@ -4064,13 +4276,13 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     if(boundPair&&(assertDigestPair(project)!==boundPair||snapshot.projectSha256!==boundPair.projectSha256||snapshot.workSha256!==boundPair.workSha256))throw storageError('Checkpoint digest identity changed during encoding.','HISTORY_VERSION_MISMATCH');
     const {blob,...descriptor}=snapshot;state.entries.push(historyStateEntry(descriptor));snapshots.push(snapshot);state.compressedProjectBytes+=blob.size;state.activeId=snapshot.id;state.activeProjectSha256=digest(project);state.activeViewOverride=null;state.redo=[];
   }
-  if(prior&&(state.activeProjectSha256!==digest(prior)||state.entries.find(entry=>entry.id===state.activeId)?.artifactManifestSha256!==historyArtifactsSha256(files)))await append(prior,'Previous project',preservedPriorView||(pendingViewKept?view:pendingView)||historyView(prior));
-  if(!pendingViewKept&&prior&&state.activeViewOverride&&(view||!viewOnly))await append(prior,'Saved view',pendingView);
+  if(prior&&(state.activeProjectSha256!==digest(prior)||state.entries.find(entry=>entry.id===state.activeId)?.artifactManifestSha256!==historyArtifactsSha256(files)))await append(prior,'Previous project',preservedPriorView||(pendingViewKept?view:pendingView)||(indexedPending?await previousOverride():null)||historyView(prior));
+  if(!pendingViewKept&&prior&&overriddenViewDigest(state)&&(view||!viewOnly))await append(prior,'Saved view',pendingView);
   // A no-op preparation still promises a restorable view/session checkpoint.
   // Matching project labels cannot certify its independently stored work.
   // An import whose proofs re-bind that checkpoint (provenRetainedCheckpoint)
   // reads nothing more; any miss reads it cold.
-  const currentEntry=state.entries.find(entry=>entry.id===state.activeId),unchangedView=!(pendingView&&view&&!coalesceView)&&(!view||hash.sha256Value(view)===(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):currentEntry?.viewSha256));
+  const currentEntry=state.entries.find(entry=>entry.id===state.activeId),unchangedView=!(pendingView&&view&&!coalesceView)&&(!view||hash.sha256Value(view)===(overriddenViewDigest(state)||currentEntry?.viewSha256));
   if(state.activeId&&!snapshots.length&&((sessionId&&!state.sessions[sessionId])||(viewOnly&&unchangedView))){
     try{if(!importProofs||rootPreparation||!await provenRetainedCheckpoint(jobId,state,state.activeId,importProofs)){const retained=await readRetainedCheckpoint(jobId,state.activeId,state,rootPreparation?.read,observedPairs&&unchangedView);if(rootPreparation?.read.retainedRoot&&verifiedRetainedContinuations.get(retained)===rootPreparation.read.retainedRoot)rootPreparation.verifiedContinuation=rootPreparation.read.retainedRoot;}}catch(error){
       if(error.code!=='HISTORY_VERSION_MISMATCH'||error.message!=='Saved work identity does not match its complete project.')throw error;
@@ -4080,7 +4292,7 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
       const facts=await inspectRetainedCheckpoint(jobId,state.activeId,state);
       if(facts.integrityValid||facts.measuredWorkSha256!==(workDigests.get(next)||historyWorkSha256(next))||facts.artifactManifestSha256!==historyArtifactsSha256(files))throw error;
       for(const issue of facts.issues)unusableRoots.add(issue.checkpointId);
-      let recoveredView=view||state.activeViewOverride;
+      let recoveredView=view||await previousOverride();
       if(!recoveredView){
         const original=await metaGet(snapshotKey(jobId,state.activeId));
         if(!(original?.blob instanceof Blob)||original.blob.size!==facts.byteSize||await hash.sha256Bytes(original.blob)!==facts.snapshotSha256||hash.sha256Value((({blob,...descriptor})=>descriptor)(original))!==facts.descriptorSha256)throw storageError('The inspected saved view changed before recovery.','HISTORY_SNAPSHOT_INTEGRITY_FAILED');
@@ -4094,7 +4306,7 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     if(!state.activeId)await append(prior||next,'Session start',view);
     state.sessions[sessionId]={checkpointId:state.activeId,startedAt:now()};
   }
-  const active=state.entries.find(entry=>entry.id===state.activeId),viewChanged=view&&hash.sha256Value(view)!==(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):active?.viewSha256);
+  const active=state.entries.find(entry=>entry.id===state.activeId),viewChanged=view&&hash.sha256Value(view)!==(overriddenViewDigest(state)||active?.viewSha256);
   // A capture of the view the operator is still in (coalesceView) is saved as
   // the active version's current view and adds no entry. A plain save of that
   // same view is what retains it as an entry.
@@ -4105,31 +4317,984 @@ async function prepareHistoryCommit(next,prior,{label=null,view=null,preserveAct
     state.activeViewOverride=hash.sha256Value(view)===active.viewSha256?null:clone(view);
     // Nothing of the retained root changed: its certificate continues.
     if(rootPreparation?.read.retainedRoot&&!rootPreparation.candidate)rootPreparation.verifiedContinuation=rootPreparation.read.retainedRoot;
-  }else if(!prior||digest(next)!==digest(prior)||viewChanged||pendingView&&state.activeViewOverride&&viewOnly&&view&&!coalesceView)await append(next,label||historyLabel(next,prior),view);
+  }else if(!prior||digest(next)!==digest(prior)||viewChanged||pendingView&&overriddenViewDigest(state)&&viewOnly&&view&&!coalesceView)await append(next,label||historyLabel(next,prior),view);
   if(!state.activeId)await append(next,label||'Session start',view);
   state.title=String(next.job?.JOB_TITLE||'');state.activeRevision=Number(next.revision||0);state.removed=false;
-  if(viewOnly)state.redo=retainedRedo;reconcileRecoveryTransfers(state,next);state.generation=expectedGeneration+1;assertHistoryLimits(state);
+  if(viewOnly)state.redo=retainedRedo;const metadataScope=scopedHistory(state);if(metadataScope)metadataScope.keepRedo=Boolean(viewOnly);reconcileRecoveryTransfers(state,next);state.generation=expectedGeneration+1;assertHistoryAccounting(state);
   assertDigestPair(next);
   return {state,expectedGeneration,snapshots,newFiles,...(rootPreparation?.candidate?{retainedRoot:rootPreparation.candidate}:{}),...(rootPreparation?.verifiedContinuation&&!rootPreparation.candidate&&!snapshots.length?{verifiedContinuation:rootPreparation.verifiedContinuation}:{})};
 }
+// A representation boundary, not a replacement for a caller's project,
+// custody, candidate, generation, snapshot-absence or receipt checks. Preparation
+// is registered only after each owner finishes its semantic History changes.
+// The legacy backend observes the caller's value at the same write sites as
+// before; no clone, canonical conversion or immutable-authority claim is added.
+// A transaction reads one version of this directory and its pages. Each page's
+// bytes are bound to its slot by the directory digest. Replacing a partially
+// filled tail and publishing its directory use the same IndexedDB transaction.
+const HISTORY_ENTRIES_PER_PAGE=64;
+const LEGACY_HISTORY_PAGE_DIRECTORY='closed-loop-history-entries/1',HISTORY_PAGE_DIRECTORY='closed-loop-history-entries/2';
+const HISTORY_ENTRY_NAMESPACE='historyEntries:v1:';
+const observedHistoryLayouts=new WeakMap(),observedHistoryInputs=new WeakMap();
+const getHistoryLayout=WeakMap.prototype.get.bind(observedHistoryLayouts),setHistoryLayout=WeakMap.prototype.set.bind(observedHistoryLayouts);
+const getHistoryInputs=WeakMap.prototype.get.bind(observedHistoryInputs),setHistoryInputs=WeakMap.prototype.set.bind(observedHistoryInputs);
+
+const historyPagePrefix=jobId=>HISTORY_ENTRY_NAMESPACE+String(jobId).length+':'+String(jobId)+':';
+const invalidHistoryPages=()=>storageError('Retained History pages are missing or inconsistent. Original data is preserved.','HISTORY_PAGE_STORAGE_INVALID');
+
+// Bind navigation metadata to the page digests it was derived from. Page reads
+// can check this receipt without materializing every ancestor of the active ID.
+function historyNavigationDigest(state,directory){
+  if(directory.schema===HISTORY_METADATA_INDEX)return hash.sha256Value([state,directory.schema,directory.count,directory.activeIndex,directory.undoId,directory.fileCount,directory.sessionCount,directory.indexRoot,directory.metadata]);
+  if(directory.schema===HISTORY_INDEXED)return hash.sha256Value([state,directory.schema,directory.count,directory.activeIndex,directory.undoId,directory.fileCount,directory.sessionCount,directory.indexRoot]);
+  return hash.sha256Value([state.jobId,state.generation,state.activeId,directory.count,directory.activeIndex,
+    directory.undoId,state.redo||[],state.compatibility?.observations||[],directory.indexRoot??directory.digests]);
+}
+// Each bounded index node is addressed by a job-local hash-prefix path and
+// authenticated by its parent. A missing child in a verified branch proves
+// absence. Paths overwritten in a publication are re-read in that transaction.
+const HISTORY_INDEXED='closed-loop-history-entries/3',HISTORY_INDEX_NAMESPACE='historyIndex:v1:';
+const historyIndexPrefix=id=>HISTORY_INDEX_NAMESPACE+String(id).length+':'+id+':';
+const indexKeyPath=key=>hash.sha256Text(key);
+const historyIndexes=new WeakMap(),scopedHistories=new WeakMap();
+const savedIndex=WeakMap.prototype.get.bind(historyIndexes),saveIndex=WeakMap.prototype.set.bind(historyIndexes);
+const scopedHistory=WeakMap.prototype.get.bind(scopedHistories),setScopedHistory=WeakMap.prototype.set.bind(scopedHistories);
+function historyTrie(prefix,root=null){
+  const records=new Map(),before=new Map(),changed=new Set();
+  const digest=value=>hash.sha256Text(JSON.stringify(value));
+  const getChild=(node,nibble)=>node.items.find(pair=>pair[0]===nibble)?.[1]||null;
+  async function load(meta,path,expected){
+    if(!expected)return null;
+    if(records.has(path))return records.get(path);
+    const key=prefix+path,row=await request(meta.get(key)),node=row?.value;
+    if(row?.key!==key||!physicalExactKeys(node,['leaf','items'])||typeof node.leaf!=='boolean'||!Array.isArray(node.items)||
+       node.items.length<1||node.items.length>(node.leaf&&path.length===64?0xffffffff:32)||digest(node)!==expected)throw invalidHistoryPages();
+    const names=new Set();
+    for(const pair of node.items){
+      if(!physicalOwnArray(pair,2)||typeof pair[0]!=='string'||names.has(pair[0]))throw invalidHistoryPages();
+      if(node.leaf?!indexKeyPath(pair[0]).startsWith(path):path.length>=64||!/^[0-9a-f]$/.test(pair[0])||typeof pair[1]!=='string'||!/^[0-9a-f]{64}$/.test(pair[1]))throw invalidHistoryPages();
+      names.add(pair[0]);
+    }
+    records.set(path,node);before.set(path,expected);return node;
+  }
+  async function get(meta,key){
+    const address=indexKeyPath(key);let path='',expected=root;
+    while(expected){
+      const node=await load(meta,path,expected);
+      if(node.leaf)return node.items.find(pair=>pair[0]===key)?.[1];
+      if(path.length>=64)throw invalidHistoryPages();
+      const nibble=address[path.length];expected=getChild(node,nibble);path+=nibble;
+    }
+  }
+  function save(path,node){
+    node.items.sort((left,right)=>left[0]<right[0]?-1:left[0]>right[0]?1:0);
+    records.set(path,node);changed.add(path);return digest(node);
+  }
+  function build(path,items){
+    if(items.length<=32||path.length===64)return save(path,{leaf:true,items});
+    const groups=new Map();
+    for(const item of items){const nibble=indexKeyPath(item[0])[path.length];if(!groups.has(nibble))groups.set(nibble,[]);groups.get(nibble).push(item);}
+    return save(path,{leaf:false,items:Array.from(groups,([nibble,batch])=>[nibble,build(path+nibble,batch)])});
+  }
+  function put(key,value){
+    const address=indexKeyPath(key);
+    function insert(path,expected){
+      if(!expected)return build(path,[[key,value]]);
+      const node=records.get(path);if(!node)throw invalidHistoryPages();
+      if(node.leaf){
+        const rows=node.items.slice(),slot=rows.findIndex(pair=>pair[0]===key);
+        if(slot<0)rows.push([key,value]);else rows[slot]=[key,value];
+        return build(path,rows);
+      }
+      const nibble=address[path.length],items=node.items.slice(),slot=items.findIndex(pair=>pair[0]===nibble);
+      const pair=[nibble,insert(path+nibble,slot<0?null:items[slot][1])];
+      if(slot<0)items.push(pair);else items[slot]=pair;
+      return save(path,{leaf:false,items});
+    }
+    root=insert('',root);
+  }
+  function erase(key){
+    const address=indexKeyPath(key);
+    function remove(path){
+      const node=records.get(path);if(!node)throw invalidHistoryPages();
+      const name=node.leaf?key:address[path.length],slot=node.items.findIndex(pair=>pair[0]===name);
+      if(slot<0)throw invalidHistoryPages();
+      const items=node.items.slice(),child=node.leaf?null:remove(path+name);
+      if(child)items[slot]=[name,child];else items.splice(slot,1);
+      if(items.length)return save(path,{leaf:node.leaf,items});
+      records.delete(path);changed.add(path);return null;
+    }
+    root=remove('');
+  }
+  async function walk(meta,visit){
+    async function descend(path,expected){
+      const node=await load(meta,path,expected);
+      if(node.leaf){for(const [key,value]of node.items)visit(key,value);return;}
+      for(const [nibble,child]of node.items){if(path.length>=64||!/^[0-9a-f]$/.test(nibble))throw invalidHistoryPages();await descend(path+nibble,child);}
+    }
+    if(root)await descend('',root);
+  }
+  return {get,put,erase,walk,before,records,changed,root:()=>root,build(items){root=items.length?build('',items):null;},
+    async recheck(meta){
+      for(const path of new Set([...before.keys(),...changed])){const expected=before.get(path),key=prefix+path,row=await request(meta.get(key));
+        if(expected?row?.key!==key||digest(row.value)!==expected:row!==undefined&&row!==null)throw invalidHistoryPages();}
+    },
+    write(meta,previous=null){
+      for(const path of changed){
+        const value=records.get(path);
+        if(!value)meta.delete(prefix+path);
+        else if(previous?.get(path)!==digest(value))meta.put({key:prefix+path,value});
+      }
+      if(previous)for(const path of previous.keys())if(!records.has(path))meta.delete(prefix+path);
+    }};
+}
+// Keep the ordinary directory bounded even when an operator has undone many
+// changes or imported a large compatibility manifest. Metadata fragments use
+// the same authenticated index and atomic recheck as checkpoint identities.
+const HISTORY_METADATA_INDEX='closed-loop-history-entries/4';
+const HISTORY_METADATA_FRAGMENT=512,HISTORY_METADATA_INLINE=8192;
+const indexedSchema=d=>d?.schema===HISTORY_INDEXED||d?.schema===HISTORY_METADATA_INDEX;
+const compactHistoryFields=new Set(['schema','jobId','generation','activeId','activeRevision','activeProjectSha256','removed','compressedProjectBytes','retainedFileBytes','entries','files','sessions']);
+const detachedHistoryFields=new Set(['redo','activeViewOverride','title','transfers','commandReceipts']);
+function largeHistoryHeader(state){
+  let remaining=HISTORY_METADATA_INLINE;
+  // Stop before walking entries, file/session dictionaries, or a large input.
+  const seen=new WeakSet();
+  function fits(value){
+    if(typeof value==='string'){remaining-=value.length+2;return remaining>=0;}
+    if(!value||typeof value!=='object'){remaining-=8;return remaining>=0;}
+    if(seen.has(value))return true;
+    seen.add(value);
+    for(const key in value)if(Object.hasOwn(value,key)){
+      remaining-=key.length+4;if(remaining<0||!fits(value[key]))return false;
+    }
+    return true;
+  }
+  for(const key of Object.keys(state))if(!compactHistoryFields.has(key)){
+    remaining-=key.length+4;if(remaining<0||!fits(state[key]))return true;
+  }
+  return false;
+}
+function compactHistoryHeader(state){
+  return Object.fromEntries(Object.entries(state).filter(([key])=>compactHistoryFields.has(key)).map(([key,value])=>[key,['entries','files','sessions'].includes(key)?null:value]));
+}
+// A document is an ordered stream of small value tokens. No intermediate
+// string has to contain an entire draft, replacement project, or manifest.
+function metadataDocument(writes,name,value){
+  const prefix='m:'+name+':';let tokens=[],units=2,count=0;
+  function flush(){if(tokens.length){writes.set(prefix+count++,JSON.stringify(tokens));tokens=[];units=2;}}
+  function token(item){const size=JSON.stringify(item).length+1;if(units+size>HISTORY_METADATA_FRAGMENT)flush();tokens.push(item);units+=size;}
+  function string(text){
+    // Even six-character JSON escapes fit in one record at this width.
+    const width=Math.floor((HISTORY_METADATA_FRAGMENT-16)/6);
+    let offset=0;while(offset+width<text.length){token(['s',text.slice(offset,offset+width)]);offset+=width;}
+    token(['S',text.slice(offset)]);
+  }
+  const stack=[{value,keys:null,offset:0}];
+  while(stack.length){
+    const frame=stack.at(-1),item=frame.value;
+    if(typeof item==='string'){string(item);stack.pop();continue;}
+    if(item===null||typeof item!=='object'){token(['v',item]);stack.pop();continue;}
+    const array=Array.isArray(item);
+    if(!frame.keys){frame.keys=Object.keys(item);token([array?'[':'{']);}
+    if(frame.offset===frame.keys.length){token([array?']':'}']);stack.pop();continue;}
+    const key=frame.keys[frame.offset++];if(!array)string(key);
+    stack.push({value:item[key],keys:null,offset:0});
+  }
+  flush();writes.set(prefix+'length',count);
+}
+function historyMetadataDecoder(){
+  const stack=[],string=[];let root,complete=false;
+  function attach(value){
+    const parent=stack.at(-1);
+    if(!parent){if(complete)throw invalidHistoryPages();root=value;complete=true;return;}
+    if(Array.isArray(parent.value)){parent.value.push(value);return;}
+    if(parent.key===null){if(typeof value!=='string'||Object.hasOwn(parent.value,value))throw invalidHistoryPages();parent.key=value;return;}
+    defineHistoryItem(parent.value,parent.key,value);parent.key=null;
+  }
+  return {
+    fragment(text){
+      if(typeof text!=='string'||text.length<1||text.length>HISTORY_METADATA_FRAGMENT)throw invalidHistoryPages();
+      let tokens;try{tokens=JSON.parse(text);}catch{throw invalidHistoryPages();}
+      if(!Array.isArray(tokens)||!tokens.length)throw invalidHistoryPages();
+      for(const item of tokens){
+        if(!Array.isArray(item)||!item.length||item.length>2)throw invalidHistoryPages();
+        const [kind,value]=item;
+        if(kind==='s'||kind==='S'){
+          if(item.length!==2||typeof value!=='string')throw invalidHistoryPages();
+          string.push(value);if(kind==='S'){attach(string.join(''));string.length=0;}
+        }else{
+          if(string.length)throw invalidHistoryPages();
+          if(kind==='v'){
+            if(item.length!==2||!(value===null||typeof value==='boolean'||Number.isFinite(value)))throw invalidHistoryPages();
+            attach(value);
+          }else if(kind==='{'||kind==='['){
+            if(item.length!==1)throw invalidHistoryPages();
+            const next=kind==='['?[]:{};attach(next);stack.push({value:next,key:null});
+          }else if(kind==='}'||kind===']'){
+            const last=stack.pop();
+            if(item.length!==1||!last||last.key!==null||Array.isArray(last.value)!==(kind===']'))throw invalidHistoryPages();
+          }else throw invalidHistoryPages();
+        }
+      }
+    },
+    value(){if(!complete||stack.length||string.length)throw invalidHistoryPages();return root;}
+  };
+}
+function readMetadataDocument(items,name){
+  const prefix='m:'+name+':',count=items.get(prefix+'length');
+  if(!Number.isSafeInteger(count)||count<1||count>items.size)throw invalidHistoryPages();
+  const decoder=historyMetadataDecoder();for(let i=0;i<count;i++)decoder.fragment(items.get(prefix+i));
+  return decoder.value();
+}
+async function loadMetadataDocument(meta,trie,name,optional=false){
+  const prefix='m:'+name+':',count=await trie.get(meta,prefix+'length');
+  if(optional&&count===undefined)return;
+  if(!Number.isSafeInteger(count)||count<1)throw invalidHistoryPages();
+  const decoder=historyMetadataDecoder();for(let i=0;i<count;i++)decoder.fragment(await trie.get(meta,prefix+i));
+  return decoder.value();
+}
+const metadataRecord=(kind,id)=>kind+'-'+hash.sha256Text(id);
+function metadataView(view){return view?{sha256:hash.sha256Value(view),pending:Boolean(view.pendingMutation)}:null;}
+function packHistoryMetadata(state,items,completeEntries=true){
+  const template={};
+  for(const [key,value]of Object.entries(state))defineHistoryItem(template,key,compactHistoryFields.has(key)||detachedHistoryFields.has(key)?null:value);
+  for(const key of ['redo','activeViewOverride','title'])if(Object.hasOwn(state,key))metadataDocument(items,key,state[key]);
+  const metadata={redoId:historyRedoId(state),redoArray:Array.isArray(state.redo),titleSha256:Object.hasOwn(state,'title')?hash.sha256Value(state.title):null,view:metadataView(state.activeViewOverride),transfers:0,commandReceipts:0,mapMask:0,opaqueTransfer:Boolean(state.transfers&&(typeof state.transfers!=='object'||Array.isArray(state.transfers))),latestComplete:completeEntries,cleanup:[],added:[],fields:Object.keys(state).filter(key=>detachedHistoryFields.has(key))};
+  for(const name of ['transfers','commandReceipts']){
+    if(state[name]&&typeof state[name]==='object'&&!Array.isArray(state[name]))metadata.mapMask|=name==='transfers'?1:2;
+    else if(Object.hasOwn(state,name))defineHistoryItem(template,name,state[name]);
+    for(const [id,value]of Object.entries(metadata.mapMask&(name==='transfers'?1:2)?state[name]:{}))metadataDocument(items,metadataRecord(name,id),{id,order:metadata[name]++,value});
+  }
+  metadataDocument(items,'template',template);
+  if(completeEntries)state.entries.forEach((entry,index)=>items.set('m:latest:'+entry.projectSha256,index));
+  for(const row of state.compatibility?.observations||[])items.set('m:unavailable:'+row.checkpointId,true);
+  return metadata;
+}
+function unpackHistoryMetadata(header,details,items){
+  const state=readMetadataDocument(items,'template');
+  if(!state||typeof state!=='object'||Array.isArray(state))throw invalidHistoryPages();
+  if(!verifiedValuesEqual(Object.keys(state).filter(key=>detachedHistoryFields.has(key)),details.fields))throw invalidHistoryPages();
+  for(const key of details.added)if(!Object.hasOwn(state,key))defineHistoryItem(state,key,null);
+  for(const [key,value]of Object.entries(header))defineHistoryItem(state,key,value);
+  for(const name of ['title','redo','activeViewOverride'])if(Object.hasOwn(state,name))defineHistoryItem(state,name,readMetadataDocument(items,name));
+  for(const name of ['transfers','commandReceipts'])if(details.mapMask&(name==='transfers'?1:2)){
+    const ordered=[];
+    for(const key of items.keys())if(key.startsWith('m:'+name+'-')&&key.endsWith(':length')){
+      const ref=key.slice(2,-7),row=readMetadataDocument(items,ref);
+      if(!row||typeof row.id!=='string'||metadataRecord(name,row.id)!==ref||!Number.isSafeInteger(row.order)||row.order<0||row.order>=details[name]||ordered[row.order])throw invalidHistoryPages();
+      ordered[row.order]=[row.id,row.value];
+    }
+    if(ordered.length!==details[name]||ordered.includes(undefined))throw invalidHistoryPages();
+    defineHistoryItem(state,name,Object.fromEntries(ordered));
+  }
+  const unavailable=new Set((state.compatibility?.observations||[]).map(row=>row.checkpointId));
+  for(const id of unavailable)if(items.get('m:unavailable:'+id)!==true)throw invalidHistoryPages();
+  for(const key of items.keys())if(key.startsWith('m:unavailable:')&&!unavailable.has(key.slice('m:unavailable:'.length)))throw invalidHistoryPages();
+  if(historyRedoId(state)!==details.redoId||Array.isArray(state.redo)!==details.redoArray||(Object.hasOwn(state,'title')?hash.sha256Value(state.title):null)!==details.titleSha256||!verifiedValuesEqual(metadataView(state.activeViewOverride),details.view))throw invalidHistoryPages();
+  return state;
+}
+function overriddenViewDigest(state){
+  if(Object.hasOwn(state,'activeViewOverride'))return state.activeViewOverride?hash.sha256Value(state.activeViewOverride):null;
+  return scopedHistory(state)?.row.historyPages.metadata?.view?.sha256||null;
+}
+async function prepareMetadataUpdates(meta,trie,state,scope,writes,removals){
+  const old=scope.row.historyPages.metadata,metadata={...old,added:[...old.added]},changes=new Map(),created=new Set();
+  const cleanup=new Map(old.cleanup.map(row=>[row.name,{...row}]));
+  function added(name){if(!scope.metadataFields.has(name))created.add(name);}
+  for(const name of ['title','redo','activeViewOverride']){
+    if(!Object.hasOwn(state,name)||name==='redo'&&scope.keepRedo&&scope.metadataFields.has(name)&&old.redoArray)continue;
+    const value=state[name];
+    if(name==='activeViewOverride'){
+      const receipt=metadataView(value);
+      if(verifiedValuesEqual(receipt,old.view)&&scope.metadataFields.has(name))continue;
+      metadata.view=receipt;
+    }else if(name==='redo'){metadata.redoId=historyRedoId(state);metadata.redoArray=Array.isArray(value);}
+    else if(name==='title'){const digest=hash.sha256Value(value);if(metadata.titleSha256===digest)continue;metadata.titleSha256=digest;}
+    added(name);metadataDocument(changes,name,value);
+    const countKey='m:'+name+':length',priorCount=await trie.get(meta,countKey);
+    const extent=cleanup.get(name)?.extent??priorCount??0,live=changes.get(countKey);
+    if(extent>live)cleanup.set(name,{name,live,extent});else cleanup.delete(name);
+  }
+  for(const name of ['transfers','commandReceipts'])if(Object.hasOwn(state,name)){
+    added(name);metadata.mapMask|=name==='transfers'?1:2;
+    for(const [id,value]of Object.entries(state[name]||{})){
+      const ref=metadataRecord(name,id);
+      const previous=await loadMetadataDocument(meta,trie,ref,true);
+      if(previous&&(previous.id!==id||!Number.isSafeInteger(previous.order)||previous.order<0||previous.order>=old[name]))throw invalidHistoryPages();
+      if(!previous||!verifiedValuesEqual(previous.value,value))metadataDocument(changes,ref,{id,order:previous?.order??metadata[name]++,value});
+    }
+  }
+  // Clear a long redo or view immediately. Authenticate and reclaim at most
+  // four superseded fragments per ordinary publication, in the same transaction.
+  // A full publication removes every remaining tail with the old index.
+  for(const row of cleanup.values()){
+    while(row.extent>row.live&&removals.length<4){
+      const key='m:'+row.name+':'+(--row.extent);
+      if(typeof await trie.get(meta,key)!=='string')throw invalidHistoryPages();
+      removals.push(key);
+    }
+    if(row.extent===row.live)cleanup.delete(row.name);
+  }
+  metadata.cleanup=[...cleanup.values()];
+  for(const name of Object.keys(state))if(created.has(name))metadata.added.push(name);
+  for(const [key,value]of changes)if(await trie.get(meta,key)!==value)writes.push([key,value]);
+  return metadata;
+}
+function indexedDirectory(row){
+  const d=row?.historyPages,state=row?.value;
+  if(!indexedSchema(d))return false;
+  const compact=d.schema===HISTORY_METADATA_INDEX;
+  if(compact){
+    const m=d.metadata;
+    if(!physicalExactKeys(m,['redoId','redoArray','titleSha256','view','transfers','commandReceipts','mapMask','opaqueTransfer','latestComplete','cleanup','added','fields'])||!Array.isArray(m.added)||!Array.isArray(m.fields)||
+       typeof m.opaqueTransfer!=='boolean'||typeof m.latestComplete!=='boolean'||!Array.isArray(m.cleanup)||m.cleanup.length>3||new Set(m.cleanup.map(row=>row?.name)).size!==m.cleanup.length||
+       !m.cleanup.every(row=>physicalExactKeys(row,['name','live','extent'])&&['title','redo','activeViewOverride'].includes(row.name)&&Number.isSafeInteger(row.live)&&Number.isSafeInteger(row.extent)&&row.live>0&&row.extent>row.live)||
+       !Number.isInteger(m.mapMask)||m.mapMask<0||m.mapMask>3||typeof m.redoArray!=='boolean'||!(m.titleSha256===null||/^[a-f0-9]{64}$/.test(m.titleSha256))||m.added.length>detachedHistoryFields.size||m.fields.length>detachedHistoryFields.size||![...m.added,...m.fields].every(key=>detachedHistoryFields.has(key))||
+       ![m.transfers,m.commandReceipts].every(n=>Number.isSafeInteger(n)&&n>=0)||!(m.redoId===null||typeof m.redoId==='string')||
+       !(m.view===null||physicalExactKeys(m.view,['sha256','pending'])&&/^[a-f0-9]{64}$/.test(m.view.sha256)&&typeof m.view.pending==='boolean')||
+       !Object.keys(state||{}).every(key=>compactHistoryFields.has(key)))throw invalidHistoryPages();
+  }
+  if(!physicalExactKeys(row,['key','value','historyPages','updatedAt'])||typeof state?.jobId!=='string'||row.key!==historyKey(state.jobId)||
+     state.entries!==null||state.files!==null||state.sessions!==null||
+     !physicalExactKeys(d,['schema','count','activeIndex','undoId','indexRoot','fileCount','sessionCount','navigationSha256',...(compact?['metadata']:[])])||
+     ![d.count,d.activeIndex,d.fileCount,d.sessionCount].every(n=>Number.isSafeInteger(n)&&n>=0)||d.activeIndex>=d.count||
+     !/^[a-f0-9]{64}$/.test(d.indexRoot)||d.navigationSha256!==historyNavigationDigest(state,d))throw invalidHistoryPages();
+  return true;
+}
+async function readIndexedBatch(meta,row,trie,index){
+  const digest=await trie.get(meta,'p:'+index);
+  if(typeof digest!=='string')throw invalidHistoryPages();
+  const key=historyPagePrefix(row.value.jobId)+index,batch=await request(meta.get(key));
+  const size=Math.min(HISTORY_ENTRIES_PER_PAGE,row.historyPages.count-index*HISTORY_ENTRIES_PER_PAGE);
+  if(batch?.key!==key||!physicalOwnArray(batch.value,size)||digestHistoryEntries(batch.value)!==digest)throw invalidHistoryPages();
+  return batch.value;
+}
+async function hydrateIndexedHistory(meta,row){
+  indexedDirectory(row);
+  const d=row.historyPages,trie=historyTrie(historyIndexPrefix(row.value.jobId),d.indexRoot),files=[],sessions=[],entries=[],catalog=new Map();
+  await trie.walk(meta,(key,value)=>{
+    if(catalog.has(key))throw invalidHistoryPages();
+    catalog.set(key,value);
+    if(key.startsWith('f:'))files.push([value.order,key.slice(2),value.value]);
+    if(key.startsWith('s:'))sessions.push([value.order,key.slice(2),value.value]);
+  });
+  function mapping(rows,count){
+    rows.sort((a,b)=>a[0]-b[0]);if(rows.length!==count||rows.some((r,i)=>r[0]!==i))throw invalidHistoryPages();
+    return Object.fromEntries(rows.map(r=>[r[1],r[2]]));
+  }
+  for(let i=0;i<Math.ceil(d.count/HISTORY_ENTRIES_PER_PAGE);i++)entries.push(...await readIndexedBatch(meta,row,trie,i));
+  if(entries[d.activeIndex]?.id!==row.value.activeId)throw invalidHistoryPages();
+  const header=d.metadata?unpackHistoryMetadata(row.value,d.metadata,catalog):row.value;
+  const logical={key:row.key,value:{...header,entries,files:mapping(files,d.fileCount),sessions:mapping(sessions,d.sessionCount)},updatedAt:row.updatedAt};
+  const expected=new Map(),pageDigests=new Map();
+  for(let i=0;i<entries.length;i++){
+    const entry=entries[i],idKey='i:'+entry.id;
+    if(expected.has(idKey))throw invalidHistoryPages();
+    expected.set(idKey,i);expected.set('v:'+entry.viewSha256,true);expected.set('w:'+entry.projectSha256+'/'+entry.viewSha256,true);
+    if(!entry.projectReference&&!nonactivatableHistoryEntry(logical.value,entry.id)&&!expected.has('r:'+entry.projectSha256))expected.set('r:'+entry.projectSha256,i);
+  }
+  if(d.metadata){
+    const latest=new Map();entries.forEach((entry,index)=>latest.set('m:latest:'+entry.projectSha256,index));
+    for(const [key,value]of catalog)if(key.startsWith('m:latest:')&&latest.get(key)!==value)throw invalidHistoryPages();
+    if(d.metadata.latestComplete)for(const [key,value]of latest)if(catalog.get(key)!==value)throw invalidHistoryPages();
+  }
+  for(const [,key,value]of sessions)expected.set('z:'+value.checkpointId,true);
+  for(let i=0;i<Math.ceil(d.count/HISTORY_ENTRIES_PER_PAGE);i++)pageDigests.set(i,catalog.get('p:'+i));
+  const metadataSize=d.metadata?[...catalog.keys()].filter(key=>key.startsWith('m:')).length:0;
+  if(expected.size+sessions.length+files.length+pageDigests.size+metadataSize!==catalog.size)throw invalidHistoryPages();
+  for(const [key,value]of expected)if(catalog.get(key)!==value)throw invalidHistoryPages();
+  setHistoryLayout(logical,d);saveIndex(d,{nodes:trie.before,pageDigests});
+  return logical;
+}
+function storeFullIndexedHistory(meta,jobId,state,prior){
+  const entries=state.entries,files=Object.entries(state.files),sessions=Object.entries(state.sessions);
+  const prefix=historyPagePrefix(jobId),trie=historyTrie(historyIndexPrefix(jobId)),items=new Map();
+  validateRecoveryManifest(state);
+  for(let i=0;i<entries.length;i++){
+    const entry=entries[i];items.set('i:'+entry.id,i);items.set('v:'+entry.viewSha256,true);items.set('w:'+entry.projectSha256+'/'+entry.viewSha256,true);
+    if(!entry.projectReference&&!nonactivatableHistoryEntry(state,entry.id)&&!items.has('r:'+entry.projectSha256))items.set('r:'+entry.projectSha256,i);
+  }
+  for(let start=0;start<entries.length;start+=HISTORY_ENTRIES_PER_PAGE){
+    const index=start/HISTORY_ENTRIES_PER_PAGE,batch=entries.slice(start,start+HISTORY_ENTRIES_PER_PAGE),digest=digestHistoryEntries(batch);
+    items.set('p:'+index,digest);
+    if((savedIndex(prior)?.pageDigests.get(index)??prior?.digests?.[index])!==digest)meta.put({key:prefix+index,value:batch});
+  }
+  files.forEach(([key,value],order)=>items.set('f:'+key,{value,order}));
+  sessions.forEach(([key,value],order)=>{items.set('s:'+key,{value,order});items.set('z:'+value.checkpointId,true);});
+  const metadata=prior?.metadata||largeHistoryHeader(state)?packHistoryMetadata(state,items):null;
+  trie.build([...items]);
+  trie.write(meta,savedIndex(prior)?.nodes);
+  const header=metadata?compactHistoryHeader(state):{...state,entries:null,files:null,sessions:null},directory={schema:metadata?HISTORY_METADATA_INDEX:HISTORY_INDEXED,...(metadata?{metadata}:{}),count:entries.length,activeIndex:items.get('i:'+state.activeId),undoId:historyUndoId(state),indexRoot:trie.root(),fileCount:files.length,sessionCount:sessions.length};
+  directory.navigationSha256=historyNavigationDigest(header,directory);
+  const end=Math.ceil(entries.length/HISTORY_ENTRIES_PER_PAGE),oldEnd=prior?Math.ceil(prior.count/HISTORY_ENTRIES_PER_PAGE):0;
+  for(let i=end;i<oldEnd;i++)meta.delete(prefix+i);
+  meta.put({key:historyKey(jobId),value:header,historyPages:directory,updatedAt:now()});
+}
+
+function historyDirectory(row){
+  if(!row||!Object.hasOwn(row,'historyPages'))return null;
+  if(indexedDirectory(row))return row.historyPages;
+  const directory=row.historyPages,state=row.value,legacy=directory?.schema===LEGACY_HISTORY_PAGE_DIRECTORY;
+  const keys=['schema','count','digests','activeIndex','undoId'];if(!legacy)keys.push('navigationSha256');
+  if(!physicalExactKeys(row,['key','value','historyPages','updatedAt'])||!state||state.entries!==null||
+     typeof state.jobId!=='string'||row.key!==historyKey(state.jobId)||typeof row.updatedAt!=='string'||
+     !physicalExactKeys(directory,keys)||(!legacy&&directory.schema!==HISTORY_PAGE_DIRECTORY)||
+     !Number.isSafeInteger(directory.count)||directory.count<1||directory.count>0xffffffff||
+     !Number.isSafeInteger(directory.activeIndex)||directory.activeIndex<0||directory.activeIndex>=directory.count||
+     !(directory.undoId===null||typeof directory.undoId==='string')||
+     !physicalOwnArray(directory.digests,Math.ceil(directory.count/HISTORY_ENTRIES_PER_PAGE))||
+     !directory.digests.every(digest=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)))throw invalidHistoryPages();
+  if(!legacy&&directory.navigationSha256!==historyNavigationDigest(state,directory))throw invalidHistoryPages();
+  return directory;
+}
+
+// Keep native rows when partitioning would change structured-clone semantics.
+// JSON text here identifies the page representation only. It does not replace
+// canonical checkpoint digests or the complete verification of saved bytes.
+function historyPageDomain(value,seen){
+  const stack=[value];
+  while(stack.length){
+    const item=stack.pop();
+    if(item===null||typeof item==='string'||typeof item==='boolean')continue;
+    if(typeof item==='number'){if(!Number.isFinite(item)||Object.is(item,-0))return false;continue;}
+    if(!item||typeof item!=='object'||seen.has(item))return false;
+    const array=Array.isArray(item),prototype=Object.getPrototypeOf(item);
+    if(array?!physicalOwnArray(item):prototype!==Object.prototype&&prototype!==null)return false;
+    if(Object.getOwnPropertySymbols(item).length)return false;
+    const keys=Object.keys(item);
+    if(Object.getOwnPropertyNames(item).length!==keys.length+(array?1:0))return false;
+    seen.add(item);
+    for(const key of keys){
+      const descriptor=Object.getOwnPropertyDescriptor(item,key);
+      if(!descriptor||!Object.hasOwn(descriptor,'value'))return false;
+      stack.push(descriptor.value);
+    }
+  }
+  return true;
+}
+function digestHistoryEntries(entries){return hash.sha256Text(JSON.stringify(entries));}
+
+async function readHistoryEntryPage(meta,row,index){
+  const key=historyPagePrefix(row.value.jobId)+index,page=await request(meta.get(key));
+  const count=Math.min(HISTORY_ENTRIES_PER_PAGE,row.historyPages.count-index*HISTORY_ENTRIES_PER_PAGE);
+  if(!physicalExactKeys(page,['key','value'])||page.key!==key||!physicalOwnArray(page.value,count)||
+     !historyPageDomain(page.value,new WeakSet())||digestHistoryEntries(page.value)!==row.historyPages.digests[index])throw invalidHistoryPages();
+  return page.value;
+}
+async function hydrateHistoryPages(meta,row,forMutation=false){
+  const directory=historyDirectory(row);
+  if(!directory)return row;
+  if(indexedSchema(directory))return hydrateIndexedHistory(meta,row);
+  const entries=[];
+  for(let index=0;index<directory.digests.length;index++){
+    const batch=await readHistoryEntryPage(meta,row,index);
+    if(forMutation)freezeHistoryEntries(batch);
+    entries.push(...batch);
+  }
+  if(entries[directory.activeIndex]?.id!==row.value.activeId)throw invalidHistoryPages();
+  const logical={key:row.key,value:{...row.value,entries},updatedAt:row.updatedAt};
+  if(directory.schema===LEGACY_HISTORY_PAGE_DIRECTORY&&directory.undoId!==historyUndoId(logical.value))throw invalidHistoryPages();
+  setHistoryLayout(logical,directory);
+  if(forMutation)setHistoryInputs(logical.value,{raw:copyVerifiedTree(row),entries:Object.freeze(entries)});
+  return logical;
+}
+// These descriptor objects came directly from verified IndexedDB pages in
+// this operation. No exposed History list shares them.
+function freezeHistoryEntries(batch){
+  const stack=[batch];
+  while(stack.length){
+    const item=stack.pop();Object.freeze(item);
+    for(const child of Object.values(item))if(child&&typeof child==='object')stack.push(child);
+  }
+}
+async function readHistoryForMutation(jobId,selection=null){
+  const tx=await openTransaction(META,'readonly'),meta=tx.objectStore(META),key=historyKey(jobId);
+  try{
+    const raw=assertLegacyHistoryCarrier(await request(meta.get(key)));
+    if(raw&&raw.key!==key)throw invalidHistoryPages();
+    if(selection&&indexedDirectory(raw)&&!raw.historyPages.metadata?.opaqueTransfer&&!nonactivatableHistoryEntry(raw.value,raw.value.activeId)){
+      const state=await readIndexedScope(meta,raw,selection);
+      if(!nonactivatableHistoryEntry(state,state.activeId)){await complete(tx);return state;}
+    }
+    const row=raw&&Object.hasOwn(raw,'historyPages')?await hydrateHistoryPages(meta,raw,true):(await readPhysicalStoredSource(tx,META,key,'value',raw)).logical;
+    await complete(tx);return row?.value;
+  }catch(error){try{tx.abort();}catch{}throw error;}
+}
+const defineHistoryItem=(target,key,value)=>Object.defineProperty(target,key,{value,writable:true,enumerable:true,configurable:true});
+async function readIndexedScope(meta,row,{digests,sessionId,checkpointId=null,includeView=false,deliveryCommands=[],staleDigest=null}){
+  indexedDirectory(row);
+  const d=row.historyPages,trie=historyTrie(historyIndexPrefix(row.value.jobId),d.indexRoot),pages=new Map(),positions=new Map();
+  const state={...row.value,entries:[],sessions:{},files:{}},scope={row,trie,pages,positions,state,knownFiles:new Set(),plan:null};
+  async function batch(index){
+    if(!pages.has(index))pages.set(index,await readIndexedBatch(meta,row,trie,index));
+    return pages.get(index);
+  }
+  async function include(position){
+    if(position===undefined)return null;
+    if(!Number.isSafeInteger(position)||position<0||position>=d.count)throw invalidHistoryPages();
+    const descriptor=(await batch(Math.floor(position/HISTORY_ENTRIES_PER_PAGE)))[position%HISTORY_ENTRIES_PER_PAGE];
+    if(!positions.has(descriptor.id)){
+      if(await trie.get(meta,'i:'+descriptor.id)!==position)throw invalidHistoryPages();
+      positions.set(descriptor.id,position);state.entries.push(descriptor);
+      if(descriptor.projectReference){
+        const base=await include(await trie.get(meta,'i:'+descriptor.projectReference.checkpointId));
+        if(!base||base.id!==descriptor.projectReference.checkpointId)throw invalidHistoryPages();
+      }
+    }
+    return descriptor;
+  }
+  if((await include(d.activeIndex))?.id!==state.activeId)throw invalidHistoryPages();
+  if(d.metadata){
+    scope.metadataFields=new Set([...d.metadata.fields,...d.metadata.added]);scope.unavailable=new Set();
+    if(d.metadata.view&&includeView&&(!checkpointId||checkpointId===state.activeId)){
+      state.activeViewOverride=await loadMetadataDocument(meta,trie,'activeViewOverride');
+      if(!verifiedValuesEqual(metadataView(state.activeViewOverride),d.metadata.view))throw invalidHistoryPages();
+    }
+    for(const id of deliveryCommands){
+      const transfer=await loadMetadataDocument(meta,trie,metadataRecord('transfers',id),true);
+      if(transfer){if(transfer.id!==id||!Number.isSafeInteger(transfer.order)||transfer.order<0||transfer.order>=d.metadata.transfers)throw invalidHistoryPages();
+        defineHistoryItem(state.transfers??={},id,transfer.value);}
+    }
+  }
+  if(staleDigest){
+    let last=d.metadata?await trie.get(meta,'m:latest:'+staleDigest):undefined;
+    if(last===undefined&&!d.metadata?.latestComplete){
+      // Old directories have no latest-by-digest index. Read backwards until
+      // the exact legacy findLast result is seen, retaining no traversed pages.
+      for(let index=Math.ceil(d.count/HISTORY_ENTRIES_PER_PAGE)-1;index>=0&&last===undefined;index--){
+        const page=await readIndexedBatch(meta,row,historyTrie(historyIndexPrefix(row.value.jobId),d.indexRoot),index);
+        const offset=page.findLastIndex(entry=>entry.projectSha256===staleDigest);
+        if(offset>=0)last=index*HISTORY_ENTRIES_PER_PAGE+offset;
+      }
+    }
+    const selected=await include(last);
+    if(selected&&selected.projectSha256!==staleDigest)throw invalidHistoryPages();
+    scope.staleId=selected?.id??null;
+  }
+  if(checkpointId!==null)await include(await trie.get(meta,'i:'+checkpointId));
+  for(const digest of new Set(digests)){
+    const root=await include(await trie.get(meta,'r:'+digest));
+    if(root&&(root.projectSha256!==digest||root.projectReference))throw invalidHistoryPages();
+  }
+  for(const observation of state.compatibility?.observations||[]){
+    await include(await trie.get(meta,'i:'+observation.checkpointId));
+    for(const issue of observation.issues||[])await include(await trie.get(meta,'i:'+issue.checkpointId));
+  }
+  for(const reference of Object.values(state.sourceArchiveReferences||{}))await include(await trie.get(meta,'i:'+reference.checkpointId));
+  for(const source of Object.values(state.sourceArchives||{}))if(!state.sourceArchiveReferences?.[source.sha256])await readScopedFile(meta,scope,state,source.sha256);
+  if(sessionId!==null){
+    const session=await trie.get(meta,'s:'+sessionId);
+    if(session)defineHistoryItem(state.sessions,sessionId,session.value);
+  }
+  if(d.count%HISTORY_ENTRIES_PER_PAGE)await batch(Math.floor(d.count/HISTORY_ENTRIES_PER_PAGE));
+  if(d.metadata)for(const entry of state.entries)if(await trie.get(meta,'m:unavailable:'+entry.id))scope.unavailable.add(entry.id);
+  state.entries.sort((a,b)=>positions.get(a.id)-positions.get(b.id));
+  setScopedHistory(state,scope);scope.size=state.entries.length;
+  return state;
+}
+async function readScopedFile(meta,scope,state,sha){
+  if(!scope.knownFiles.has(sha)){
+    const found=await scope.trie.get(meta,'f:'+sha);
+    if(found)defineHistoryItem(scope.state.files,sha,found.value);
+    scope.knownFiles.add(sha);
+  }
+  if(Object.hasOwn(scope.state.files,sha)&&!Object.hasOwn(state.files,sha))defineHistoryItem(state.files,sha,scope.state.files[sha]);
+}
+async function loadScopedFiles(state,keys){
+  const scope=scopedHistory(state);if(!scope)return;
+  const missing=[];
+  for(const key of new Set(keys)){
+    if(!scope.knownFiles.has(key))missing.push(key);
+    else if(Object.hasOwn(scope.state.files,key)&&!Object.hasOwn(state.files,key))defineHistoryItem(state.files,key,scope.state.files[key]);
+  }
+  if(!missing.length)return;
+  const tx=await openTransaction(META,'readonly'),meta=tx.objectStore(META);
+  try{for(const key of missing)await readScopedFile(meta,scope,state,key);await complete(tx);}
+  catch(error){try{tx.abort();}catch{}throw error;}
+}
+async function prepareIndexedAppend(meta,raw,scope,state){
+  if(!verifiedValuesEqual(raw,scope.row))throw storageError('Project History changed in another tab.','STALE_HISTORY_REVISION');
+  const original=scope.state,d=raw.historyPages,trie=scope.trie,created=state.entries.slice(scope.size),writes=[];
+  const checkedPages=new Map();
+  for(const index of scope.pages.keys())checkedPages.set(index,await readIndexedBatch(meta,raw,trie,index));
+  if(!verifiedValuesEqual(state.entries.slice(0,scope.size),original.entries))throw invalidHistoryPages();
+  const pages=new Map(),counts={files:d.fileCount,sessions:d.sessionCount};
+  let total=d.count,undo=d.undoId,previous=original.entries.find(entry=>entry.id===(scope.detachedParent||original.activeId));
+  for(const entry of created){
+    if(entry.parentId!==previous.id||await trie.get(meta,'i:'+entry.id)!==undefined)throw invalidHistoryPages();
+    writes.push(['i:'+entry.id,total]);
+    for(const key of ['v:'+entry.viewSha256,'w:'+entry.projectSha256+'/'+entry.viewSha256]){
+      if(await trie.get(meta,key)===undefined)writes.push([key,true]);
+    }
+    if(!entry.projectReference&&(await trie.get(meta,'r:'+entry.projectSha256))===undefined)writes.push(['r:'+entry.projectSha256,total]);
+    const page=Math.floor(total/HISTORY_ENTRIES_PER_PAGE);
+    if(!pages.has(page)){
+      const previousDigest=await trie.get(meta,'p:'+page);
+      if(total%HISTORY_ENTRIES_PER_PAGE){
+        const existing=checkedPages.get(page)||await readIndexedBatch(meta,raw,trie,page);pages.set(page,existing.slice());
+      }else{
+        if(previousDigest!==undefined||await request(meta.get(historyPagePrefix(state.jobId)+page)))throw invalidHistoryPages();
+        pages.set(page,[]);
+      }
+    }
+    pages.get(page).push(entry);
+    if(!scope.detachedParent&&(previous.workSha256||previous.projectSha256)!==(entry.workSha256||entry.projectSha256))undo=previous.id;
+    previous=entry;total++;
+  }
+  for(const [page,batch]of pages)writes.push(['p:'+page,digestHistoryEntries(batch)]);
+  for(const [key,value]of Object.entries(state.files))if(!Object.hasOwn(original.files,key)){
+    if(!Number.isSafeInteger(value.byteSize)||value.byteSize<0||await trie.get(meta,'f:'+key)!==undefined)throw invalidHistoryPages();
+    writes.push(['f:'+key,{order:counts.files++,value}]);
+  }
+  for(const [key,value]of Object.entries(state.sessions))if(!Object.hasOwn(original.sessions,key)){
+    if(await trie.get(meta,'s:'+key)!==undefined)throw invalidHistoryPages();
+    const start='z:'+value.checkpointId;await trie.get(meta,start);
+    writes.push(['s:'+key,{order:counts.sessions++,value}],[start,true]);
+  }
+  let metadata=null;const removals=[];
+  if(d.metadata)metadata=scope.detachedParent?d.metadata:await prepareMetadataUpdates(meta,trie,state,scope,writes,removals);
+  else if(largeHistoryHeader(state)){
+    const packed=new Map();metadata=packHistoryMetadata(state,packed,false);
+    // The scoped file/session/entry arrays are placeholders in the template.
+    // Their canonical contents are already authenticated in this same trie.
+    for(const [key,value]of packed){if(await trie.get(meta,key)!==undefined)throw invalidHistoryPages();writes.push([key,value]);}
+  }
+  if(metadata){
+    const latest=new Map();created.forEach((entry,index)=>latest.set('m:latest:'+entry.projectSha256,d.count+index));
+    for(const [key,value]of latest){await trie.get(meta,key);writes.push([key,value]);}
+  }
+  for(const [key,value]of writes)trie.put(key,value);
+  for(const key of removals)trie.erase(key);
+  await trie.recheck(meta);
+  const header=metadata?compactHistoryHeader(state):{...state,entries:null,files:null,sessions:null};
+  const directory={schema:metadata?HISTORY_METADATA_INDEX:HISTORY_INDEXED,...(metadata?{metadata}:{}),count:total,activeIndex:created.length&&!scope.detachedParent?total-1:d.activeIndex,undoId:undo,indexRoot:trie.root(),fileCount:counts.files,sessionCount:counts.sessions};
+  directory.navigationSha256=historyNavigationDigest(header,directory);
+  scope.plan={pages,trie,header,directory,state:copyVerifiedTree(state)};
+  return {key:raw.key,value:original,updatedAt:raw.updatedAt};
+}
+function publishIndexedAppend(meta,state,scope){
+  const plan=scope.plan;
+  if(!plan||!verifiedValuesEqual(plan.state,state))throw storageError('Prepared History changed during publication.','STALE_HISTORY_REVISION');
+  const prefix=historyPagePrefix(state.jobId);
+  for(const [index,batch]of plan.pages)meta.put({key:prefix+index,value:batch});
+  plan.trie.write(meta);
+  meta.put({key:historyKey(state.jobId),value:plan.header,historyPages:plan.directory,updatedAt:now()});
+}
+
+function copyHistoryBaseline(existing){
+  if(scopedHistory(existing))return existing;
+  const observed=getHistoryInputs(existing);
+  if(!observed)return copyVerifiedTree(existing);
+  return {...copyVerifiedTree({...existing,entries:null}),entries:observed.entries};
+}
+function copyHistoryForMutation(existing){
+  const scope=scopedHistory(existing);
+  if(scope){const copy=copyVerifiedTree(existing);setScopedHistory(copy,scope);return copy;}
+  const observed=getHistoryInputs(existing);
+  if(!observed)return clone(existing);
+  const copy=clone({...existing,entries:null});
+  copy.entries=existing.entries.slice();setHistoryInputs(copy,observed);
+  return copy;
+}
+async function transactionHistoryForPublication(tx,jobId,state){
+  const scope=scopedHistory(state);
+  if(scope){const meta=tx.objectStore(META);return prepareIndexedAppend(meta,await request(meta.get(historyKey(jobId))),scope,state);}
+  const observed=getHistoryInputs(state);
+  if(!observed)return assertLegacyHistoryForJob(tx,jobId);
+  const meta=tx.objectStore(META),raw=assertLegacyHistoryCarrier(await request(meta.get(historyKey(jobId))));
+  if(!raw||!verifiedValuesEqual(raw,observed.raw))throw storageError('Project History changed in another tab.','STALE_HISTORY_REVISION');
+  // Conversion authenticates the complete previous directory before installing
+  // the compact index. Ordinary saves on the indexed layout check only their
+  // actual page and trie read set above.
+  return hydrateHistoryPages(meta,raw);
+}
+function dropHistoryEntryPages(meta,jobId,prior,from=0){
+  for(let index=from;index<(prior?Math.ceil(prior.count/HISTORY_ENTRIES_PER_PAGE):0);index++)meta.delete(historyPagePrefix(jobId)+index);
+}
+function storeHistoryEntries(meta,jobId,state,prior){
+  const scope=scopedHistory(state);if(scope){publishIndexedAppend(meta,state,scope);return;}
+  if((state.entries.length>HISTORY_ENTRIES_PER_PAGE||Object.keys(state.files).length>HISTORY_ENTRIES_PER_PAGE||Object.keys(state.sessions).length>HISTORY_ENTRIES_PER_PAGE||indexedSchema(prior)||largeHistoryHeader(state))&&historyPageDomain(state,new WeakSet())){
+    storeFullIndexedHistory(meta,jobId,state,prior);return;
+  }
+  if(indexedSchema(prior)){
+    const visited=savedIndex(prior);if(!visited)throw invalidHistoryPages();
+    for(const node of visited.nodes.keys())meta.delete(historyIndexPrefix(jobId)+node);
+  }
+  if(prior)dropHistoryEntryPages(meta,jobId,prior);
+  meta.put({key:historyKey(jobId),value:state,updatedAt:now()});
+}
+
+const historyPublicationBackends=new WeakMap(),readHistoryPublicationBackend=WeakMap.prototype.get.bind(historyPublicationBackends),registerHistoryPublicationBackend=WeakMap.prototype.set.bind(historyPublicationBackends);
+const legacyHistoryPublication=Object.freeze({
+  installState(meta,jobId,state,prior){storeHistoryEntries(meta,jobId,state,prior);},
+  installCatalog(meta,jobId,state,catalog){
+    const plan=getCatalogPreparation(meta);if(plan){storeHistoryListing(meta,jobId,state,plan);return;}
+    catalog[jobId]={jobId,title:state.title||'Saved project',activeId:state.activeId,activeRevision:state.activeRevision||0,removed:Boolean(state.removed)};
+    meta.put({key:'recoveryCatalog',value:catalog,updatedAt:now()});
+  }
+});
+function prepareHistoryPublication(prepared){registerHistoryPublicationBackend(prepared,legacyHistoryPublication);return prepared;}
+function historyPublicationBackend(prepared){const backend=readHistoryPublicationBackend(prepared);if(!backend)throw storageError('History publication was not prepared by its owning operation.','HISTORY_PUBLICATION_NOT_PREPARED');return backend;}
+const HISTORY_LISTING_NAMESPACE='historyListing:v1:',HISTORY_CATALOG_INLINE=64;
+const historyCatalogPreparations=new WeakMap(),getCatalogPreparation=WeakMap.prototype.get.bind(historyCatalogPreparations),setCatalogPreparation=WeakMap.prototype.set.bind(historyCatalogPreparations);
+const listingKey=jobId=>HISTORY_LISTING_NAMESPACE+jobId;
+function validHistorySummary(row,id){
+  return physicalExactKeys(row,['jobId','title','activeId','activeRevision','removed'])&&
+    (typeof row.jobId==='string'||Number.isFinite(row.jobId))&&String(row.jobId)===id&&
+    typeof row.title==='string'&&(row.activeId===null||typeof row.activeId==='string')&&
+    Number.isSafeInteger(row.activeRevision)&&row.activeRevision>=0&&typeof row.removed==='boolean';
+}
+function catalogSize(root){
+  if(!root||!Object.hasOwn(root,'historyListings'))return null;
+  if(!physicalExactKeys(root,['key','historyListings','updatedAt'])||root.key!=='recoveryCatalog'||
+     !Number.isSafeInteger(root.historyListings)||root.historyListings<1||typeof root.updatedAt!=='string')throw invalidHistoryPages();
+  return root.historyListings;
+}
+async function readHistoryCatalog(meta,jobId){
+  const root=await request(meta.get('recoveryCatalog')),size=catalogSize(root),id=String(jobId);
+  if(size!==null){
+    const key=listingKey(jobId),prior=await request(meta.get(key));
+    if(prior&&(prior.key!==key||!validHistorySummary(prior.value,id)||!Number.isSafeInteger(prior.order)||prior.order<0||prior.order>=size))throw invalidHistoryPages();
+    setCatalogPreparation(meta,{size,order:prior?.order??size,initial:null});return null;
+  }
+  const catalog=root?.value;
+  if(catalog&&typeof catalog==='object'&&!Array.isArray(catalog)){
+    const keys=Object.keys(catalog);
+    if(keys.length>=HISTORY_CATALOG_INLINE&&keys.every(key=>validHistorySummary(catalog[key],key))){
+      const prior=keys.indexOf(id);
+      setCatalogPreparation(meta,{size:keys.length,order:prior<0?keys.length:prior,initial:keys.map((id,order)=>({key:listingKey(id),order,value:catalog[id]}))});
+      return null;
+    }
+  }
+  setCatalogPreparation(meta,null);return root;
+}
+function storeHistoryListing(meta,jobId,state,plan){
+  if(plan.initial)for(const row of plan.initial)if(row.order!==plan.order)meta.put(row);
+  const summary={jobId,title:state.title||'Saved project',activeId:state.activeId,activeRevision:state.activeRevision||0,removed:Boolean(state.removed)};
+  meta.put({key:listingKey(jobId),order:plan.order,value:summary});
+  if(plan.initial||plan.order===plan.size)meta.put({key:'recoveryCatalog',historyListings:Math.max(plan.size,plan.order+1),updatedAt:now()});
+}
+async function historyListingKeys(meta){
+  const range=IDBKeyRange.bound(HISTORY_LISTING_NAMESPACE,'historyListing:v1;',false,true);
+  return request(meta.getAllKeys(range));
+}
+async function readHistoryListings(meta,root){
+  const size=catalogSize(root),keys=await historyListingKeys(meta);
+  if(keys.length!==size)throw invalidHistoryPages();
+  const ordered=new Array(size);
+  for(let start=0;start<keys.length;start+=64){
+    const batch=keys.slice(start,start+64),rows=await Promise.all(batch.map(key=>request(meta.get(key))));
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i],id=batch[i].slice(HISTORY_LISTING_NAMESPACE.length);
+      if(!physicalExactKeys(row,['key','order','value'])||row.key!==batch[i]||!Number.isSafeInteger(row.order)||row.order<0||row.order>=size||ordered[row.order]||!validHistorySummary(row.value,id))throw invalidHistoryPages();
+      ordered[row.order]=[id,row.value];
+    }
+  }
+  return {key:'recoveryCatalog',value:Object.fromEntries(ordered),updatedAt:root.updatedAt};
+}
+function installHistoryState(meta,prepared,jobId,state,prior){historyPublicationBackend(prepared).installState(meta,jobId,state,getHistoryLayout(prior));}
+function installHistoryCatalog(meta,prepared,jobId,state,catalog){historyPublicationBackend(prepared).installCatalog(meta,jobId,state,catalog);}
 async function commitHistory(tx,prepared){
-  const meta=tx.objectStore(META),state=prepared.state,current=await request(meta.get(historyKey(state.jobId)));
+  const meta=tx.objectStore(META),state=prepared.state,current=await transactionHistoryForPublication(tx,state.jobId,state);
   if(Number(current?.value?.generation||0)!==prepared.expectedGeneration)throw storageError('Project History changed in another tab. Reload the current version before continuing.','STALE_HISTORY_REVISION');
   for(const file of prepared.newFiles)meta.put({key:historyFileKey(state.jobId,file.sha256),value:{sha256:file.sha256,blob:file.blob},updatedAt:now()});
   for(const snapshot of prepared.snapshots){const key=snapshotKey(state.jobId,snapshot.id);if(await request(meta.get(key)))throw storageError('A retained version cannot be overwritten.','IMMUTABLE_HISTORY_CONFLICT');meta.put({key,value:snapshot,updatedAt:now()});}
-  meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');
+  installHistoryState(meta,prepared,state.jobId,state,current);await updateRecoveryCatalog(meta,state,prepared);fault('during-history-write');
 }
-async function updateRecoveryCatalog(meta,state){
-  const catalog=clone((await request(meta.get('recoveryCatalog')))?.value||{});
-  catalog[state.jobId]={jobId:state.jobId,title:state.title||'Saved project',activeId:state.activeId,activeRevision:state.activeRevision||0,removed:Boolean(state.removed)};
-  meta.put({key:'recoveryCatalog',value:catalog,updatedAt:now()});
+async function updateRecoveryCatalog(meta,state,prepared){
+  const catalog=clone((await readHistoryCatalog(meta,state.jobId))?.value||{});
+  installHistoryCatalog(meta,prepared,state.jobId,state,catalog);
 }
 async function listRecoverableProjects(){return Object.values(await metaGet('recoveryCatalog')||{});}
+// Legacy rows are read in full. Persisted page directories let the picker read
+// visible History in batches while preserving the selected checkpoint.
+const HISTORY_PAGE_LIMIT=100,HISTORY_PAGE_CURSOR='closed-loop-history-page/1';
+function historyPageEntry(state,entry,starts){
+  if(!entry)return null;
+  return {id:entry.id,label:entry.label,createdAt:entry.createdAt,stage:entry.stage,
+    projectSha256:entry.projectSha256,workSha256:entry.workSha256,viewSha256:entry.viewSha256,
+    sessionStart:starts?starts.has(entry.id):false,unavailable:nonactivatableHistoryEntry(state,entry.id)};
+}
+function historyPageState(jobId,state){
+  if(state&&String(state.jobId)!==String(jobId))throw storageError('Saved History belongs to another project.','HISTORY_PAGE_SCOPE_CHANGED');
+  return state||{schema:HISTORY_SCHEMA,jobId:String(jobId),entries:[],sessions:{},activeId:null,generation:0,redo:[]};
+}
+function historyPageFromState(jobId,state,{cursor=null,anchorId=null,selectedId=null,limit=cursor?.limit??HISTORY_PAGE_LIMIT,sessionId=null}={},paged=null){
+  state=historyPageState(jobId,state);
+  if(!Number.isSafeInteger(limit)||limit<1||limit>HISTORY_PAGE_LIMIT)throw storageError('History page size must be between 1 and 100.','HISTORY_PAGE_RANGE_INVALID');
+  const entries=state.entries,total=paged?.total??entries.length,generation=Number(state.generation||0);
+  if(!Number.isSafeInteger(generation)||generation<0)throw storageError('Saved History generation is invalid.','HISTORY_PAGE_STATE_INVALID');
+  let offset=0;
+  if(cursor){
+    if(cursor.schema!==HISTORY_PAGE_CURSOR||cursor.jobId!==String(jobId))throw storageError('The History page belongs to another project.','HISTORY_PAGE_SCOPE_CHANGED');
+    if(cursor.generation!==generation||cursor.entryCount!==total)throw storageError('Saved History changed. Reload its pages before choosing a version.','HISTORY_PAGE_STALE');
+    if(cursor.limit!==limit||!Number.isSafeInteger(cursor.offset)||cursor.offset<0||cursor.offset%limit!==0||cursor.offset>=Math.max(1,total))throw storageError('History page cursor is invalid.','HISTORY_PAGE_RANGE_INVALID');
+    offset=cursor.offset;
+  }else {const anchor=anchorId??selectedId??state.activeId,index=paged?paged.position(anchor):entries.findIndex(entry=>entry.id===anchor);if(index>=0)offset=Math.floor((total-1-index)/limit)*limit;}
+  const starts=paged?.starts??new Set(Object.values(state.sessions||{}).map(session=>session.checkpointId));
+  const find=id=>paged?paged.lookup(id):entries.find(entry=>entry.id===id);
+  const active=find(state.activeId),selectionId=selectedId??state.activeId??null,selected=find(selectionId);
+  const pageEntries=[];for(let index=total-1-offset;index>=0&&pageEntries.length<limit;index--)pageEntries.push(historyPageEntry(state,paged?paged.at(index):entries[index],starts));
+  const makeCursor=start=>({schema:HISTORY_PAGE_CURSOR,jobId:String(jobId),generation,entryCount:total,offset:start,limit});
+  const overview={schema:state.schema,jobId:String(jobId),generation,total,activeId:state.activeId||null,
+    activeProjectSha256:state.activeProjectSha256||null,activeRevision:state.activeRevision||0,
+    activeViewOverride:state.activeViewOverride||null,activeEntry:historyPageEntry(state,active,starts),
+    undoId:paged?paged.undoId:historyUndoId(state),redoId:paged&&Object.hasOwn(paged,'redoId')?paged.redoId:historyRedoId(state),
+    sessionStartId:sessionId===null?null:state.sessions?.[sessionId]?.checkpointId||null};
+  return {jobId:String(jobId),generation,total,offset,limit,entries:pageEntries,overview,
+    selectedId:selectionId,selected:historyPageEntry(state,selected,starts),selectionMissing:selectionId!==null&&!selected,
+    cursor:makeCursor(offset),newer:offset>0?makeCursor(Math.max(0,offset-limit)):null,older:offset+limit<total?makeCursor(offset+limit):null,
+    readCost:paged?'PAGED_HISTORY_ENTRIES':'LEGACY_COMPLETE_HISTORY_ROW',integrityReceipt:false};
+}
+// The new carrier is intentionally readable only through this explicit branch.
+// Legacy owners retain their refusal fence; no writer or pin/GC is activated.
+async function readPrivateHistoryMetaRow(key,signal=null){
+  if(signal?.aborted)throw storageError('History inspection was cancelled.','PRIVATE_HISTORY_READ_ABORTED');
+  const tx=await openTransaction(META,'readonly'),abort=()=>{try{tx.abort();}catch{}};
+  signal?.addEventListener('abort',abort,{once:true});
+  try{if(signal?.aborted){abort();throw storageError('History inspection was cancelled.','PRIVATE_HISTORY_READ_ABORTED');}const row=await request(tx.objectStore(META).get(key));await complete(tx);if(signal?.aborted)throw storageError('History inspection was cancelled.','PRIVATE_HISTORY_READ_ABORTED');return row;}
+  catch(error){try{tx.abort();}catch{}throw error;}finally{signal?.removeEventListener('abort',abort);}
+}
+function privateHistoryCatalogReader(){
+  const nodes=globalThis.closedLoopLogicalNodes,bytes=globalThis.closedLoopBytePagesV2,catalog=globalThis.closedLoopHistoryCatalog;
+  if(!nodes||!bytes||!catalog)throw storageError('This History storage reader is unavailable. Original data is preserved.','PRIVATE_HISTORY_STORAGE_UNSUPPORTED');
+  const readPage=async(ref,{signal=null}={})=>{
+    ref=nodes.captureReference(ref);const key='privatePage:v2:body:'+ref.id,row=await readPrivateHistoryMetaRow(key,signal);
+    if(!row||!physicalExactKeys(row,['key','value','updatedAt'])||row.key!==key||typeof row.updatedAt!=='string')throw storageError('A private History page is missing or malformed.','PRIVATE_HISTORY_STORAGE_INVALID');
+    return row.value;
+  };
+  const reader=nodes.createLogicalReader({hash,captureTextRoot:bytes.captureByteRoot,readNode:readPage,streamTextBytes:(root,{signal=null}={})=>bytes.streamExactBytes(root,{createDigest:hash.createSha256,signal,readPage:ref=>readPage(ref,{signal})})});
+  return catalog.createHistoryCatalogReader({reader,readBinding:async(jobId,{signal=null}={})=>{
+    const key=historyKey(jobId),row=await readPrivateHistoryMetaRow(key,signal);
+    if(!row||!physicalExactKeys(row,['key','historyStorage','updatedAt'])||row.key!==key||typeof row.updatedAt!=='string'||!hasPrivateHistoryCarrier(row))throw storageError('The private History binding is unavailable or mixed with a legacy row.','PRIVATE_HISTORY_STORAGE_INVALID');
+    return row.historyStorage;
+  }});
+}
+// Keep just the visible pages and requested selections in a page read. Index
+// searches for an off-page anchor stream old pages without retaining them.
+async function readIndexedPage(meta,row,options){
+  const d=historyDirectory(row),trie=historyTrie(historyIndexPrefix(row.value.jobId),d.indexRoot),pages=new Map(),positions=new Map(),selected=new Map(),starts=new Set();
+  const state={...row.value,sessions:{}};
+  async function page(index){
+    if(!pages.has(index))pages.set(index,await readIndexedBatch(meta,row,trie,index));
+    return pages.get(index);
+  }
+  for(const id of new Set([state.activeId,options.anchorId,options.selectedId])){
+    if(id==null)continue;
+    const pos=await trie.get(meta,'i:'+id);
+    if(pos===undefined&&id!==state.activeId)continue;
+    if(!Number.isSafeInteger(pos)||pos<0||pos>=d.count||id===state.activeId&&pos!==d.activeIndex)throw invalidHistoryPages();
+    const entry=(await page(Math.floor(pos/HISTORY_ENTRIES_PER_PAGE)))[pos%HISTORY_ENTRIES_PER_PAGE];if(entry.id!==id)throw invalidHistoryPages();
+    positions.set(id,pos);selected.set(id,entry);
+  }
+  if(options.sessionId!=null){
+    const session=await trie.get(meta,'s:'+options.sessionId);if(session)defineHistoryItem(state.sessions,options.sessionId,session.value);
+  }
+  const anchor=options.anchorId??options.selectedId??state.activeId,limit=options.limit??options.cursor?.limit??HISTORY_PAGE_LIMIT;
+  const offset=options.cursor?.offset??(positions.has(anchor)?Math.floor((d.count-1-positions.get(anchor))/limit)*limit:0);
+  const visible=new Map();
+  if(Number.isSafeInteger(limit)&&limit>0&&limit<=HISTORY_PAGE_LIMIT&&Number.isSafeInteger(offset)&&offset>=0&&offset<d.count){
+    for(let index=d.count-1-offset;index>=Math.max(0,d.count-offset-limit);index--){
+      visible.set(index,(await page(Math.floor(index/HISTORY_ENTRIES_PER_PAGE)))[index%HISTORY_ENTRIES_PER_PAGE]);
+    }
+  }
+  const unavailable=new Set();
+  for(const entry of [...visible.values(),...selected.values()]){
+    if(await trie.get(meta,'z:'+entry.id))starts.add(entry.id);
+    if(d.metadata&&await trie.get(meta,'m:unavailable:'+entry.id))unavailable.add(entry.id);
+  }
+  if(d.metadata){
+    if(d.metadata.view){state.activeViewOverride=await loadMetadataDocument(meta,trie,'activeViewOverride');if(!verifiedValuesEqual(metadataView(state.activeViewOverride),d.metadata.view))throw invalidHistoryPages();}
+    setScopedHistory(state,{unavailable});
+  }
+  return historyPageFromState(state.jobId,state,options,{total:d.count,undoId:d.undoId,...(d.metadata?{redoId:d.metadata.redoId}:{}),starts,position:id=>positions.get(id)??-1,lookup:id=>selected.get(id),at:index=>visible.get(index)});
+}
+async function readStoredHistoryPage(meta,row,options){
+  if(indexedDirectory(row))return readIndexedPage(meta,row,options);
+  const directory=historyDirectory(row),state=row.value,total=directory.count;
+  if(directory.schema===LEGACY_HISTORY_PAGE_DIRECTORY){
+    const logical=await hydrateHistoryPages(meta,row);
+    return historyPageFromState(state.jobId,logical.value,options);
+  }
+  const wanted=new Set([options.anchorId,options.selectedId,state.activeId]);
+  wanted.delete(null);wanted.delete(undefined);
+  const positions=new Map(),selected=new Map(),activePage=Math.floor(directory.activeIndex/HISTORY_ENTRIES_PER_PAGE);
+  const remember=(entries,page)=>{for(let i=0;i<entries.length;i++)if(wanted.delete(entries[i].id)){positions.set(entries[i].id,page*HISTORY_ENTRIES_PER_PAGE+i);selected.set(entries[i].id,entries[i]);}};
+  const active=await readHistoryEntryPage(meta,row,activePage);
+  if(active[directory.activeIndex%HISTORY_ENTRIES_PER_PAGE]?.id!==state.activeId)throw invalidHistoryPages();
+  remember(active,activePage);
+  for(let page=directory.digests.length-1;wanted.size&&page>=0;page--){
+    if(page!==activePage)remember(await readHistoryEntryPage(meta,row,page),page);
+  }
+  const limit=options.limit??options.cursor?.limit??HISTORY_PAGE_LIMIT,anchor=options.anchorId??options.selectedId??state.activeId;
+  const offset=options.cursor?.offset??(positions.has(anchor)?Math.floor((total-1-positions.get(anchor))/limit)*limit:0);
+  const visible=new Map();
+  if(Number.isSafeInteger(limit)&&limit>=1&&limit<=HISTORY_PAGE_LIMIT&&Number.isSafeInteger(offset)&&offset>=0&&offset<total){
+    const first=Math.floor(Math.max(0,total-offset-limit)/HISTORY_ENTRIES_PER_PAGE),last=Math.floor((total-1-offset)/HISTORY_ENTRIES_PER_PAGE);
+    for(let page=first;page<=last;page++)visible.set(page,page===activePage?active:await readHistoryEntryPage(meta,row,page));
+  }
+  return historyPageFromState(state.jobId,state,options,{
+    total,undoId:directory.undoId,lookup:id=>selected.get(id),position:id=>positions.get(id)??-1,
+    at:index=>visible.get(Math.floor(index/HISTORY_ENTRIES_PER_PAGE))[index%HISTORY_ENTRIES_PER_PAGE]
+  });
+}
+async function readHistoryPage(jobId,options={}){
+  const key=historyKey(jobId),tx=await openTransaction(META,'readonly'),meta=tx.objectStore(META);
+  try{
+    const row=await request(meta.get(key));
+    if(hasPrivateHistoryCarrier(row)){await complete(tx);return privateHistoryCatalogReader().readPage(String(jobId),options);}
+    if(row&&Object.hasOwn(row,'historyPages')){
+      if(row.key!==key)throw invalidHistoryPages();
+      const result=await readStoredHistoryPage(meta,row,options);await complete(tx);return result;
+    }
+    const source=await readPhysicalStoredSource(tx,META,key,'value',row);
+    const result=historyPageFromState(String(jobId),source.logical?.value,options);await complete(tx);return result;
+  }catch(error){try{tx.abort();}catch{}throw error;}
+}
+async function* streamHistoryEntryField(jobId,entryRef,field,{signal=null}={}){
+  yield* privateHistoryCatalogReader().streamField(String(jobId),entryRef,field,{signal});
+}
+async function historyNavigationFacts(jobId,{checkpointId=null,viewSha256=null,expectedGeneration=null}={}){
+  const tx=await openTransaction(META,'readonly'),meta=tx.objectStore(META),root=await request(meta.get(historyKey(jobId)));
+  try{
+    if(indexedDirectory(root)){
+      const generation=root.value.generation;
+      if(expectedGeneration!==null&&generation!==expectedGeneration)throw storageError('Saved History changed during navigation. Reload before continuing.','HISTORY_PAGE_STALE');
+      const trie=historyTrie(historyIndexPrefix(jobId),root.historyPages.indexRoot),state=root.value;
+      async function lookup(id){
+        if(id===null)return null;const pos=await trie.get(meta,'i:'+id);if(pos===undefined)return null;
+        if(!Number.isSafeInteger(pos)||pos<0||pos>=root.historyPages.count)throw invalidHistoryPages();
+        const entry=(await readIndexedBatch(meta,root,trie,Math.floor(pos/HISTORY_ENTRIES_PER_PAGE)))[pos%HISTORY_ENTRIES_PER_PAGE];
+        if(entry?.id!==id)throw invalidHistoryPages();return entry;
+      }
+      const active=await lookup(state.activeId),source=checkpointId===state.activeId?active:await lookup(checkpointId);
+      if(!active)throw invalidHistoryPages();
+      const hasView=viewSha256!==null&&await trie.get(meta,'v:'+viewSha256)===true;
+      const hasSourceView=Boolean(source)&&hasView&&await trie.get(meta,'w:'+source.projectSha256+'/'+viewSha256)===true;
+      if(root.historyPages.metadata){
+        const unavailable=new Set();for(const entry of [active,source])if(entry&&await trie.get(meta,'m:unavailable:'+entry.id))unavailable.add(entry.id);
+        setScopedHistory(state,{unavailable});
+      }
+      await complete(tx);
+      return {jobId:String(jobId),generation,activeId:state.activeId,source:historyPageEntry(state,source),active:historyPageEntry(state,active),hasView,hasSourceView,readCost:'PAGED_HISTORY_ENTRIES',integrityReceipt:false};
+    }
+    await complete(tx);
+  }catch(error){try{tx.abort();}catch{}throw error;}
+  const state=historyPageState(jobId,await metaGet(historyKey(jobId))),generation=Number(state.generation||0);
+  if(expectedGeneration!==null&&generation!==expectedGeneration)throw storageError('Saved History changed during navigation. Reload before continuing.','HISTORY_PAGE_STALE');
+  const source=state.entries.find(entry=>entry.id===checkpointId),active=state.entries.find(entry=>entry.id===state.activeId);
+  return {jobId:String(jobId),generation,activeId:state.activeId||null,source:historyPageEntry(state,source),active:historyPageEntry(state,active),
+    hasView:viewSha256!==null&&state.entries.some(entry=>entry.viewSha256===viewSha256),
+    hasSourceView:Boolean(source)&&viewSha256!==null&&state.entries.some(entry=>entry.projectSha256===source.projectSha256&&entry.viewSha256===viewSha256),
+    readCost:'LEGACY_COMPLETE_HISTORY_ROW',integrityReceipt:false};
+}
+
 async function historyList(jobId){
   const state=await metaGet(historyKey(jobId));
   return state?{...state,undoId:historyUndoId(state),redo:(state.redo||[]).filter(id=>!nonactivatableHistoryEntry(state,id)),files:undefined,limits:HISTORY_LIMITS}:{schema:HISTORY_SCHEMA,jobId:String(jobId),entries:[],sessions:{},activeId:null,generation:0,redo:[],limits:HISTORY_LIMITS};
 }
-async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256=null,view=null,label='Saved view',sessionId=null,operationId=null,coalesceView=false,supersedesViewSha256=null,supersedesView=null,typedDraft=null}={}){
+async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256=null,view=null,label='Saved view',sessionId=null,operationId=null,coalesceView=false,supersedesViewSha256=null,supersedesView=null,typedDraft=null,[CHECKPOINT_PROGRESS]:checkpointProgress=null}={}){
   // Scroll/draft checkpoints use the existing transaction owner off the UI
   // thread; only the small view and resulting checkpoint identity cross it.
   if(useStoreWorker())return requestStoreWorker('SAVE_CHECKPOINT',[jobId,{expectedProjectRevision,expectedStateSha256,view,label,sessionId,...(coalesceView?{coalesceView:true,supersedesViewSha256,supersedesView,typedDraft}:{})}]);
@@ -4139,7 +5304,8 @@ async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256
     // A stale tab may preserve its unsubmitted view against its exact retained
     // source. This does not activate that source or overwrite newer project data.
     // The digest names that source; a revision, when given, must still agree.
-    const state=await metaGet(historyKey(jobId)),source=expectedStateSha256&&state?.entries.findLast(entry=>entry.projectSha256===expectedStateSha256);
+    const state=await readHistoryForMutation(jobId,{digests:expectedStateSha256?[expectedStateSha256]:[],staleDigest:expectedStateSha256,sessionId:null}),scope=scopedHistory(state);
+    const source=expectedStateSha256&&(scope?state.entries.find(entry=>entry.id===scope.staleId):state?.entries.findLast(entry=>entry.projectSha256===expectedStateSha256));
     if(!view||!source)throw storageError('Project changed before its view could be saved.','STALE_PROJECT_REVISION');
     const saved=await readRetainedCheckpoint(jobId,source.id,state);
     if(expectedProjectRevision!==undefined&&Number(saved.project.revision)!==Number(expectedProjectRevision))throw storageError('The draft does not identify its original project revision.','HISTORY_VERSION_MISMATCH');
@@ -4151,19 +5317,23 @@ async function saveCheckpoint(jobId,{expectedProjectRevision,expectedStateSha256
       files.push(row);byId.set(row.artifactId,row);
     }
     checkpointProject=saved.project;checkpointDigest=saved.projectSha256;
-    prepared=await prepareHistoryCommit(saved.project,saved.project,{label,view,artifactRows:files,baseState:{...state,activeId:source.id,activeProjectSha256:saved.projectSha256,activeViewOverride:null},verifiedRead:{project:saved.project,digest:saved.projectSha256}});
+    const historical={...state,activeId:source.id,activeProjectSha256:saved.projectSha256,activeViewOverride:null};
+    if(scope){scope.detachedParent=source.id;setScopedHistory(historical,scope);}
+    prepared=await prepareHistoryCommit(saved.project,saved.project,{label,view,artifactRows:files,baseState:historical,verifiedRead:{project:saved.project,digest:saved.projectSha256}});
     checkpointId=prepared.state.activeId;
     // Only append recovery contents. Selection, revision, Undo/Redo, sessions,
     // transfer receipts and the active view remain owned by the newer version.
     const appended=prepared.state;
     prepared.state={...state,entries:appended.entries,files:appended.files,compressedProjectBytes:appended.compressedProjectBytes,retainedFileBytes:appended.retainedFileBytes,generation:appended.generation};
+    if(scope)setScopedHistory(prepared.state,scope);
     // The newer version's current view keeps the checkpoint it reserves.
-    assertHistoryLimits(prepared.state);
+    assertHistoryAccounting(prepared.state);
   }else{
     prepared=await prepareHistoryCommit(project,project,{label,view,sessionId,coalesceView,supersedesViewSha256,supersedesView,typedDraft,verifiedRead,verifiedIntegrity:[verifiedRead],checkpointRootRead:true,[IN_SESSION_HISTORY_PAIRS]:true});
     checkpointId=prepared.state.activeId;
   }
-  if(prepared.retainedRoot&&checkpointProject===project)return commitRootCheckpoint(jobId,project,verifiedRead,prepared,operationId,checkpointId);
+  prepareHistoryPublication(prepared);
+  if(prepared.retainedRoot&&checkpointProject===project)return commitRootCheckpoint(jobId,project,verifiedRead,prepared,operationId,checkpointId,checkpointProgress);
   const tx=await openTransaction([PROJECTS,META],'readwrite');
   try{const row=await projectRowWithOperations(tx,jobId,verifiedRead);if(row?.projectSha256!==project.projectSha256)throw storageError('Project changed before its checkpoint could be saved.','STALE_PROJECT_REVISION');await commitHistory(tx,prepared);recordWorkerCommit(tx,operationId,checkpointProject,checkpointDigest,checkpointId);await complete(tx);if(checkpointProject===project&&unchangedVerifiedProject(verifiedRead,project,project.projectSha256))recentOperationalCommitRead=carryCapturedIntegrity({...verifiedRead,retainedRoot:prepared.verifiedContinuation&&rootCertificates.has(prepared.verifiedContinuation)?prepared.verifiedContinuation:undefined},verifiedRead);if(HISTORY_ROOT_PROOFS)await proveCommittedReferences(jobId,prepared);return checkpointId;}catch(error){try{tx.abort();}catch{}throw error;}
 }
@@ -4171,7 +5341,7 @@ async function beginHistorySession(sessionId){
   if(!sessionId)throw new Error('Application session identity is required.');
   const existing=await metaGet('recoverySession:'+sessionId);if(existing)return existing.checkpoints;
   const summaries=await listProjectSummaries(),checkpoints={},quarantinedProjects=[],selectedProject=await metaGet('selectedProject');
-  for(const summary of summaries){const id=projectIdentity(summary);try{await saveCheckpoint(id,{sessionId,label:'Session start'});const state=await metaGet(historyKey(id));checkpoints[id]=state.sessions[sessionId].checkpointId;}catch(error){if(!['PROJECT_HASH_MISMATCH','PROJECT_REVISION_MISMATCH','PROJECT_INTEGRITY_FAILED','OPERATIONAL_STATE_INTEGRITY_FAILED'].includes(error.code))throw error;const preserved=(await listQuarantinedProjects()).filter(row=>row.jobId===id&&row.completeSnapshot);if(!preserved.length)throw error;quarantinedProjects.push({jobId:id,quarantineKey:preserved.at(-1).key,reason:error.code});}}
+  for(const summary of summaries){const id=projectIdentity(summary);try{await saveCheckpoint(id,{sessionId,label:'Session start'});checkpoints[id]=(await readHistoryForMutation(id,{digests:[],sessionId})).sessions[sessionId].checkpointId;}catch(error){if(!['PROJECT_HASH_MISMATCH','PROJECT_REVISION_MISMATCH','PROJECT_INTEGRITY_FAILED','OPERATIONAL_STATE_INTEGRITY_FAILED'].includes(error.code))throw error;const preserved=(await listQuarantinedProjects()).filter(row=>row.jobId===id&&row.completeSnapshot);if(!preserved.length)throw error;quarantinedProjects.push({jobId:id,quarantineKey:preserved.at(-1).key,reason:error.code});}}
   // The empty initial view is durable too; new projects retain their own start.
   await metaPut('recoverySession:'+sessionId,{sessionId,startedAt:now(),selectedProject,checkpoints,quarantinedProjects});
   return checkpoints;
@@ -4255,7 +5425,7 @@ async function retainedCheckpointReaders(jobId,checkpointId,state=null){
     const entry=await metaGet(snapshotKey(jobId,id));if(!entry)return null;
     const {blob,...record}=entry,descriptor=historyRecordForm(record),expected=historyStateForm(retained);
     if(entry.id!==id||hash.sha256Value(descriptor)!==hash.sha256Value(expected))throw storageError('Stored snapshot identity does not match the selected retained version.','HISTORY_VERSION_MISMATCH');
-    if(Object.hasOwn(retained,'projectPartsSha256')){assertHistoryPartsRetained(manifest,record.projectParts);assertHistoryVersionProjectBytes(record);}
+    if(Object.hasOwn(retained,'projectPartsSha256')){await loadScopedFiles(manifest,historyPartFiles(record.projectParts).map(part=>part.sha256));assertHistoryPartsRetained(manifest,record.projectParts);assertHistoryVersionProjectBytes(record);}
     return entry;
   };
   return {manifest,readSnapshot};
@@ -4293,7 +5463,7 @@ async function readRetainedCheckpoint(jobId,checkpointId,state=null,rootRead=nul
   // Its parts are the certificate's record parts, which matched this entry above.
   if(proof.descriptor.projectParts&&!unverifiedWriteRoots.has(proof)){
     assertHistoryProjectParts(proof.descriptor.projectParts);const checked=new Map();
-    if(Object.hasOwn(descriptor,'projectPartsSha256'))assertHistoryPartsRetained(manifest,proof.descriptor.projectParts);
+    if(Object.hasOwn(descriptor,'projectPartsSha256')){await loadScopedFiles(manifest,historyPartFiles(proof.descriptor.projectParts).map(part=>part.sha256));assertHistoryPartsRetained(manifest,proof.descriptor.projectParts);}
     for(const part of historyPartFiles(proof.descriptor.projectParts)){
       if(checked.has(part.sha256)){if(checked.get(part.sha256)!==part.byteSize)throw storageError('Saved project content sizes conflict.','HISTORY_VERSION_MISMATCH');continue;}
       const file=await metaGet(historyFileKey(jobId,part.sha256));
@@ -4580,7 +5750,7 @@ function rebaseHistoryView(project,view){
   restored.pendingMutation={baseProjectSha256:digest,next:candidate,impact:mutationImpact(project,candidate),expectedProjectRevision:project.revision,...(pending.acceptance?{acceptance:pending.acceptance}:{})};
   return restored;
 }
-async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,signal=null,mode='HISTORY',operationId=null}={}){
+async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,signal=null,mode='HISTORY',requireNavigationTarget=false,operationId=null}={}){
   hash.assertPinnedUnicodeHost();
   // No command is replayed. The saved project and its exact files are verified
   // before the sole activation transaction is opened.
@@ -4589,6 +5759,12 @@ async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,sig
   if(!state?.entries.some(entry=>entry.id===checkpointId))throw storageError('That saved version is unavailable in this project.','HISTORY_VERSION_UNAVAILABLE');
   const priorRevision=Number(prior?.revision??state.activeRevision??0);
   if(expectedProjectRevision!==undefined&&priorRevision!==Number(expectedProjectRevision))throw storageError('Project changed before restoration. Reload the current version.','STALE_PROJECT_REVISION');
+  // History links may explicitly activate any saved checkpoint. Directional
+  // buttons must still lead to the same eligible checkpoint shown in the UI.
+  if(requireNavigationTarget){
+    const target=mode==='UNDO'?historyUndoId(state):mode==='REDO'?historyRedoId(state):null;
+    if(target!==checkpointId)throw storageError('The available History step changed. Review the current History and try again.','HISTORY_NAVIGATION_CHANGED');
+  }
   let saved=await readRetainedCheckpoint(jobId,checkpointId,state);await verifyHistorySourceArchives(state);
   if(signal?.aborted)throw storageError('A newer navigation replaced this restore.','RESTORE_INTERRUPTED');
   fault('before-history-restore');
@@ -4610,12 +5786,14 @@ async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,sig
   const digest=projectSha256(next),keptView=checkpointId===state.activeId&&!saved.view?.pendingMutation?historyPendingView(state):null,retainedView=keptView?null:await prepareCurrentViewRetention(jobId,state),updated=clone(retainedView?.state||state),departingId=updated.activeId;
   updated.activeId=checkpointId;updated.activeProjectSha256=digest;updated.activeRevision=next.revision;updated.activeViewOverride=rebaseHistoryView(next,keptView||saved.view);updated.title=String(next.job?.JOB_TITLE||'');updated.removed=false;updated.generation=Number(state.generation)+1;
   if(mode==='UNDO')updated.redo=[departingId,...state.redo.filter(id=>id!==state.activeId)];else if(mode==='REDO')updated.redo=state.redo.filter(id=>id!==checkpointId);else updated.redo=[];
+  const publication=prepareHistoryPublication({state:updated});
   const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite');
   try{
-    const projects=tx.objectStore(PROJECTS),files=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);let current=await projectRowWithOperations(tx,jobId,null,prior?priorPhysical:null),currentHistory=await request(meta.get(historyKey(jobId)));
+    const projects=tx.objectStore(PROJECTS),files=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);let current=await projectRowWithOperations(tx,jobId,null,prior?priorPhysical:null),currentHistory=await assertLegacyHistoryForJob(tx,jobId);
     if(current?.projectSha256!==prior?.projectSha256||Number(currentHistory?.value?.generation)!==Number(state.generation))throw storageError('Another tab changed this project during restoration. The newer work is preserved.','STALE_PROJECT_REVISION');
     // The fresh source and History CAS above have consumed these private reads.
     // Release local ownership only; no stored/caller/checkpoint values change.
+    const priorHistoryLayout=getHistoryLayout(currentHistory);
     prior=null;priorPhysical=null;current=null;currentHistory=null;
     const present=await request(files.index('jobId').getAll(String(jobId)));
     const restoredArtifacts=saved.artifacts;saved=null;
@@ -4626,7 +5804,7 @@ async function restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision,sig
     if(signal?.aborted)throw storageError('A newer navigation replaced this restore.','RESTORE_INTERRUPTED');
     fault('during-history-restore');commitPhysicalRowPut(tx,physicalWrite,restoredRow);commitPhysicalRowRemoval(tx,journalRemoval);
     if(retainedView){for(const file of retainedView.newFiles)meta.put({key:historyFileKey(jobId,file.sha256),value:{sha256:file.sha256,blob:file.blob},updatedAt:now()});for(const snapshot of retainedView.snapshots){const key=snapshotKey(jobId,snapshot.id);if(await request(meta.get(key)))throw storageError('A retained version cannot be overwritten.','IMMUTABLE_HISTORY_CONFLICT');meta.put({key,value:snapshot,updatedAt:now()});}}
-    meta.put({key:historyKey(jobId),value:updated,updatedAt:now()});await updateRecoveryCatalog(meta,updated);meta.put({key:'selectedProject',value:String(jobId),updatedAt:now()});meta.put({key:'lastCommittedRevision',value:{jobId:String(jobId),revision:next.revision,projectSha256:digest},updatedAt:now()});recordWorkerCommit(tx,operationId,next,digest);fault('before-history-restore-commit');await complete(tx);
+    historyPublicationBackend(publication).installState(meta,jobId,updated,priorHistoryLayout);await updateRecoveryCatalog(meta,updated,publication);meta.put({key:'selectedProject',value:String(jobId),updatedAt:now()});meta.put({key:'lastCommittedRevision',value:{jobId:String(jobId),revision:next.revision,projectSha256:digest},updatedAt:now()});recordWorkerCommit(tx,operationId,next,digest);fault('before-history-restore-commit');await complete(tx);
     next.projectSha256=digest;await listArtifacts(jobId);notifyProjectChange(next,{restored:true});return {project:next,view:updated.activeViewOverride,checkpointId};
   }catch(error){try{tx.abort();}catch{}throw error;}
 }
@@ -4761,12 +5939,12 @@ function mutationImpactComparisonEligible(project){
   return true;
 }
 function mutationImpact(prior,next,derivedNext=null){return globalThis.closedLoopWorkflowEngine.withReadinessEvaluationEpoch(()=>mutationImpactAtObservation(prior,next,derivedNext));}
-function mutationImpactAtObservation(prior,next,derivedNext=null,verifiedCandidate=null,candidateWhenRequired=false){
+function mutationImpactAtObservation(prior,next,derivedNext=null,candidateWhenRequired=false){
   const engine=globalThis.closedLoopWorkflowEngine,affected=new Map(),replaces=[];
   // Normal analysis uses the full fresh derived graph, not a partial stage
   // overlay. Replaced authorities or unusual clone domains keep the old path;
   // canonical writers supplying derivedNext are deliberately unchanged.
-  if(!derivedNext&&engine===mutationImpactComparisonEngine&&typeof engine.selectFreshProjectionComparison==='function'&&operationalCloneBindingCurrent()&&mutationImpactComparisonEligible(next))return engine.selectFreshProjectionComparison(next,comparison=>mutationImpactAtObservation(prior,next,comparison,verifiedCandidate,candidateWhenRequired));
+  if(!derivedNext&&engine===mutationImpactComparisonEngine&&typeof engine.selectFreshProjectionComparison==='function'&&operationalCloneBindingCurrent()&&mutationImpactComparisonEligible(next))return engine.selectFreshProjectionComparison(next,comparison=>mutationImpactAtObservation(prior,next,comparison,candidateWhenRequired));
   const candidate=next;next=derivedNext||cloneOperationalPatchValue(candidate);
   if(!derivedNext){engine.ensureShape(next);engine.recalculate(next);}
   const active=row=>row&&!row.invalidatedBy&&row.active!==false;
@@ -4803,13 +5981,13 @@ function mutationImpactAtObservation(prior,next,derivedNext=null,verifiedCandida
       }
     }
   }
-  const effect={jobId:projectIdentity(next),projectRevision:Number(prior?.revision||0),priorProjectSha256:prior?(prior.projectSha256||projectSha256(prior)):null,historyActivationId:prior?.historyActivationId||null,candidateSha256:candidateWhenRequired&&!affected.size?null:unchangedVerifiedProject(verifiedCandidate,candidate,verifiedCandidate?.digest)?verifiedCandidate.digest:projectSha256(candidate),replaces,affected:[...affected.values()].sort((a,b)=>a.stage-b.stage)};
+  const effect={jobId:projectIdentity(next),projectRevision:Number(prior?.revision||0),priorProjectSha256:prior?(prior.projectSha256||projectSha256(prior)):null,historyActivationId:prior?.historyActivationId||null,candidateSha256:candidateWhenRequired&&!affected.size?null:projectSha256(candidate),replaces,affected:[...affected.values()].sort((a,b)=>a.stage-b.stage)};
   return {...effect,stage:effect.affected[0]?.stage||Number(next.activeStage||1),requiresConfirmation:Boolean(affected.size),confirmationKey:hash.sha256Value(effect)};
 }
 // Only a required confirmation is compared or reported here (error.impact), so
 // only then is the candidate digest bound. Public impacts are unchanged.
-function assertMutationConfirmation(prior,next,confirmation,derivedNext=null,verifiedCandidate=null){
-  const impact=globalThis.closedLoopWorkflowEngine.withReadinessEvaluationEpoch(()=>mutationImpactAtObservation(prior,next,derivedNext,verifiedCandidate,true));
+function assertMutationConfirmation(prior,next,confirmation,derivedNext=null){
+  const impact=globalThis.closedLoopWorkflowEngine.withReadinessEvaluationEpoch(()=>mutationImpactAtObservation(prior,next,derivedNext,true));
   if(impact.requiresConfirmation&&impact.confirmationKey!==confirmation?.confirmationKey){const error=storageError(confirmation?'The project or proposed correction changed. Review its updated effect.':'Review the correction and affected work before saving.','MUTATION_CONFIRMATION_REQUIRED');error.impact=impact;throw error;}
   return impact;
 }
@@ -4848,9 +6026,38 @@ async function commitNativeProductResults(command){
  if(useStoreWorker())return requestStoreWorker('COMMIT_NATIVE_PRODUCT_RESULTS',[command]);
  return commitNativeProductResultsLocal(command);
 }
+// Only the real worker's own native-cloned candidate can lend these documents
+// to the write's synchronous derivation and independent validation. Public
+// callers and replaced copy/validation authorities keep their original path.
+const writePromptOwner=globalThis.closedLoopPromptEngine;
+const applyWriteClone=Reflect.apply;
+const nativeWriteClone=typeof globalThis.structuredClone==='function'&&
+  /^function structuredClone\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(globalThis.structuredClone))?globalThis.structuredClone:null;
+function copyWriteCandidate(value,ownership){
+ const copier=globalThis.structuredClone,copy=typeof copier==='function'?applyWriteClone(copier,globalThis,[value]):JSON.parse(JSON.stringify(value));
+ const promptOwner=globalThis.closedLoopPromptEngine;
+ promptOwner?.copyRetainedPromptContextFiles?.(value,copy);
+ ownership.native=Boolean(nativeWriteClone)&&copier===nativeWriteClone&&promptOwner===writePromptOwner;
+ return copy;
+}
+function withWriteProjectionDocuments(project,verifiedCopy,validators,action){
+  if(!verifiedCopy||!STORE_WORKER||!nativeWriteClone||globalThis.structuredClone!==nativeWriteClone||
+    globalThis.closedLoopPromptEngine!==writePromptOwner||globalThis.closedLoopWorkflowEngine!==mutationImpactComparisonEngine||
+    !validators||!rootValidatorsUnchanged(validators))return action();
+  const data=project.projectData;
+  if(!Array.isArray(data?.rawResponses)||!data.rawResponses.some(row=>typeof row?.completeRawResponse==='string'&&row.completeRawResponse.length>=1048576))return action();
+  const documents=[data.rawResponses,data.generatedOutputs,data.responseProposals,data.extractionManifests];
+  if(!documents.every(Array.isArray))return action();
+  const scope=hash.createCanonicalDigestScope(documents);
+  if(!scope)return action();
+  try{return hash.withCanonicalDigestScope(scope,action,new WeakSet(documents));}
+  finally{hash.disposeCanonicalDigestScope(scope);}
+}
 async function prepareProjectWrite(project,options={}){
   if(options.initialMobileAcceptanceSession!==undefined&&(!options.createOnly||!options.initialMobileAcceptanceSession||typeof options.initialMobileAcceptanceSession!=='object'||Array.isArray(options.initialMobileAcceptanceSession)))throw storageError('Initial mobile sessions require a create-only project transaction.','MOBILE_ACCEPTANCE_CREATION_INVALID');
-  const candidate=clone(project),id=projectIdentity(candidate),verifiedRead=await readProjectForTransaction(id),prior=verifiedRead?.project,revision=Number(prior?.revision||0),next=copyVerifiedTree(candidate);globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(candidate,next);delete next.projectSha256;
+  const writeCopy={native:false},candidate=copyWriteCandidate(project,writeCopy),id=projectIdentity(candidate),verifiedRead=await readProjectForTransaction(id),prior=verifiedRead?.project,revision=Number(prior?.revision||0),next=copyVerifiedTree(candidate);
+  const promptCopyOwner=globalThis.closedLoopPromptEngine;
+  promptCopyOwner?.copyRetainedPromptContextFiles?.(candidate,next);delete next.projectSha256;
   if(options.expectedProjectRevision!==undefined&&options.expectedProjectRevision!==null&&Number(options.expectedProjectRevision)!==revision)throw storageError('Project changed before its checkpoint could be prepared.','STALE_PROJECT_REVISION');
   if(options.createOnly&&prior)throw storageError('This project already exists.','PROJECT_ALREADY_EXISTS');
   if(options.expectedStateSha256&&options.expectedStateSha256!==prior?.projectSha256)throw storageError('Project or pending response changed before preparation.','STALE_PROJECT_REVISION');
@@ -4858,14 +6065,22 @@ async function prepareProjectWrite(project,options={}){
   assertCanonicalFieldValues(next);
   assertJobPointerIntegrity(next,prior);
   if(options[APPEND_ONLY_CANONICAL_WRITE])assertAppendOnlyDefinitionPreservation(prior,next);
-  const candidateDigest=projectSha256(candidate),candidateProof=verifiedProjectIntegrity(candidate,candidateDigest);
-  if(options.skipUnchanged&&prior?.projectSha256===candidateDigest){
+  // An accepted change alters the length of a canonical array in the verified
+  // prior. Observe that difference during encoding: a hook or getter cannot
+  // turn an earlier peek at the candidate into evidence of different bytes.
+  const priorCapture=options.skipUnchanged&&verifiedRead&&verifiedRead.digest===prior.projectSha256&&packageDigestNativesUnchanged(nullRootDigestScope)?capturedIntegrityProofs.get(verifiedRead):null;
+  const priorAccepted=priorCapture?.nodes&&priorCapture.snapshot===verifiedRead.snapshot?priorCapture.snapshot.projectData?.acceptedChanges:null;
+  const acceptedCount=priorAccepted&&guardedGraphOperations().array(priorAccepted)?priorAccepted.length:null;
+  const candidateDigest=acceptedCount!==null&&typeof hash.sha256ValueUnlessArrayLengthDiffers==='function'?hash.sha256ValueUnlessArrayLengthDiffers(canonicalProject(candidate),'projectData','acceptedChanges',acceptedCount):projectSha256(candidate);
+  if(options.skipUnchanged&&candidateDigest!==null&&prior?.projectSha256===candidateDigest){
+    const candidateProof=verifiedProjectIntegrity(candidate,candidateDigest);
     // The context-copy target must still match the measured candidate. Capture
     // before persistence can yield to a retained target's queued mutation.
     if(!verifiedValuesEqual(canonicalProject(candidateProof.snapshot),canonicalProject(next)))throw storageError('The prepared project changed before commit. Prepare the current candidate again.','STALE_PROJECT_REVISION');
     const integrity=verifiedProjectIntegrity(next,candidateDigest);await persistProjectPromptFiles(next);
     if(!unchangedVerifiedProject(integrity,next,candidateDigest))throw storageError('The prepared project changed before commit. Prepare the current candidate again.','STALE_PROJECT_REVISION');
     const preparedHistory=await prepareHistoryCommit(next,prior,{label:options.historyLabel,view:options.historyView,verifiedRead,verifiedDigests:[[next,candidateDigest]],verifiedIntegrity:[verifiedRead,integrity],[IN_SESSION_HISTORY_PAIRS]:true});
+    prepareHistoryPublication(preparedHistory);
     return {project:next,options:{...options,expectedProjectRevision:revision,expectedStateSha256:prior.projectSha256,preparedHistory,[VERIFIED_CANONICAL_WRITE]:{read:verifiedRead,integrity,digest:candidateDigest}}};
   }
   for(const source of prior?.projectData?.migrationArchives||[])if(source?.kind===ORIGINAL_SOURCE_KIND&&source.schema===ORIGINAL_SOURCE_SCHEMA&&!next.projectData?.migrationArchives?.some(row=>equivalent(row,source)))throw storageError('An existing original-source archive cannot be changed or removed by a canonical save.','SOURCE_ARCHIVE_MUTATED');
@@ -4885,10 +6100,14 @@ async function prepareProjectWrite(project,options={}){
   // read verifies only the old version; derive this version from its own bytes
   // before both checkpoint preparation and the commit-time integrity check.
   await observeProjectArtifactCustody(next);
-  // Keep all canonical owners and fresh-byte observation in their original
-  // order, on the ordinary cold digest path inside this synchronous block;
-  // no digest, validation or permission result is reused or crosses an await.
-  engine.recalculate(next);if(options[NATIVE_PRODUCT_COMMAND_AUTHORITY]!==true)assertMutationConfirmation(prior,candidate,options.mutationConfirmation,next,candidateProof);try{assertProjectIntegrity(next,{prior,verifyDerived:!commitDerives,requireCurrentProjection:true});}catch(error){if(commitDerives&&error?.code==='PROJECT_INTEGRITY_FAILED')assertProjectIntegrity(next,{prior});throw error;}
+  // Keep derivation, confirmation and independent validation in their original
+  // order. An exact-input hash scope ends before the next asynchronous step.
+  const validateCandidate=()=>{
+    engine.recalculate(next);
+    if(options[NATIVE_PRODUCT_COMMAND_AUTHORITY]!==true)assertMutationConfirmation(prior,candidate,options.mutationConfirmation,next);
+    try{assertProjectIntegrity(next,{prior,verifyDerived:!commitDerives,requireCurrentProjection:true});}catch(error){if(commitDerives&&error?.code==='PROJECT_INTEGRITY_FAILED')assertProjectIntegrity(next,{prior});throw error;}
+  };
+  withWriteProjectionDocuments(next,writeCopy.native&&promptCopyOwner===writePromptOwner,validatorsBefore,validateCandidate);
   // Bind the validated value and the validators that just validated it in the
   // same synchronous turn; the commit compares the prepared value with this
   // receipt again, and History encodes the receipt's private capture.
@@ -4898,6 +6117,7 @@ async function prepareProjectWrite(project,options={}){
   await persistProjectPromptFiles(next,commitDerives?()=>{const found=derivedProjectIntegrityIssues(next);if(found.length)throw Object.assign(storageError('Canonical project integrity validation failed: '+found.join(' | '),'PROJECT_INTEGRITY_FAILED'),{issues:found});}:null);
   const preparedHistory=await prepareHistoryCommit(next,prior,{label:options.historyLabel,view:options.historyView,artifactRows:options.creation?.artifacts||null,verifiedRead,verifiedDigests:[[next,digest,pair?.workSha256]],verifiedIntegrity:[...(verifiedRead?[verifiedRead]:[]),integrity],privateEncodeSources:new Map([[next,integrity.snapshot]]),[IN_SESSION_HISTORY_PAIRS]:true});
   if(options.creation)preparedHistory.state.commandReceipts={...(preparedHistory.state.commandReceipts||{}),[options.creation.receiptKey]:clone(options.creation.receipt)};
+  prepareHistoryPublication(preparedHistory);
   return {project:next,options:{...options,expectedProjectRevision:revision,expectedStateSha256:prior?.projectSha256||null,preparedHistory,[VERIFIED_CANONICAL_WRITE]:{read:verifiedRead,integrity,digest,primitive:pair?primitive:null,validators:pair?writeValidators:null}}};
 }
 async function writeProject(project,options={}){
@@ -4983,14 +6203,44 @@ async function prepareCopiedInputs(project,source,commandId,payloadSha256){
   engine.recordHumanInputVersion(project,schema.HUMAN_INTAKE_FIELDS,'HUMAN_OPERATOR');
   return {artifacts,mapping};
 }
-async function createProject({commandId=crypto.randomUUID(),sourceJobId=null,expectedSourceSha256=null}={}){
+async function readCompletedCopy(receiptKey,completedCopy,sourceId,payloadSha256){
+  validateCloneReceipt(receiptKey,completedCopy,sourceId);
+  if(completedCopy.sourceJobId!==sourceId||completedCopy.payloadSha256!==payloadSha256)throw storageError('This copy command was already used for a different source version.','IDEMPOTENCY_PAYLOAD_CONFLICT');
+  const retained=await readProject(completedCopy.resultingJobId);
+  if(retained)return retained;
+  throw storageError('This copy already completed. Restore that copy from History or its backup.','CREATED_PROJECT_RETAINED');
+}
+const COPY_WORKER_OPERATION=Symbol('copy worker operation');
+function copyProjectWorkerCommand(command,operationId){
+  if(typeof command?.commandId!=='string'||!command.commandId||typeof command?.sourceJobId!=='string'||!command.sourceJobId)throw storageError('A copy requires an identified command and source project.','CLONE_SOURCE_REQUIRED');
+  return createProject({...command,[COPY_WORKER_OPERATION]:operationId});
+}
+async function createProject({commandId=crypto.randomUUID(),sourceJobId=null,expectedSourceSha256=null,[COPY_WORKER_OPERATION]:operationId=null}={}){
   const command=String(commandId||'');if(!command)throw storageError('A project creation command identity is required.','PROJECT_COMMAND_REQUIRED');
   const sourceId=sourceJobId===null?null:String(sourceJobId),payload=sourceId?{operation:'CLONE',sourceJobId:sourceId,sourceProjectSha256:expectedSourceSha256}:{operation:'CREATE_PROJECT'},payloadSha256=sourceId?hash.hashRegistered('CLONE_COMMAND',payload):hash.sha256Value(payload),receiptKey='cloneReceipt:'+command;
   if(sourceId&&!/^[a-f0-9]{64}$/.test(String(expectedSourceSha256||'')))throw storageError('Select the exact saved source version before copying.','CLONE_SOURCE_REQUIRED');
+  if(sourceId&&useStoreWorker()){
+    // Both History publications and their private preparations must belong to
+    // the transaction's realm. Send only the operator's original command.
+    let copied;
+    try{copied=await requestStoreWorker('COPY_PROJECT',[{commandId:command,sourceJobId:sourceId,expectedSourceSha256}]);}
+    catch(error){
+      // An exact replay may return an earlier copy without making a new
+      // operation receipt. Its original committed receipt still owns the result.
+      if(error?.code!=='STORAGE_WORKER_STOPPED')throw error;
+      const completed=await metaGet(receiptKey);
+      if(!completed)throw error;
+      return readCompletedCopy(receiptKey,completed,sourceId,payloadSha256);
+    }
+    const receipt=await metaGet(receiptKey);
+    validateCloneReceipt(receiptKey,receipt,sourceId);
+    if(receipt.sourceJobId!==sourceId||receipt.payloadSha256!==payloadSha256||receipt.resultingJobId!==projectIdentity(copied))throw storageError('The returned project does not match the recorded copy command.','CLONE_BINDING_INVALID');
+    return copied;
+  }
   const engine=globalThis.closedLoopWorkflowEngine,family=engine.INFRA_ID_FAMILIES['projects:JOB'];
   for(let attempt=0;attempt<8;attempt++){
     const completedCopy=await metaGet(receiptKey);
-    if(completedCopy){validateCloneReceipt(receiptKey,completedCopy,sourceId);if(completedCopy.payloadSha256!==payloadSha256)throw storageError('This copy command was already used for a different source version.','IDEMPOTENCY_PAYLOAD_CONFLICT');const retained=await readProject(completedCopy.resultingJobId);if(retained)return retained;throw storageError('This copy already completed. Restore that copy from History or its backup.','CREATED_PROJECT_RETAINED');}
+    if(completedCopy)return readCompletedCopy(receiptKey,completedCopy,sourceId,payloadSha256);
     const prior=await metaGet('canonicalProjectAllocation')||{generation:0,sequence:0,receipts:[]};
     const existing=prior.receipts.find(row=>row.commandId===command);
     if(existing){if(existing.payloadSha256!==payloadSha256)throw storageError('This creation command was already used with different content.','IDEMPOTENCY_PAYLOAD_CONFLICT');const project=await readProject(existing.resultingId);if(project)return project;throw storageError('This creation already completed. Its project is available in History.','CREATED_PROJECT_RETAINED');}
@@ -5010,11 +6260,12 @@ async function createProject({commandId=crypto.randomUUID(),sourceJobId=null,exp
       const cloneReceipt={schema:'closed-loop-clone-command-receipt/1',commandId:command,sourceJobId:sourceId,sourceProjectSha256:expectedSourceSha256,payloadSha256,resultingJobId:allocation.id,mappingManifest,mappingManifestSha256:hash.hashRegistered('CLONE_MAPPING_MANIFEST',mappingManifest),result:true};
       const sourceState=await metaGet(historyKey(sourceId));if(!sourceState)throw storageError('Save a recovery checkpoint for the source before copying.','HISTORY_CHECKPOINT_REQUIRED');
       const sourceHistory={state:{...clone(sourceState),generation:Number(sourceState.generation)+1,commandReceipts:{...(sourceState.commandReceipts||{}),[receiptKey]:cloneReceipt}},expectedGeneration:Number(sourceState.generation),snapshots:[],newFiles:[]};
+      prepareHistoryPublication(sourceHistory);
       creation={receiptKey,receipt:cloneReceipt,artifacts,sourceHistory};
     }
     engine.createNewJobReset(project,{humanInputReused:Boolean(source),reusedArtifactIds:creation?.artifacts.map(row=>row.artifactId)||[]});
     const state={generation:prior.generation+1,sequence:allocationSequence,receipts:[...prior.receipts,receipt]};
-    try{return await writeProject(project,{expectedProjectRevision:0,incrementRevision:false,createOnly:true,creation,projectAllocation:{expectedGeneration:prior.generation,state}});}
+    try{return await writeProject(project,{expectedProjectRevision:0,incrementRevision:false,createOnly:true,creation,operationId,projectAllocation:{expectedGeneration:prior.generation,state}});}
     catch(error){if(!['PROJECT_ALLOCATION_CONFLICT','PROJECT_ALREADY_EXISTS','CLONE_ALREADY_COMMITTED'].includes(error?.code))throw error;}
   }
   throw storageError('Project creation could not obtain a current allocation. Retry after the other creation finishes.','PROJECT_ALLOCATION_CONFLICT');
@@ -5075,7 +6326,7 @@ async function removeProjectIndexed(projectsOrJobId,options={}){
   if(expected!==undefined&&Number(observed.revision)!==Number(expected))throw storageError('Project changed before deletion.','STALE_PROJECT_REVISION');
   const prepared=await prepareHistoryCommit(observed,observed,{label:'Before removal',view:options.historyView||historyPendingView(await metaGet(historyKey(jobId)))||null});prepared.state.removed=true;
   const deletionReceipt={jobId,commandId:String(options.commandId||'DELETE-'+idempotencyKey),idempotencyKey,payloadSha256,result:true,committedMetadataSequence:prepared.state.generation,retentionExpiry:new Date(Date.now()+30*24*60*60*1000).toISOString()};prepared.state.commandReceipts={...(prepared.state.commandReceipts||{}),[receiptKey]:deletionReceipt};
-  validateDeleteReceipt(receiptKey,deletionReceipt,jobId);
+  validateDeleteReceipt(receiptKey,deletionReceipt,jobId);prepareHistoryPublication(prepared);
   const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),projects=tx.objectStore(PROJECTS),artifacts=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);
   try{
     const retry=await request(meta.get(receiptKey));if(retry){validateDeleteReceipt(receiptKey,retry.value,jobId);if(retry.value.payloadSha256!==payloadSha256)throw storageError('The deletion retry has different consequences.','IDEMPOTENCY_PAYLOAD_CONFLICT');await complete(tx);return retry.value.result;}
@@ -5099,14 +6350,98 @@ function removeProject(projectsOrJobId,jobIdOrStorage,storage){if(Array.isArray(
 // Canonical occurrences retain independent identities; immutable payload bytes
 // share the existing per-project History body address. This private carrier is
 // removed at the public row boundary, so export and callers still receive Blob.
+// Reader-only support: production writers still emit the existing Blob format.
+// The outer carrier is physical metadata, not a new logical metadata-entry kind.
+const PRIVATE_BYTE_SCHEMA='closed-loop-private-byte-carrier/1',deferredByteRecords=new WeakMap();
+// A separate, canonically encoded physical namespace avoids interpreting a
+// ':bytePage:v1:' substring inside an otherwise valid legacy JOB_ID as a page.
+const privateBytePageKey=(jobId,sha256)=>'bytePage:v1:'+JSON.stringify([jobId,sha256]);
+function privateBytePageOwner(key){
+ if(typeof key!=='string'||!key.startsWith('bytePage:v1:'))return null;
+ try{const pair=JSON.parse(key.slice(12));return Array.isArray(pair)&&pair.length===2&&typeof pair[0]==='string'&&pair[0]&&typeof pair[1]==='string'&&/^[a-f0-9]{64}$/.test(pair[1])&&key===privateBytePageKey(pair[0],pair[1])?pair[0]:null;}catch{return null;}
+}
+const privateByteInvalid=message=>storageError('Stored private bytes are invalid: '+message,'PRIVATE_BYTE_STORAGE_INVALID');
+function privateByteBody(row){
+ const codec=globalThis.closedLoopBytePages,encoding=row?.byteStorage;
+ if(!codec)throw privateByteInvalid('reader unavailable');
+ if(!encoding||!physicalExactKeys(encoding,['schema','jobId','bindingGeneration','mediaType','root'])||encoding.schema!==PRIVATE_BYTE_SCHEMA||typeof encoding.jobId!=='string'||!encoding.jobId||!Number.isSafeInteger(encoding.bindingGeneration)||encoding.bindingGeneration<1||typeof encoding.mediaType!=='string')throw privateByteInvalid('unsupported carrier');
+ const root=codec.captureByteRoot(encoding.root);
+ if(row.key!==historyFileKey(encoding.jobId,root.sha256)||row.value?.sha256!==root.sha256||Object.hasOwn(row.value,'blob')||Object.hasOwn(row,'storageEncoding'))throw privateByteInvalid('body identity');
+ return Object.freeze({root,jobId:encoding.jobId,bindingGeneration:encoding.bindingGeneration,mediaType:encoding.mediaType});
+}
+async function readPrivateBytePage(jobId,{sha256,maxBytes}){
+ const key=privateBytePageKey(jobId,sha256),tx=await openTransaction(META,'readonly'),row=await request(tx.objectStore(META).get(key));await complete(tx);
+ if(!row||!physicalExactKeys(row,['key','value','updatedAt'])||row.key!==key||typeof row.updatedAt!=='string')throw privateByteInvalid('missing or invalid page');
+ // The codec checks native typed-array length before copying. IndexedDB itself
+ // has already cloned this row: a hostile raw oversized-row replacement is not
+ // covered by the valid-format bounded-clone claim. No page kind is stored;
+ // identical raw bytes can be interpreted as data or directory by their ref.
+ return row.value;
+}
+function streamPrivateByteBody(body,options={}){
+ const codec=globalThis.closedLoopBytePages,offset=options.offset??0,length=options.length??body.root.byteLength-offset;
+ const readOptions={...options,offset,length,createDigest:hash.createSha256,readPage:request=>readPrivateBytePage(body.jobId,request)};
+ return offset===0&&length===body.root.byteLength?codec.streamExactBytes(body.root,readOptions):codec.streamByteRange(body.root,readOptions);
+}
+async function materializePrivateByteBody(row){
+ const body=privateByteBody(row),chunks=[];for await(const chunk of streamPrivateByteBody(body))chunks.push(chunk);
+ // Compatibility only: this complete-Blob API retains all chunks. Bounded
+ // consumers use streamArtifactBytes; do not call this a bounded-memory path.
+ return {...row.value,blob:new Blob(chunks,{type:body.mediaType})};
+}
+async function resolveDeferredByteRecord(row){
+ const deferred=row&&deferredByteRecords.get(row);if(!deferred)return row;
+ const body=await materializePrivateByteBody(deferred.bodyRow),blob=!row.mediaType||row.mediaType===body.blob.type?body.blob:body.blob.slice(0,body.blob.size,row.mediaType);
+ deferredByteRecords.delete(row);return {...row,blob};
+}
+async function resolveDeferredByteRecords(rows){const result=[];for(const row of rows)result.push(await resolveDeferredByteRecord(row));return result;}
+// A read-only byte snapshot, no automatic legacy conversion or custody receipt.
+// Each yielded page is bounded. A full iteration verifies the original SHA;
+// partial ranges authenticate visited private pages only. For legacy Blob
+// ranges there is no page digest, so only a full iteration verifies their SHA.
+async function* streamArtifactBytes(artifactId,{jobId=null,offset=0,length,signal}={}){
+ const tx=await openTransaction([ARTIFACTS,META],'readonly'),stored=await request(tx.objectStore(ARTIFACTS).get(String(artifactId)));
+ let bodyRow=null,reference=null;
+ if(stored&&Object.hasOwn(stored,'byteReference')){
+  reference=stored.byteReference;
+  if(!globalThis.closedLoopWorkflowSchema.validateArtifactByteReference(reference).valid||reference.jobId!==String(stored.jobId)||reference.sha256!==stored.sha256||reference.byteSize!==stored.byteSize||Object.hasOwn(stored,'blob')){await complete(tx);throw storageError('Stored artifact byte reference does not match its owner.','ARTIFACT_BYTE_REFERENCE_INVALID');}
+  bodyRow=await request(tx.objectStore(META).get(historyFileKey(reference.jobId,reference.sha256)));
+ }
+ await complete(tx);
+ if(!stored||jobId!==null&&String(stored.jobId)!==String(jobId))throw storageError('The requested artifact is not owned by this project.','ARTIFACT_BYTES_UNAVAILABLE');
+ if(!Number.isSafeInteger(stored.byteSize)||stored.byteSize<0||typeof stored.sha256!=='string'||!/^[a-f0-9]{64}$/.test(stored.sha256))throw storageError('Stored artifact byte identity is invalid.','ARTIFACT_BYTE_REFERENCE_INVALID');
+ length??=stored.byteSize-offset;
+ if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<0||offset>stored.byteSize||length>stored.byteSize-offset)throw storageError('Artifact range is outside its bytes.','ARTIFACT_BYTE_RANGE_INVALID');
+ if(bodyRow&&Object.hasOwn(bodyRow,'byteStorage')){
+  const body=privateByteBody(bodyRow);
+  if(body.jobId!==reference.jobId||body.root.byteLength!==reference.byteSize||body.root.sha256!==reference.sha256)throw privateByteInvalid('occurrence binding');
+  yield*streamPrivateByteBody(body,{offset,length,signal});return;
+ }
+ const blob=reference?bodyRow?.value?.blob:stored.blob;
+ if(!(blob instanceof Blob)||blob.size!==stored.byteSize||reference&&bodyRow?.value?.sha256!==reference.sha256)throw storageError('Stored artifact bytes are unavailable.','ARTIFACT_BYTES_UNAVAILABLE');
+ const full=offset===0&&length===stored.byteSize?hash.createSha256():null;
+ for(let at=offset;at<offset+length;){
+  if(signal?.aborted)throw storageError('Artifact read cancelled.','BYTE_PAGE_ABORTED');
+  const end=Math.min(at+65536,offset+length),bytes=new Uint8Array(await hash.readWithDeadline(blob.slice(at,end).arrayBuffer(),'Reading artifact range'));
+  if(signal?.aborted)throw storageError('Artifact read cancelled.','BYTE_PAGE_ABORTED');
+  if(bytes.length!==end-at)throw storageError('Artifact range read was incomplete.','ARTIFACT_BYTES_UNAVAILABLE');
+  full?.update(bytes);yield bytes;at=end;
+ }
+ if(signal?.aborted)throw storageError('Artifact read cancelled.','BYTE_PAGE_ABORTED');
+ if(full&&full.digest()!==stored.sha256)throw storageError('Stored artifact bytes failed their digest.','ARTIFACT_BYTE_REFERENCE_INVALID');
+}
 function artifactByteReference(row){
  const schema=globalThis.closedLoopWorkflowSchema,reference={schema:schema.ARTIFACT_BYTE_REFERENCE_CONTRACT.schema,jobId:String(row.jobId),sha256:row.sha256,byteSize:row.byteSize};
  if(!schema.validateArtifactByteReference(reference).valid)throw storageError('Stored artifact byte identity is invalid.','ARTIFACT_BYTE_REFERENCE_INVALID');
  return reference;
 }
-async function sharedByteRecord(tx,row){
+// Only stageResponseFile defers its first of two same-Blob body writes.
+// Its unchanged second call writes the sole body before this transaction commits.
+const DEFER_RESPONSE_STAGING_BODY=Symbol();
+async function sharedByteRecord(tx,row,writeMode){
  if(!(row.blob instanceof Blob)||row.blob.size!==row.byteSize)throw storageError('Artifact bytes do not match their stored size.','ARTIFACT_BYTE_REFERENCE_INVALID');
- const reference=artifactByteReference(row),key=historyFileKey(reference.jobId,reference.sha256),meta=tx.objectStore(META),existing=await request(meta.get(key));
+ const reference=artifactByteReference(row),key=historyFileKey(reference.jobId,reference.sha256),meta=tx.objectStore(META);const owningHistory=assertLegacyHistoryCarrier(await request(meta.get(historyKey(reference.jobId))));historyDirectory(owningHistory);const existing=await request(meta.get(key));
+ if(existing&&Object.hasOwn(existing,'byteStorage'))throw storageError('This reader-only build cannot change a paged byte binding. Original bytes were preserved.','PRIVATE_BYTE_STORAGE_WRITE_DISABLED');
  // All writers hash their supplied Blob before entering the transaction. The
  // same content address is replaced only with those exact verified bytes.
  // The stored bytes carry the media type their record declares, so reading
@@ -5114,17 +6449,24 @@ async function sharedByteRecord(tx,row){
  // browser hands the Blob over, and a browser can end the page for a slice of
  // a Blob it has not finished registering. Same bytes, same digest.
  const stored=row.mediaType&&row.blob.type!==row.mediaType?row.blob.slice(0,row.blob.size,row.mediaType):row.blob;
- meta.put({...existing,key,value:{...existing?.value,sha256:reference.sha256,blob:stored},updatedAt:now()});
+ const bodyRow={...existing,key,value:{...existing?.value,sha256:reference.sha256,blob:stored},updatedAt:now()};
+ if(writeMode!==DEFER_RESPONSE_STAGING_BODY)meta.put(bodyRow);
  const {blob,byteReference,...metadata}=row;return {...metadata,byteReference:reference};
 }
 async function storeArtifactRow(tx,row){tx.objectStore(ARTIFACTS).put(await sharedByteRecord(tx,row));}
-async function hydrateByteRecord(tx,row,{diagnostic=false,preserveDamagedBytes=false,allowOccurrenceSizeMismatch=false,backingBodies=null}={}){
+async function hydrateByteRecord(tx,row,{diagnostic=false,preserveDamagedBytes=false,allowOccurrenceSizeMismatch=false,backingBodies=null,deferPrivateBytes=false}={}){
  if(!row||!Object.hasOwn(row,'byteReference'))return row;
  const reference=row.byteReference,schema=globalThis.closedLoopWorkflowSchema;
  if(!schema.validateArtifactByteReference(reference).valid||reference.jobId!==String(row.jobId)||reference.sha256!==row.sha256||(!allowOccurrenceSizeMismatch&&reference.byteSize!==row.byteSize)||Object.hasOwn(row,'blob')){if(diagnostic)return {...row,blob:preserveDamagedBytes?row.blob:undefined};throw storageError('Stored artifact byte reference does not match its owner.','ARTIFACT_BYTE_REFERENCE_INVALID');}
  // Only the checkpoint transaction supplies bodies it just read and verified.
  // Occurrence checks above and below still apply; MIME-created Blobs stay cold.
- const body=backingBodies?.jobId===reference.jobId&&backingBodies.rows.has(reference.sha256)?backingBodies.rows.get(reference.sha256):(await request(tx.objectStore(META).get(historyFileKey(reference.jobId,reference.sha256))))?.value;
+ const backing=backingBodies?.jobId===reference.jobId&&backingBodies.rows.has(reference.sha256),bodyRow=backing?null:await request(tx.objectStore(META).get(historyFileKey(reference.jobId,reference.sha256))),body=backing?backingBodies.rows.get(reference.sha256):bodyRow?.value;
+ if(bodyRow&&Object.hasOwn(bodyRow,'byteStorage')){
+  const privateBody=privateByteBody(bodyRow);
+  if(privateBody.jobId!==reference.jobId||privateBody.root.sha256!==reference.sha256||privateBody.root.byteLength!==reference.byteSize)throw privateByteInvalid('occurrence binding');
+  if(!deferPrivateBytes)throw privateByteInvalid('this transaction owner requires legacy Blob bytes');
+  const {byteReference,...metadata}=row,result={...metadata,...(diagnostic?{byteReference}:{})};deferredByteRecords.set(result,{bodyRow});return result;
+ }
  if(!(body?.blob instanceof Blob)||body.sha256!==reference.sha256||(allowOccurrenceSizeMismatch&&body.blob.size!==reference.byteSize)){if(diagnostic)return {...row,blob:preserveDamagedBytes?body?.blob:undefined};throw storageError('Stored artifact bytes are missing or do not match their reference.','ARTIFACT_BYTES_UNAVAILABLE');}
  const {byteReference,...metadata}=row;return {...metadata,...(diagnostic?{byteReference}:{}),blob:!row.mediaType||row.mediaType===body.blob.type?body.blob:body.blob.slice(0,body.blob.size,row.mediaType)};
 }
@@ -5165,8 +6507,11 @@ async function migrateInlineArtifacts(rows){
 }
 async function discardUnretainedArtifactBody(tx,row){
  if(!row?.jobId||!row.sha256)return false;
- const meta=tx.objectStore(META),history=(await request(meta.get(historyKey(row.jobId))))?.value;
- if(history?.files?.[row.sha256])return false;
+ const meta=tx.objectStore(META),binding=assertLegacyHistoryCarrier(await request(meta.get(historyKey(row.jobId))));
+ if(indexedDirectory(binding)){
+   const trie=historyTrie(historyIndexPrefix(row.jobId),binding.historyPages.indexRoot);
+   if(await trie.get(meta,'f:'+row.sha256))return false;
+ }else if((await hydrateHistoryPages(meta,binding))?.value?.files?.[row.sha256])return false;
  const others=await request(tx.objectStore(ARTIFACTS).index('jobId').getAll(String(row.jobId)));
  if(others.some(other=>other.sha256===row.sha256))return false;
  const keys=meta.getAllKeys?await request(meta.getAllKeys()):(await request(meta.getAll())).map(item=>item.key);
@@ -5183,27 +6528,50 @@ async function putArtifact({artifactId,jobId,blob,filename,mediaType,lineage={}}
 }
 async function readArtifactRow(artifactId,{allowOccurrenceSizeMismatch=false}={}){
  for(const [key,value] of artifactCustody)if(value.artifactId===String(artifactId))artifactCustody.delete(key);
- const observedEpoch=custodyEpoch,tx=await openTransaction([ARTIFACTS,META],'readonly'),stored=await request(tx.objectStore(ARTIFACTS).get(String(artifactId))),row=await hydrateByteRecord(tx,stored,{allowOccurrenceSizeMismatch});await complete(tx);
+ const observedEpoch=custodyEpoch,tx=await openTransaction([ARTIFACTS,META],'readonly'),stored=await request(tx.objectStore(ARTIFACTS).get(String(artifactId)));let row=await hydrateByteRecord(tx,stored,{allowOccurrenceSizeMismatch,deferPrivateBytes:true});await complete(tx);row=await resolveDeferredByteRecord(row);
  if(row){if(stored.blob instanceof Blob)await migrateInlineArtifacts([stored]);await observeArtifactCustody(row,observedEpoch);}return row||null;
 }
 async function getArtifact(artifactId){return readArtifactRow(artifactId);}
 async function deleteArtifact(artifactId,jobId){
  for(const [key,value] of artifactCustody)if(value.artifactId===String(artifactId))artifactCustody.delete(key);
  const id=String(artifactId),owner=String(jobId||''),tx=await openTransaction([ARTIFACTS,META],'readwrite'),store=tx.objectStore(ARTIFACTS);
- try{const row=await request(store.get(id));if(!row){await complete(tx);return false;}if(owner&&String(row.jobId)!==owner)throw storageError(`Artifact ${id} belongs to another project and was not deleted.`,'CROSS_PROJECT_ARTIFACT_DELETE');store.delete(id);await discardUnretainedArtifactBody(tx,row);await complete(tx);forgetArtifactCustody(row.jobId,id);notifyProjectChange({job:{JOB_ID:row.jobId}},{artifactId:id});return true;}catch(error){try{tx.abort();}catch{}throw error;}
+ try{const row=await request(store.get(id));if(!row){await complete(tx);return false;}if(owner&&String(row.jobId)!==owner)throw storageError(`Artifact ${id} belongs to another project and was not deleted.`,'CROSS_PROJECT_ARTIFACT_DELETE');if(row.byteReference){const body=await request(tx.objectStore(META).get(historyFileKey(String(row.jobId),row.sha256)));if(body&&Object.hasOwn(body,'byteStorage'))throw storageError('This reader-only build cannot delete a paged byte binding. Original bytes were preserved.','PRIVATE_BYTE_STORAGE_WRITE_DISABLED');}store.delete(id);await discardUnretainedArtifactBody(tx,row);await complete(tx);forgetArtifactCustody(row.jobId,id);notifyProjectChange({job:{JOB_ID:row.jobId}},{artifactId:id});return true;}catch(error){try{tx.abort();}catch{}throw error;}
 }
 // History verifies every retained byte without publishing unrelated files as
 // current project custody after the canonical projection has been prepared.
 // This selector is private; ordinary list/read callers retain their refresh.
 async function readJobArtifactRows(jobId,publishCustody){
- if(publishCustody)forgetArtifactCustody(jobId);const observedEpoch=custodyEpoch,tx=await openTransaction([ARTIFACTS,META],'readonly'),stored=await request(tx.objectStore(ARTIFACTS).index('jobId').getAll(String(jobId))),rows=await hydrateArtifactRows(tx,stored);await complete(tx);
+ if(publishCustody)forgetArtifactCustody(jobId);const observedEpoch=custodyEpoch,tx=await openTransaction([ARTIFACTS,META],'readonly'),stored=await request(tx.objectStore(ARTIFACTS).index('jobId').getAll(String(jobId))),deferred=await hydrateArtifactRows(tx,stored,{deferPrivateBytes:true});await complete(tx);const rows=await resolveDeferredByteRecords(deferred);
  await migrateInlineArtifacts(stored);if(publishCustody)for(const row of rows)await observeArtifactCustody(row,observedEpoch,publishCustody);return rows;
 }
 async function listArtifacts(jobId){return readJobArtifactRows(jobId,true);}
+// The storage panel displays inventory metadata. Reading it must not change
+// byte custody or hydrate every retained body just to display its declared size.
+async function storedArtifactSummary(jobId){
+ const id=String(jobId),tx=await openTransaction(ARTIFACTS,'readonly'),index=tx.objectStore(ARTIFACTS).index('jobId');
+ const summary={artifactCount:0,byteSize:0};
+ const count=row=>{summary.artifactCount++;summary.byteSize+=Number(row.byteSize||0);};
+ if(typeof index.openCursor==='function'){
+  await new Promise((resolve,reject)=>{
+   const cursorRequest=index.openCursor(id);
+   cursorRequest.onerror=()=>reject(cursorRequest.error);
+   cursorRequest.onsuccess=()=>{
+    const cursor=cursorRequest.result;
+    if(!cursor){resolve();return;}
+    count(cursor.value);cursor.continue();
+   };
+  });
+ }else{
+  for(const row of await request(index.getAll(id)))count(row);
+ }
+ await complete(tx);
+ return summary;
+}
+
 async function verifyProjectArtifacts(jobId){
   const id=String(jobId||'').trim();if(!id)throw storageError('JOB_ID is required for artifact verification.','ARTIFACT_VERIFY_JOB_ID_REQUIRED');const project=await readProject(id);if(!project)throw storageError(`Project ${id} is not stored.`,'ARTIFACT_VERIFY_PROJECT_MISSING');const rows=await listArtifacts(id),rowById=new Map(rows.map(row=>[String(row.artifactId),row])),expected=requiredProjectArtifactBytes(project),expectedById=new Map(expected.map(record=>[record.artifactId,record])),results=[];let byteSize=0;
-  for(const record of expected){const {artifactId}=record,row=rowById.get(artifactId),canonicalFilename=String(record.filename||''),canonicalSize=Number(record.byteSize),canonicalSha256=String(record.sha256||'');if(!row){results.push({artifactId,filename:canonicalFilename,storedByteSize:null,actualByteSize:null,storedSha256:null,actualSha256:null,verified:false,issue:'MISSING_STORED_BLOB'});continue;}const actualSize=row.blob.size,actualSha256=await hash.sha256Bytes(row.blob);byteSize+=actualSize;const verified=String(row.jobId)===id&&String(row.filename)===canonicalFilename&&Number(row.byteSize)===canonicalSize&&String(row.sha256)===canonicalSha256&&actualSize===canonicalSize&&actualSha256===canonicalSha256;results.push({artifactId,filename:canonicalFilename,storedByteSize:Number(row.byteSize),actualByteSize:actualSize,storedSha256:String(row.sha256||''),actualSha256,verified,issue:verified?null:'CANONICAL_BLOB_IDENTITY_MISMATCH'});}
-  for(const row of rows)if(!expectedById.has(String(row.artifactId))){const actualSize=row.blob.size,actualSha256=await hash.sha256Bytes(row.blob);byteSize+=actualSize;const verified=actualSize===Number(row.byteSize)&&actualSha256===String(row.sha256);results.push({artifactId:String(row.artifactId),filename:String(row.filename||row.artifactId),storedByteSize:Number(row.byteSize),actualByteSize:actualSize,storedSha256:String(row.sha256||''),actualSha256,verified,issue:verified?null:'UNREFERENCED_STORED_BLOB_MISMATCH',canonicalExpectation:false});}
+  for(const record of expected){const {artifactId}=record,row=rowById.get(artifactId),canonicalFilename=String(record.filename||''),canonicalSize=Number(record.byteSize),canonicalSha256=String(record.sha256||'');if(!row){results.push({artifactId,filename:canonicalFilename,storedByteSize:null,actualByteSize:null,storedSha256:null,actualSha256:null,verified:false,issue:'MISSING_STORED_BLOB'});continue;}const actualSize=row.blob.size,actualSha256=await observedArtifactDigest(row);byteSize+=actualSize;const verified=String(row.jobId)===id&&String(row.filename)===canonicalFilename&&Number(row.byteSize)===canonicalSize&&String(row.sha256)===canonicalSha256&&actualSize===canonicalSize&&actualSha256===canonicalSha256;results.push({artifactId,filename:canonicalFilename,storedByteSize:Number(row.byteSize),actualByteSize:actualSize,storedSha256:String(row.sha256||''),actualSha256,verified,issue:verified?null:'CANONICAL_BLOB_IDENTITY_MISMATCH'});}
+  for(const row of rows)if(!expectedById.has(String(row.artifactId))){const actualSize=row.blob.size,actualSha256=await observedArtifactDigest(row);byteSize+=actualSize;const verified=actualSize===Number(row.byteSize)&&actualSha256===String(row.sha256);results.push({artifactId:String(row.artifactId),filename:String(row.filename||row.artifactId),storedByteSize:Number(row.byteSize),actualByteSize:actualSize,storedSha256:String(row.sha256||''),actualSha256,verified,issue:verified?null:'UNREFERENCED_STORED_BLOB_MISMATCH',canonicalExpectation:false});}
   const mismatches=results.filter(item=>!item.verified),report={jobId:id,artifactCount:rows.length,expectedCanonicalArtifactCount:expected.filter(record=>record.kind==='ARTIFACT').length,byteSize,verifiedCount:results.length-mismatches.length,mismatchCount:mismatches.length,verified:mismatches.length===0,artifacts:results,at:now()};await metaPut('lastArtifactVerification:'+id,{jobId:id,artifactCount:report.artifactCount,expectedCanonicalArtifactCount:report.expectedCanonicalArtifactCount,byteSize:report.byteSize,mismatchCount:report.mismatchCount,verified:report.verified,at:report.at});return report;
 }
 
@@ -5254,10 +6622,22 @@ async function* packageJsonChunks(value,fileContents,measure=null){
   }
   yield '}';
 }
-async function compressPackage(body,fileContents=new WeakMap()){
+async function compressPackage(body,fileContents=new WeakMap(),reportBackupProgress=null){
   if(typeof CompressionStream!=='function')throw storageError('CompressionStream is required for complete export.','COMPRESSION_STREAM_REQUIRED');
   if(Object.hasOwn(body,'packageSha256'))throw storageError('A package digest cannot include itself.','PACKAGE_DIGEST_PREIMAGE_INVALID');
-  const encoder=new TextEncoder(),compression=new CompressionStream('gzip'),writer=compression.writable.getWriter(),compressed=new Response(compression.readable).blob();
+  const encoder=new TextEncoder(),compression=new CompressionStream('gzip'),writer=compression.writable.getWriter();
+  async function collectOutput(){
+    const chunks=createBlobAccumulator(),reader=compression.readable.getReader();
+    try{
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)return chunks.toBlob();
+        chunks.push(new Blob([value]));
+      }
+    }catch(error){void reader.cancel(error).catch(()=>{});throw error;}
+    finally{reader.releaseLock();}
+  }
+  const compressed=collectOutput();
   // Observe reader failure immediately, while preserving its rejection for
   // the caller. A failed stream must never advance the verified-export marker.
   void compressed.catch(()=>{});
@@ -5269,7 +6649,7 @@ async function compressPackage(body,fileContents=new WeakMap()){
     let previous=null;
     for await(const bytes of encodedBody()){
       if(previous)await hash.readWithDeadline(writer.write(previous),'Compressing recovery bytes',error=>writer.abort(error));
-      yield bytes;previous=bytes;
+      yield bytes;previous=bytes;reportBackupProgress?.();
     }
     if(!previous||previous[previous.length-1]!==125)throw storageError('Package body did not end with its object boundary.','PACKAGE_BODY_INVALID');
     if(previous.length>1)await hash.readWithDeadline(writer.write(previous.subarray(0,-1)),'Compressing recovery boundary',error=>writer.abort(error));
@@ -5303,17 +6683,51 @@ function requiredProjectArtifactBytes(project){
   }
   return expected;
 }
-async function verifyOriginalSourceBindings(project,artifacts,verifiedSources=null){
+// Only the import owner can select bounded original-source preparation. Other
+// callers retain their existing verification route during this migration.
+const IMPORT_SOURCE_PREPARATION=Symbol('private import source preparation');
+let importSourcePreparationOwner=null,importSourcePreparationApi=null,importSourceCleanupCursor=null;
+function boundedImportSourcePreparation(){
+  // Unsupported hosts retain the existing compatibility verifier. Missing
+  // runtime resources on a supported host are a failure, never a fallback.
+  if(typeof globalThis.indexedDB?.open!=='function'||typeof globalThis.IDBKeyRange?.only!=='function'||typeof globalThis.navigator?.locks?.request!=='function'||typeof globalThis.IDBCursor?.prototype?.continuePrimaryKey!=='function')return null;
+  const scratch=globalThis.closedLoopSourceScratch,preparation=globalThis.closedLoopJsonSourcePreparation,writer=globalThis.closedLoopLogicalWriter;
+  if(typeof scratch?.createBrowserScratchOwner!=='function'||typeof preparation?.createSourcePreparation!=='function'||typeof writer?.createLogicalWriter!=='function'||typeof globalThis.closedLoopLogicalNodes?.createLogicalReader!=='function'||typeof globalThis.closedLoopBytePagesV2?.streamExactBytes!=='function')throw storageError('Original-source preparation runtime is incomplete. Reload the complete application build.','SOURCE_PREPARATION_UNAVAILABLE');
+  // One owner belongs to this store-worker/module lifetime. Its connection is
+  // intentionally retained across runs. A pending failure keeps the same owner
+  // and lock alive until actual native terminal events; a retry cannot replace
+  // it with an untracked connection or infer drain from a timeout.
+  if(!importSourcePreparationOwner){importSourcePreparationApi=preparation.createSourcePreparation({createPackageNumberAccumulator});importSourcePreparationOwner=scratch.createBrowserScratchOwner({hash});}
+  return {owner:importSourcePreparationOwner,api:importSourcePreparationApi};
+}
+async function prepareImportedOriginalSource(preparation,source,blob,jobId){
+  const binding={byteSize:source.byteSize,sha256:source.sha256,sourceEncoding:source.sourceEncoding,parserIdentity:source.parser.identity,parserVersion:source.parser.version};
+  return preparation.owner.withRun(binding,async scratch=>{
+    const reader=globalThis.closedLoopLogicalNodes.createLogicalReader({hash,readNode:(ref,options)=>scratch.readPage(ref,options),streamTextBytes:(descriptor,options)=>globalThis.closedLoopBytePagesV2.streamExactBytes(descriptor,{...options,createDigest:hash.createSha256,readPage:ref=>scratch.readPage(ref,options)})});
+    const writer=globalThis.closedLoopLogicalWriter.createLogicalWriter({reader,hash,emit:scratch.emit});
+    return preparation.api.verifyOriginalSourceBlob({blob,source,expectedJobId:jobId,hash,readWithDeadline:hash.readWithDeadline,writer,reader,scratch});
+  });
+}
+async function verifyOriginalSourceBindings(project,artifacts,verifiedSources=null,options={}){
+  const preparation=options[IMPORT_SOURCE_PREPARATION]===true?boundedImportSourcePreparation():null;let cleanupChecked=false;
   const byId=new Map(artifacts.map(row=>[row.artifactId,row])),seen=new Map();
   for(const source of project.projectData?.migrationArchives||[])if(source?.kind===ORIGINAL_SOURCE_KIND&&source.schema===ORIGINAL_SOURCE_SCHEMA){
     const row=byId.get(source.artifactId);if(!row)throw storageError('Original project source bytes are missing.','SOURCE_ARCHIVE_INTEGRITY_FAILED');
     const contract=JSON.stringify([source.sourceEncoding,source.parser.identity,source.parser.version]),localKey=source.artifactId+':'+contract;let binding=seen.get(localKey)||verifiedSources?.get(row.blob)?.get(contract);
     if(!binding){
+      if(preparation){
+        if(!cleanupChecked){const cleaned=await preparation.owner.cleanupAbandoned({cursor:importSourceCleanupCursor,limit:32}),status=preparation.owner.status();if(cleaned.outcomes.some(outcome=>outcome.pending)||status.settlingLocks||status.pendingTransactions)throw storageError('Original-source preparation cleanup is still pending. Its retained work is preserved; retry after it settles.','SOURCE_SCRATCH_CLEANUP_PENDING');importSourceCleanupCursor=cleaned.done?null:cleaned.cursor;cleanupChecked=true;}
+        binding=await prepareImportedOriginalSource(preparation,source,row.blob,projectIdentity(project));
+      }else{
       let text;if(source.sourceEncoding==='UTF-16LE_CODE_UNITS'){
         if(row.blob.size%2)throw storageError('Original source code units are incomplete.','SOURCE_ARCHIVE_INTEGRITY_FAILED');
         const parts=[];for(let offset=0;offset<row.blob.size;offset+=65536){const bytes=new Uint8Array(await hash.readWithDeadline(row.blob.slice(offset,offset+65536).arrayBuffer(),'Reading original project source')),units=new Uint16Array(bytes.length/2);for(let i=0;i<units.length;i++)units[i]=bytes[i*2]|bytes[i*2+1]<<8;parts.push(String.fromCharCode(...units));}text=parts.join('');
       }else{try{text=new TextDecoder('utf-8',{fatal:true}).decode(await hash.readWithDeadline(row.blob.arrayBuffer(),'Reading original project source'));}catch(error){if(error?.code==='IO_READ_TIMEOUT')throw error;throw storageError('Original project source bytes are not valid UTF-8.','SOURCE_ARCHIVE_INTEGRITY_FAILED');}}
-      let payload;try{payload=JSON.parse(text);}catch{throw storageError('Original source bytes are not the recorded JSON payload.','SOURCE_ARCHIVE_INTEGRITY_FAILED');}binding={jobId:projectIdentity(payload),parsedPayloadSha256:hash.sha256Value(payload)};seen.set(localKey,binding);
+      let payload;try{payload=JSON.parse(text);}catch{throw storageError('Original source bytes are not the recorded JSON payload.','SOURCE_ARCHIVE_INTEGRITY_FAILED');}binding={jobId:projectIdentity(payload),parsedPayloadSha256:hash.sha256Value(payload)};
+      }
+      // Both routes cache only completed successful verification. The bounded
+      // route resolves only after its required run cleanup has completed.
+      seen.set(localKey,binding);
       if(verifiedSources){let contracts=verifiedSources.get(row.blob);if(!contracts){contracts=new Map();verifiedSources.set(row.blob,contracts);}contracts.set(contract,binding);}
     }
     if(binding.jobId!==projectIdentity(project)||binding.parsedPayloadSha256!==source.parsedPayloadSha256)throw storageError('Original source bytes do not match their project and parsed-payload binding.','SOURCE_ARCHIVE_INTEGRITY_FAILED');
@@ -5331,13 +6745,5184 @@ function assertPackageArtifactCustody(project,artifacts){
 }
 async function readExportSnapshot(jobId){
   const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readonly'),finished=complete(tx);
-  const [row,storedArtifacts,recoveryRow]=await Promise.all([projectRowWithOperations(tx,jobId),request(tx.objectStore(ARTIFACTS).index('jobId').getAll(String(jobId))),request(tx.objectStore(META).get(historyKey(jobId)))]);const artifacts=await hydrateArtifactRows(tx,storedArtifacts);await finished;
+  const [row,storedArtifacts,recoveryRow]=await Promise.all([projectRowWithOperations(tx,jobId),request(tx.objectStore(ARTIFACTS).index('jobId').getAll(String(jobId))),assertLegacyHistoryForJob(tx,jobId)]);const deferred=await hydrateArtifactRows(tx,storedArtifacts,{deferPrivateBytes:true});await finished;const artifacts=await resolveDeferredByteRecords(deferred);
   if(!row)throw storageError('The project is unavailable for export.','PROJECT_NOT_FOUND');
   const digest=await hash.sha256Chunks(hash.canonicalChunks(canonicalProject(row.project)));
   if(digest!==row.projectSha256||Number(row.revision)!==Number(row.project.revision))throw storageError('Project identity failed export verification.','PROJECT_HASH_MISMATCH');
   try{assertProjectIntegrity(row.project,{verifyDerived:false});}catch(error){if(!legacyJobPointerProjection(row.project,{verifyDerived:false}))throw error;await readProjectMetadata(jobId);return readExportSnapshot(jobId);}
   return {project:{...row.project,projectSha256:digest},artifacts,recovery:recoveryRow?.value||null};
 }
+// The historical /1 wire format is one GCM message. WebCrypto handles small
+// messages. The bounded provider below is initialized only when needed.
+// Digital Bazaar Forge 1.4.4, commit 7437e75874da8b4cffaf19ab0345696b7b2b1f31.
+// The five unmodified modules and the derived util module are pinned in the
+// encrypted-backup verifier. Local util omits upstream bytes [274, 3292), the
+// setImmediate/nextTick scheduler that the synchronous cipher never calls.
+let incrementalBackupProvider;
+function backupCipherProvider(){
+  return incrementalBackupProvider||(incrementalBackupProvider=loadIncrementalBackupProvider());
+}
+function loadIncrementalBackupProvider(){
+  // This private instance uses only the synchronous cipher API. Exclude
+  // browser scheduling and Node environment selection from the provider.
+  const self=globalThis,window=undefined,process=undefined;
+/*
+New BSD License (3-clause)
+Copyright (c) 2010, Digital Bazaar, Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of Digital Bazaar, Inc. nor the
+      names of its contributors may be used to endorse or promote products
+      derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL DIGITAL BAZAAR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
+const modules=Object.create(null),cache=Object.create(null);
+modules['./forge']=function(module,exports,require){
+/**
+ * Node.js module for Forge.
+ *
+ * @author Dave Longley
+ *
+ * Copyright 2011-2016 Digital Bazaar, Inc.
+ */
+module.exports = {
+  // default options
+  options: {
+    usePureJavaScript: false
+  }
+};
+
+};
+modules['./baseN']=function(module,exports,require){
+/**
+ * Base-N/Base-X encoding/decoding functions.
+ *
+ * Original implementation from base-x:
+ * https://github.com/cryptocoinjs/base-x
+ *
+ * Which is MIT licensed:
+ *
+ * The MIT License (MIT)
+ *
+ * Copyright base-x contributors (c) 2016
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+ * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */
+var api = {};
+module.exports = api;
+
+// baseN alphabet indexes
+var _reverseAlphabets = {};
+
+/**
+ * BaseN-encodes a Uint8Array using the given alphabet.
+ *
+ * @param input the Uint8Array to encode.
+ * @param maxline the maximum number of encoded characters per line to use,
+ *          defaults to none.
+ *
+ * @return the baseN-encoded output string.
+ */
+api.encode = function(input, alphabet, maxline) {
+  if(typeof alphabet !== 'string') {
+    throw new TypeError('"alphabet" must be a string.');
+  }
+  if(maxline !== undefined && typeof maxline !== 'number') {
+    throw new TypeError('"maxline" must be a number.');
+  }
+
+  var output = '';
+
+  if(!(input instanceof Uint8Array)) {
+    // assume forge byte buffer
+    output = _encodeWithByteBuffer(input, alphabet);
+  } else {
+    var i = 0;
+    var base = alphabet.length;
+    var first = alphabet.charAt(0);
+    var digits = [0];
+    for(i = 0; i < input.length; ++i) {
+      for(var j = 0, carry = input[i]; j < digits.length; ++j) {
+        carry += digits[j] << 8;
+        digits[j] = carry % base;
+        carry = (carry / base) | 0;
+      }
+
+      while(carry > 0) {
+        digits.push(carry % base);
+        carry = (carry / base) | 0;
+      }
+    }
+
+    // deal with leading zeros
+    for(i = 0; input[i] === 0 && i < input.length - 1; ++i) {
+      output += first;
+    }
+    // convert digits to a string
+    for(i = digits.length - 1; i >= 0; --i) {
+      output += alphabet[digits[i]];
+    }
+  }
+
+  if(maxline) {
+    var regex = new RegExp('.{1,' + maxline + '}', 'g');
+    output = output.match(regex).join('\r\n');
+  }
+
+  return output;
+};
+
+/**
+ * Decodes a baseN-encoded (using the given alphabet) string to a
+ * Uint8Array.
+ *
+ * @param input the baseN-encoded input string.
+ *
+ * @return the Uint8Array.
+ */
+api.decode = function(input, alphabet) {
+  if(typeof input !== 'string') {
+    throw new TypeError('"input" must be a string.');
+  }
+  if(typeof alphabet !== 'string') {
+    throw new TypeError('"alphabet" must be a string.');
+  }
+
+  var table = _reverseAlphabets[alphabet];
+  if(!table) {
+    // compute reverse alphabet
+    table = _reverseAlphabets[alphabet] = [];
+    for(var i = 0; i < alphabet.length; ++i) {
+      table[alphabet.charCodeAt(i)] = i;
+    }
+  }
+
+  // remove whitespace characters
+  input = input.replace(/\s/g, '');
+
+  var base = alphabet.length;
+  var first = alphabet.charAt(0);
+  var bytes = [0];
+  for(var i = 0; i < input.length; i++) {
+    var value = table[input.charCodeAt(i)];
+    if(value === undefined) {
+      return;
+    }
+
+    for(var j = 0, carry = value; j < bytes.length; ++j) {
+      carry += bytes[j] * base;
+      bytes[j] = carry & 0xff;
+      carry >>= 8;
+    }
+
+    while(carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+
+  // deal with leading zeros
+  for(var k = 0; input[k] === first && k < input.length - 1; ++k) {
+    bytes.push(0);
+  }
+
+  if(typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.reverse());
+  }
+
+  return new Uint8Array(bytes.reverse());
+};
+
+function _encodeWithByteBuffer(input, alphabet) {
+  var i = 0;
+  var base = alphabet.length;
+  var first = alphabet.charAt(0);
+  var digits = [0];
+  for(i = 0; i < input.length(); ++i) {
+    for(var j = 0, carry = input.at(i); j < digits.length; ++j) {
+      carry += digits[j] << 8;
+      digits[j] = carry % base;
+      carry = (carry / base) | 0;
+    }
+
+    while(carry > 0) {
+      digits.push(carry % base);
+      carry = (carry / base) | 0;
+    }
+  }
+
+  var output = '';
+
+  // deal with leading zeros
+  for(i = 0; input.at(i) === 0 && i < input.length() - 1; ++i) {
+    output += first;
+  }
+  // convert digits to a string
+  for(i = digits.length - 1; i >= 0; --i) {
+    output += alphabet[digits[i]];
+  }
+
+  return output;
+}
+
+};
+modules['./util']=function(module,exports,require){
+/**
+ * Utility functions for web applications.
+ *
+ * @author Dave Longley
+ *
+ * Copyright (c) 2010-2018 Digital Bazaar, Inc.
+ */
+var forge = require('./forge');
+var baseN = require('./baseN');
+
+/* Utilities API */
+var util = module.exports = forge.util = forge.util || {};
+
+// check if running under Node.js
+util.isNodejs =
+  typeof process !== 'undefined' && process.versions && process.versions.node;
+
+
+// 'self' will also work in Web Workers (instance of WorkerGlobalScope) while
+// it will point to `window` in the main thread.
+// To remain compatible with older browsers, we fall back to 'window' if 'self'
+// is not available.
+util.globalScope = (function() {
+  if(util.isNodejs) {
+    return global;
+  }
+
+  return typeof self === 'undefined' ? window : self;
+})();
+
+// define isArray
+util.isArray = Array.isArray || function(x) {
+  return Object.prototype.toString.call(x) === '[object Array]';
+};
+
+// define isArrayBuffer
+util.isArrayBuffer = function(x) {
+  return typeof ArrayBuffer !== 'undefined' && x instanceof ArrayBuffer;
+};
+
+// define isArrayBufferView
+util.isArrayBufferView = function(x) {
+  return x && util.isArrayBuffer(x.buffer) && x.byteLength !== undefined;
+};
+
+/**
+ * Ensure a bits param is 8, 16, 24, or 32. Used to validate input for
+ * algorithms where bit manipulation, JavaScript limitations, and/or algorithm
+ * design only allow for byte operations of a limited size.
+ *
+ * @param n number of bits.
+ *
+ * Throw Error if n invalid.
+ */
+function _checkBitsParam(n) {
+  if(!(n === 8 || n === 16 || n === 24 || n === 32)) {
+    throw new Error('Only 8, 16, 24, or 32 bits supported: ' + n);
+  }
+}
+
+// TODO: set ByteBuffer to best available backing
+util.ByteBuffer = ByteStringBuffer;
+
+/** Buffer w/BinaryString backing */
+
+/**
+ * Constructor for a binary string backed byte buffer.
+ *
+ * @param [b] the bytes to wrap (either encoded as string, one byte per
+ *          character, or as an ArrayBuffer or Typed Array).
+ */
+function ByteStringBuffer(b) {
+  // TODO: update to match DataBuffer API
+
+  // the data in this buffer
+  this.data = '';
+  // the pointer for reading from this buffer
+  this.read = 0;
+
+  if(typeof b === 'string') {
+    this.data = b;
+  } else if(util.isArrayBuffer(b) || util.isArrayBufferView(b)) {
+    if(typeof Buffer !== 'undefined' && b instanceof Buffer) {
+      this.data = b.toString('binary');
+    } else {
+      // convert native buffer to forge buffer
+      // FIXME: support native buffers internally instead
+      var arr = new Uint8Array(b);
+      try {
+        this.data = String.fromCharCode.apply(null, arr);
+      } catch(e) {
+        for(var i = 0; i < arr.length; ++i) {
+          this.putByte(arr[i]);
+        }
+      }
+    }
+  } else if(b instanceof ByteStringBuffer ||
+    (typeof b === 'object' && typeof b.data === 'string' &&
+    typeof b.read === 'number')) {
+    // copy existing buffer
+    this.data = b.data;
+    this.read = b.read;
+  }
+
+  // used for v8 optimization
+  this._constructedStringLength = 0;
+}
+util.ByteStringBuffer = ByteStringBuffer;
+
+/* Note: This is an optimization for V8-based browsers. When V8 concatenates
+  a string, the strings are only joined logically using a "cons string" or
+  "constructed/concatenated string". These containers keep references to one
+  another and can result in very large memory usage. For example, if a 2MB
+  string is constructed by concatenating 4 bytes together at a time, the
+  memory usage will be ~44MB; so ~22x increase. The strings are only joined
+  together when an operation requiring their joining takes place, such as
+  substr(). This function is called when adding data to this buffer to ensure
+  these types of strings are periodically joined to reduce the memory
+  footprint. */
+var _MAX_CONSTRUCTED_STRING_LENGTH = 4096;
+util.ByteStringBuffer.prototype._optimizeConstructedString = function(x) {
+  this._constructedStringLength += x;
+  if(this._constructedStringLength > _MAX_CONSTRUCTED_STRING_LENGTH) {
+    // this substr() should cause the constructed string to join
+    this.data.substr(0, 1);
+    this._constructedStringLength = 0;
+  }
+};
+
+/**
+ * Gets the number of bytes in this buffer.
+ *
+ * @return the number of bytes in this buffer.
+ */
+util.ByteStringBuffer.prototype.length = function() {
+  return this.data.length - this.read;
+};
+
+/**
+ * Gets whether or not this buffer is empty.
+ *
+ * @return true if this buffer is empty, false if not.
+ */
+util.ByteStringBuffer.prototype.isEmpty = function() {
+  return this.length() <= 0;
+};
+
+/**
+ * Puts a byte in this buffer.
+ *
+ * @param b the byte to put.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putByte = function(b) {
+  return this.putBytes(String.fromCharCode(b));
+};
+
+/**
+ * Puts a byte in this buffer N times.
+ *
+ * @param b the byte to put.
+ * @param n the number of bytes of value b to put.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.fillWithByte = function(b, n) {
+  b = String.fromCharCode(b);
+  var d = this.data;
+  while(n > 0) {
+    if(n & 1) {
+      d += b;
+    }
+    n >>>= 1;
+    if(n > 0) {
+      b += b;
+    }
+  }
+  this.data = d;
+  this._optimizeConstructedString(n);
+  return this;
+};
+
+/**
+ * Puts bytes in this buffer.
+ *
+ * @param bytes the bytes (as a binary encoded string) to put.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putBytes = function(bytes) {
+  this.data += bytes;
+  this._optimizeConstructedString(bytes.length);
+  return this;
+};
+
+/**
+ * Puts a UTF-16 encoded string into this buffer.
+ *
+ * @param str the string to put.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putString = function(str) {
+  return this.putBytes(util.encodeUtf8(str));
+};
+
+/**
+ * Puts a 16-bit integer in this buffer in big-endian order.
+ *
+ * @param i the 16-bit integer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt16 = function(i) {
+  return this.putBytes(
+    String.fromCharCode(i >> 8 & 0xFF) +
+    String.fromCharCode(i & 0xFF));
+};
+
+/**
+ * Puts a 24-bit integer in this buffer in big-endian order.
+ *
+ * @param i the 24-bit integer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt24 = function(i) {
+  return this.putBytes(
+    String.fromCharCode(i >> 16 & 0xFF) +
+    String.fromCharCode(i >> 8 & 0xFF) +
+    String.fromCharCode(i & 0xFF));
+};
+
+/**
+ * Puts a 32-bit integer in this buffer in big-endian order.
+ *
+ * @param i the 32-bit integer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt32 = function(i) {
+  return this.putBytes(
+    String.fromCharCode(i >> 24 & 0xFF) +
+    String.fromCharCode(i >> 16 & 0xFF) +
+    String.fromCharCode(i >> 8 & 0xFF) +
+    String.fromCharCode(i & 0xFF));
+};
+
+/**
+ * Puts a 16-bit integer in this buffer in little-endian order.
+ *
+ * @param i the 16-bit integer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt16Le = function(i) {
+  return this.putBytes(
+    String.fromCharCode(i & 0xFF) +
+    String.fromCharCode(i >> 8 & 0xFF));
+};
+
+/**
+ * Puts a 24-bit integer in this buffer in little-endian order.
+ *
+ * @param i the 24-bit integer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt24Le = function(i) {
+  return this.putBytes(
+    String.fromCharCode(i & 0xFF) +
+    String.fromCharCode(i >> 8 & 0xFF) +
+    String.fromCharCode(i >> 16 & 0xFF));
+};
+
+/**
+ * Puts a 32-bit integer in this buffer in little-endian order.
+ *
+ * @param i the 32-bit integer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt32Le = function(i) {
+  return this.putBytes(
+    String.fromCharCode(i & 0xFF) +
+    String.fromCharCode(i >> 8 & 0xFF) +
+    String.fromCharCode(i >> 16 & 0xFF) +
+    String.fromCharCode(i >> 24 & 0xFF));
+};
+
+/**
+ * Puts an n-bit integer in this buffer in big-endian order.
+ *
+ * @param i the n-bit integer.
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putInt = function(i, n) {
+  _checkBitsParam(n);
+  var bytes = '';
+  do {
+    n -= 8;
+    bytes += String.fromCharCode((i >> n) & 0xFF);
+  } while(n > 0);
+  return this.putBytes(bytes);
+};
+
+/**
+ * Puts a signed n-bit integer in this buffer in big-endian order. Two's
+ * complement representation is used.
+ *
+ * @param i the n-bit integer.
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putSignedInt = function(i, n) {
+  // putInt checks n
+  if(i < 0) {
+    i += 2 << (n - 1);
+  }
+  return this.putInt(i, n);
+};
+
+/**
+ * Puts the given buffer into this buffer.
+ *
+ * @param buffer the buffer to put into this one.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.putBuffer = function(buffer) {
+  return this.putBytes(buffer.getBytes());
+};
+
+/**
+ * Gets a byte from this buffer and advances the read pointer by 1.
+ *
+ * @return the byte.
+ */
+util.ByteStringBuffer.prototype.getByte = function() {
+  return this.data.charCodeAt(this.read++);
+};
+
+/**
+ * Gets a uint16 from this buffer in big-endian order and advances the read
+ * pointer by 2.
+ *
+ * @return the uint16.
+ */
+util.ByteStringBuffer.prototype.getInt16 = function() {
+  var rval = (
+    this.data.charCodeAt(this.read) << 8 ^
+    this.data.charCodeAt(this.read + 1));
+  this.read += 2;
+  return rval;
+};
+
+/**
+ * Gets a uint24 from this buffer in big-endian order and advances the read
+ * pointer by 3.
+ *
+ * @return the uint24.
+ */
+util.ByteStringBuffer.prototype.getInt24 = function() {
+  var rval = (
+    this.data.charCodeAt(this.read) << 16 ^
+    this.data.charCodeAt(this.read + 1) << 8 ^
+    this.data.charCodeAt(this.read + 2));
+  this.read += 3;
+  return rval;
+};
+
+/**
+ * Gets a uint32 from this buffer in big-endian order and advances the read
+ * pointer by 4.
+ *
+ * @return the word.
+ */
+util.ByteStringBuffer.prototype.getInt32 = function() {
+  var rval = (
+    this.data.charCodeAt(this.read) << 24 ^
+    this.data.charCodeAt(this.read + 1) << 16 ^
+    this.data.charCodeAt(this.read + 2) << 8 ^
+    this.data.charCodeAt(this.read + 3));
+  this.read += 4;
+  return rval;
+};
+
+/**
+ * Gets a uint16 from this buffer in little-endian order and advances the read
+ * pointer by 2.
+ *
+ * @return the uint16.
+ */
+util.ByteStringBuffer.prototype.getInt16Le = function() {
+  var rval = (
+    this.data.charCodeAt(this.read) ^
+    this.data.charCodeAt(this.read + 1) << 8);
+  this.read += 2;
+  return rval;
+};
+
+/**
+ * Gets a uint24 from this buffer in little-endian order and advances the read
+ * pointer by 3.
+ *
+ * @return the uint24.
+ */
+util.ByteStringBuffer.prototype.getInt24Le = function() {
+  var rval = (
+    this.data.charCodeAt(this.read) ^
+    this.data.charCodeAt(this.read + 1) << 8 ^
+    this.data.charCodeAt(this.read + 2) << 16);
+  this.read += 3;
+  return rval;
+};
+
+/**
+ * Gets a uint32 from this buffer in little-endian order and advances the read
+ * pointer by 4.
+ *
+ * @return the word.
+ */
+util.ByteStringBuffer.prototype.getInt32Le = function() {
+  var rval = (
+    this.data.charCodeAt(this.read) ^
+    this.data.charCodeAt(this.read + 1) << 8 ^
+    this.data.charCodeAt(this.read + 2) << 16 ^
+    this.data.charCodeAt(this.read + 3) << 24);
+  this.read += 4;
+  return rval;
+};
+
+/**
+ * Gets an n-bit integer from this buffer in big-endian order and advances the
+ * read pointer by ceil(n/8).
+ *
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return the integer.
+ */
+util.ByteStringBuffer.prototype.getInt = function(n) {
+  _checkBitsParam(n);
+  var rval = 0;
+  do {
+    // TODO: Use (rval * 0x100) if adding support for 33 to 53 bits.
+    rval = (rval << 8) + this.data.charCodeAt(this.read++);
+    n -= 8;
+  } while(n > 0);
+  return rval;
+};
+
+/**
+ * Gets a signed n-bit integer from this buffer in big-endian order, using
+ * two's complement, and advances the read pointer by n/8.
+ *
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return the integer.
+ */
+util.ByteStringBuffer.prototype.getSignedInt = function(n) {
+  // getInt checks n
+  var x = this.getInt(n);
+  var max = 2 << (n - 2);
+  if(x >= max) {
+    x -= max << 1;
+  }
+  return x;
+};
+
+/**
+ * Reads bytes out as a binary encoded string and clears them from the
+ * buffer. Note that the resulting string is binary encoded (in node.js this
+ * encoding is referred to as `binary`, it is *not* `utf8`).
+ *
+ * @param count the number of bytes to read, undefined or null for all.
+ *
+ * @return a binary encoded string of bytes.
+ */
+util.ByteStringBuffer.prototype.getBytes = function(count) {
+  var rval;
+  if(count) {
+    // read count bytes
+    count = Math.min(this.length(), count);
+    rval = this.data.slice(this.read, this.read + count);
+    this.read += count;
+  } else if(count === 0) {
+    rval = '';
+  } else {
+    // read all bytes, optimize to only copy when needed
+    rval = (this.read === 0) ? this.data : this.data.slice(this.read);
+    this.clear();
+  }
+  return rval;
+};
+
+/**
+ * Gets a binary encoded string of the bytes from this buffer without
+ * modifying the read pointer.
+ *
+ * @param count the number of bytes to get, omit to get all.
+ *
+ * @return a string full of binary encoded characters.
+ */
+util.ByteStringBuffer.prototype.bytes = function(count) {
+  return (typeof(count) === 'undefined' ?
+    this.data.slice(this.read) :
+    this.data.slice(this.read, this.read + count));
+};
+
+/**
+ * Gets a byte at the given index without modifying the read pointer.
+ *
+ * @param i the byte index.
+ *
+ * @return the byte.
+ */
+util.ByteStringBuffer.prototype.at = function(i) {
+  return this.data.charCodeAt(this.read + i);
+};
+
+/**
+ * Puts a byte at the given index without modifying the read pointer.
+ *
+ * @param i the byte index.
+ * @param b the byte to put.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.setAt = function(i, b) {
+  this.data = this.data.substr(0, this.read + i) +
+    String.fromCharCode(b) +
+    this.data.substr(this.read + i + 1);
+  return this;
+};
+
+/**
+ * Gets the last byte without modifying the read pointer.
+ *
+ * @return the last byte.
+ */
+util.ByteStringBuffer.prototype.last = function() {
+  return this.data.charCodeAt(this.data.length - 1);
+};
+
+/**
+ * Creates a copy of this buffer.
+ *
+ * @return the copy.
+ */
+util.ByteStringBuffer.prototype.copy = function() {
+  var c = util.createBuffer(this.data);
+  c.read = this.read;
+  return c;
+};
+
+/**
+ * Compacts this buffer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.compact = function() {
+  if(this.read > 0) {
+    this.data = this.data.slice(this.read);
+    this.read = 0;
+  }
+  return this;
+};
+
+/**
+ * Clears this buffer.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.clear = function() {
+  this.data = '';
+  this.read = 0;
+  return this;
+};
+
+/**
+ * Shortens this buffer by trimming bytes off of the end of this buffer.
+ *
+ * @param count the number of bytes to trim off.
+ *
+ * @return this buffer.
+ */
+util.ByteStringBuffer.prototype.truncate = function(count) {
+  var len = Math.max(0, this.length() - count);
+  this.data = this.data.substr(this.read, len);
+  this.read = 0;
+  return this;
+};
+
+/**
+ * Converts this buffer to a hexadecimal string.
+ *
+ * @return a hexadecimal string.
+ */
+util.ByteStringBuffer.prototype.toHex = function() {
+  var rval = '';
+  for(var i = this.read; i < this.data.length; ++i) {
+    var b = this.data.charCodeAt(i);
+    if(b < 16) {
+      rval += '0';
+    }
+    rval += b.toString(16);
+  }
+  return rval;
+};
+
+/**
+ * Converts this buffer to a UTF-16 string (standard JavaScript string).
+ *
+ * @return a UTF-16 string.
+ */
+util.ByteStringBuffer.prototype.toString = function() {
+  return util.decodeUtf8(this.bytes());
+};
+
+/** End Buffer w/BinaryString backing */
+
+/** Buffer w/UInt8Array backing */
+
+/**
+ * FIXME: Experimental. Do not use yet.
+ *
+ * Constructor for an ArrayBuffer-backed byte buffer.
+ *
+ * The buffer may be constructed from a string, an ArrayBuffer, DataView, or a
+ * TypedArray.
+ *
+ * If a string is given, its encoding should be provided as an option,
+ * otherwise it will default to 'binary'. A 'binary' string is encoded such
+ * that each character is one byte in length and size.
+ *
+ * If an ArrayBuffer, DataView, or TypedArray is given, it will be used
+ * *directly* without any copying. Note that, if a write to the buffer requires
+ * more space, the buffer will allocate a new backing ArrayBuffer to
+ * accommodate. The starting read and write offsets for the buffer may be
+ * given as options.
+ *
+ * @param [b] the initial bytes for this buffer.
+ * @param options the options to use:
+ *          [readOffset] the starting read offset to use (default: 0).
+ *          [writeOffset] the starting write offset to use (default: the
+ *            length of the first parameter).
+ *          [growSize] the minimum amount, in bytes, to grow the buffer by to
+ *            accommodate writes (default: 1024).
+ *          [encoding] the encoding ('binary', 'utf8', 'utf16', 'hex') for the
+ *            first parameter, if it is a string (default: 'binary').
+ */
+function DataBuffer(b, options) {
+  // default options
+  options = options || {};
+
+  // pointers for read from/write to buffer
+  this.read = options.readOffset || 0;
+  this.growSize = options.growSize || 1024;
+
+  var isArrayBuffer = util.isArrayBuffer(b);
+  var isArrayBufferView = util.isArrayBufferView(b);
+  if(isArrayBuffer || isArrayBufferView) {
+    // use ArrayBuffer directly
+    if(isArrayBuffer) {
+      this.data = new DataView(b);
+    } else {
+      // TODO: adjust read/write offset based on the type of view
+      // or specify that this must be done in the options ... that the
+      // offsets are byte-based
+      this.data = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    }
+    this.write = ('writeOffset' in options ?
+      options.writeOffset : this.data.byteLength);
+    return;
+  }
+
+  // initialize to empty array buffer and add any given bytes using putBytes
+  this.data = new DataView(new ArrayBuffer(0));
+  this.write = 0;
+
+  if(b !== null && b !== undefined) {
+    this.putBytes(b);
+  }
+
+  if('writeOffset' in options) {
+    this.write = options.writeOffset;
+  }
+}
+util.DataBuffer = DataBuffer;
+
+/**
+ * Gets the number of bytes in this buffer.
+ *
+ * @return the number of bytes in this buffer.
+ */
+util.DataBuffer.prototype.length = function() {
+  return this.write - this.read;
+};
+
+/**
+ * Gets whether or not this buffer is empty.
+ *
+ * @return true if this buffer is empty, false if not.
+ */
+util.DataBuffer.prototype.isEmpty = function() {
+  return this.length() <= 0;
+};
+
+/**
+ * Ensures this buffer has enough empty space to accommodate the given number
+ * of bytes. An optional parameter may be given that indicates a minimum
+ * amount to grow the buffer if necessary. If the parameter is not given,
+ * the buffer will be grown by some previously-specified default amount
+ * or heuristic.
+ *
+ * @param amount the number of bytes to accommodate.
+ * @param [growSize] the minimum amount, in bytes, to grow the buffer by if
+ *          necessary.
+ */
+util.DataBuffer.prototype.accommodate = function(amount, growSize) {
+  if(this.length() >= amount) {
+    return this;
+  }
+  growSize = Math.max(growSize || this.growSize, amount);
+
+  // grow buffer
+  var src = new Uint8Array(
+    this.data.buffer, this.data.byteOffset, this.data.byteLength);
+  var dst = new Uint8Array(this.length() + growSize);
+  dst.set(src);
+  this.data = new DataView(dst.buffer);
+
+  return this;
+};
+
+/**
+ * Puts a byte in this buffer.
+ *
+ * @param b the byte to put.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putByte = function(b) {
+  this.accommodate(1);
+  this.data.setUint8(this.write++, b);
+  return this;
+};
+
+/**
+ * Puts a byte in this buffer N times.
+ *
+ * @param b the byte to put.
+ * @param n the number of bytes of value b to put.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.fillWithByte = function(b, n) {
+  this.accommodate(n);
+  for(var i = 0; i < n; ++i) {
+    this.data.setUint8(b);
+  }
+  return this;
+};
+
+/**
+ * Puts bytes in this buffer. The bytes may be given as a string, an
+ * ArrayBuffer, a DataView, or a TypedArray.
+ *
+ * @param bytes the bytes to put.
+ * @param [encoding] the encoding for the first parameter ('binary', 'utf8',
+ *          'utf16', 'hex'), if it is a string (default: 'binary').
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putBytes = function(bytes, encoding) {
+  if(util.isArrayBufferView(bytes)) {
+    var src = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var len = src.byteLength - src.byteOffset;
+    this.accommodate(len);
+    var dst = new Uint8Array(this.data.buffer, this.write);
+    dst.set(src);
+    this.write += len;
+    return this;
+  }
+
+  if(util.isArrayBuffer(bytes)) {
+    var src = new Uint8Array(bytes);
+    this.accommodate(src.byteLength);
+    var dst = new Uint8Array(this.data.buffer);
+    dst.set(src, this.write);
+    this.write += src.byteLength;
+    return this;
+  }
+
+  // bytes is a util.DataBuffer or equivalent
+  if(bytes instanceof util.DataBuffer ||
+    (typeof bytes === 'object' &&
+    typeof bytes.read === 'number' && typeof bytes.write === 'number' &&
+    util.isArrayBufferView(bytes.data))) {
+    var src = new Uint8Array(bytes.data.byteLength, bytes.read, bytes.length());
+    this.accommodate(src.byteLength);
+    var dst = new Uint8Array(bytes.data.byteLength, this.write);
+    dst.set(src);
+    this.write += src.byteLength;
+    return this;
+  }
+
+  if(bytes instanceof util.ByteStringBuffer) {
+    // copy binary string and process as the same as a string parameter below
+    bytes = bytes.data;
+    encoding = 'binary';
+  }
+
+  // string conversion
+  encoding = encoding || 'binary';
+  if(typeof bytes === 'string') {
+    var view;
+
+    // decode from string
+    if(encoding === 'hex') {
+      this.accommodate(Math.ceil(bytes.length / 2));
+      view = new Uint8Array(this.data.buffer, this.write);
+      this.write += util.binary.hex.decode(bytes, view, this.write);
+      return this;
+    }
+    if(encoding === 'base64') {
+      this.accommodate(Math.ceil(bytes.length / 4) * 3);
+      view = new Uint8Array(this.data.buffer, this.write);
+      this.write += util.binary.base64.decode(bytes, view, this.write);
+      return this;
+    }
+
+    // encode text as UTF-8 bytes
+    if(encoding === 'utf8') {
+      // encode as UTF-8 then decode string as raw binary
+      bytes = util.encodeUtf8(bytes);
+      encoding = 'binary';
+    }
+
+    // decode string as raw binary
+    if(encoding === 'binary' || encoding === 'raw') {
+      // one byte per character
+      this.accommodate(bytes.length);
+      view = new Uint8Array(this.data.buffer, this.write);
+      this.write += util.binary.raw.decode(view);
+      return this;
+    }
+
+    // encode text as UTF-16 bytes
+    if(encoding === 'utf16') {
+      // two bytes per character
+      this.accommodate(bytes.length * 2);
+      view = new Uint16Array(this.data.buffer, this.write);
+      this.write += util.text.utf16.encode(view);
+      return this;
+    }
+
+    throw new Error('Invalid encoding: ' + encoding);
+  }
+
+  throw Error('Invalid parameter: ' + bytes);
+};
+
+/**
+ * Puts the given buffer into this buffer.
+ *
+ * @param buffer the buffer to put into this one.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putBuffer = function(buffer) {
+  this.putBytes(buffer);
+  buffer.clear();
+  return this;
+};
+
+/**
+ * Puts a string into this buffer.
+ *
+ * @param str the string to put.
+ * @param [encoding] the encoding for the string (default: 'utf16').
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putString = function(str) {
+  return this.putBytes(str, 'utf16');
+};
+
+/**
+ * Puts a 16-bit integer in this buffer in big-endian order.
+ *
+ * @param i the 16-bit integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt16 = function(i) {
+  this.accommodate(2);
+  this.data.setInt16(this.write, i);
+  this.write += 2;
+  return this;
+};
+
+/**
+ * Puts a 24-bit integer in this buffer in big-endian order.
+ *
+ * @param i the 24-bit integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt24 = function(i) {
+  this.accommodate(3);
+  this.data.setInt16(this.write, i >> 8 & 0xFFFF);
+  this.data.setInt8(this.write, i >> 16 & 0xFF);
+  this.write += 3;
+  return this;
+};
+
+/**
+ * Puts a 32-bit integer in this buffer in big-endian order.
+ *
+ * @param i the 32-bit integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt32 = function(i) {
+  this.accommodate(4);
+  this.data.setInt32(this.write, i);
+  this.write += 4;
+  return this;
+};
+
+/**
+ * Puts a 16-bit integer in this buffer in little-endian order.
+ *
+ * @param i the 16-bit integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt16Le = function(i) {
+  this.accommodate(2);
+  this.data.setInt16(this.write, i, true);
+  this.write += 2;
+  return this;
+};
+
+/**
+ * Puts a 24-bit integer in this buffer in little-endian order.
+ *
+ * @param i the 24-bit integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt24Le = function(i) {
+  this.accommodate(3);
+  this.data.setInt8(this.write, i >> 16 & 0xFF);
+  this.data.setInt16(this.write, i >> 8 & 0xFFFF, true);
+  this.write += 3;
+  return this;
+};
+
+/**
+ * Puts a 32-bit integer in this buffer in little-endian order.
+ *
+ * @param i the 32-bit integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt32Le = function(i) {
+  this.accommodate(4);
+  this.data.setInt32(this.write, i, true);
+  this.write += 4;
+  return this;
+};
+
+/**
+ * Puts an n-bit integer in this buffer in big-endian order.
+ *
+ * @param i the n-bit integer.
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putInt = function(i, n) {
+  _checkBitsParam(n);
+  this.accommodate(n / 8);
+  do {
+    n -= 8;
+    this.data.setInt8(this.write++, (i >> n) & 0xFF);
+  } while(n > 0);
+  return this;
+};
+
+/**
+ * Puts a signed n-bit integer in this buffer in big-endian order. Two's
+ * complement representation is used.
+ *
+ * @param i the n-bit integer.
+ * @param n the number of bits in the integer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.putSignedInt = function(i, n) {
+  _checkBitsParam(n);
+  this.accommodate(n / 8);
+  if(i < 0) {
+    i += 2 << (n - 1);
+  }
+  return this.putInt(i, n);
+};
+
+/**
+ * Gets a byte from this buffer and advances the read pointer by 1.
+ *
+ * @return the byte.
+ */
+util.DataBuffer.prototype.getByte = function() {
+  return this.data.getInt8(this.read++);
+};
+
+/**
+ * Gets a uint16 from this buffer in big-endian order and advances the read
+ * pointer by 2.
+ *
+ * @return the uint16.
+ */
+util.DataBuffer.prototype.getInt16 = function() {
+  var rval = this.data.getInt16(this.read);
+  this.read += 2;
+  return rval;
+};
+
+/**
+ * Gets a uint24 from this buffer in big-endian order and advances the read
+ * pointer by 3.
+ *
+ * @return the uint24.
+ */
+util.DataBuffer.prototype.getInt24 = function() {
+  var rval = (
+    this.data.getInt16(this.read) << 8 ^
+    this.data.getInt8(this.read + 2));
+  this.read += 3;
+  return rval;
+};
+
+/**
+ * Gets a uint32 from this buffer in big-endian order and advances the read
+ * pointer by 4.
+ *
+ * @return the word.
+ */
+util.DataBuffer.prototype.getInt32 = function() {
+  var rval = this.data.getInt32(this.read);
+  this.read += 4;
+  return rval;
+};
+
+/**
+ * Gets a uint16 from this buffer in little-endian order and advances the read
+ * pointer by 2.
+ *
+ * @return the uint16.
+ */
+util.DataBuffer.prototype.getInt16Le = function() {
+  var rval = this.data.getInt16(this.read, true);
+  this.read += 2;
+  return rval;
+};
+
+/**
+ * Gets a uint24 from this buffer in little-endian order and advances the read
+ * pointer by 3.
+ *
+ * @return the uint24.
+ */
+util.DataBuffer.prototype.getInt24Le = function() {
+  var rval = (
+    this.data.getInt8(this.read) ^
+    this.data.getInt16(this.read + 1, true) << 8);
+  this.read += 3;
+  return rval;
+};
+
+/**
+ * Gets a uint32 from this buffer in little-endian order and advances the read
+ * pointer by 4.
+ *
+ * @return the word.
+ */
+util.DataBuffer.prototype.getInt32Le = function() {
+  var rval = this.data.getInt32(this.read, true);
+  this.read += 4;
+  return rval;
+};
+
+/**
+ * Gets an n-bit integer from this buffer in big-endian order and advances the
+ * read pointer by n/8.
+ *
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return the integer.
+ */
+util.DataBuffer.prototype.getInt = function(n) {
+  _checkBitsParam(n);
+  var rval = 0;
+  do {
+    // TODO: Use (rval * 0x100) if adding support for 33 to 53 bits.
+    rval = (rval << 8) + this.data.getInt8(this.read++);
+    n -= 8;
+  } while(n > 0);
+  return rval;
+};
+
+/**
+ * Gets a signed n-bit integer from this buffer in big-endian order, using
+ * two's complement, and advances the read pointer by n/8.
+ *
+ * @param n the number of bits in the integer (8, 16, 24, or 32).
+ *
+ * @return the integer.
+ */
+util.DataBuffer.prototype.getSignedInt = function(n) {
+  // getInt checks n
+  var x = this.getInt(n);
+  var max = 2 << (n - 2);
+  if(x >= max) {
+    x -= max << 1;
+  }
+  return x;
+};
+
+/**
+ * Reads bytes out as a binary encoded string and clears them from the
+ * buffer.
+ *
+ * @param count the number of bytes to read, undefined or null for all.
+ *
+ * @return a binary encoded string of bytes.
+ */
+util.DataBuffer.prototype.getBytes = function(count) {
+  // TODO: deprecate this method, it is poorly named and
+  // this.toString('binary') replaces it
+  // add a toTypedArray()/toArrayBuffer() function
+  var rval;
+  if(count) {
+    // read count bytes
+    count = Math.min(this.length(), count);
+    rval = this.data.slice(this.read, this.read + count);
+    this.read += count;
+  } else if(count === 0) {
+    rval = '';
+  } else {
+    // read all bytes, optimize to only copy when needed
+    rval = (this.read === 0) ? this.data : this.data.slice(this.read);
+    this.clear();
+  }
+  return rval;
+};
+
+/**
+ * Gets a binary encoded string of the bytes from this buffer without
+ * modifying the read pointer.
+ *
+ * @param count the number of bytes to get, omit to get all.
+ *
+ * @return a string full of binary encoded characters.
+ */
+util.DataBuffer.prototype.bytes = function(count) {
+  // TODO: deprecate this method, it is poorly named, add "getString()"
+  return (typeof(count) === 'undefined' ?
+    this.data.slice(this.read) :
+    this.data.slice(this.read, this.read + count));
+};
+
+/**
+ * Gets a byte at the given index without modifying the read pointer.
+ *
+ * @param i the byte index.
+ *
+ * @return the byte.
+ */
+util.DataBuffer.prototype.at = function(i) {
+  return this.data.getUint8(this.read + i);
+};
+
+/**
+ * Puts a byte at the given index without modifying the read pointer.
+ *
+ * @param i the byte index.
+ * @param b the byte to put.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.setAt = function(i, b) {
+  this.data.setUint8(i, b);
+  return this;
+};
+
+/**
+ * Gets the last byte without modifying the read pointer.
+ *
+ * @return the last byte.
+ */
+util.DataBuffer.prototype.last = function() {
+  return this.data.getUint8(this.write - 1);
+};
+
+/**
+ * Creates a copy of this buffer.
+ *
+ * @return the copy.
+ */
+util.DataBuffer.prototype.copy = function() {
+  return new util.DataBuffer(this);
+};
+
+/**
+ * Compacts this buffer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.compact = function() {
+  if(this.read > 0) {
+    var src = new Uint8Array(this.data.buffer, this.read);
+    var dst = new Uint8Array(src.byteLength);
+    dst.set(src);
+    this.data = new DataView(dst);
+    this.write -= this.read;
+    this.read = 0;
+  }
+  return this;
+};
+
+/**
+ * Clears this buffer.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.clear = function() {
+  this.data = new DataView(new ArrayBuffer(0));
+  this.read = this.write = 0;
+  return this;
+};
+
+/**
+ * Shortens this buffer by trimming bytes off of the end of this buffer.
+ *
+ * @param count the number of bytes to trim off.
+ *
+ * @return this buffer.
+ */
+util.DataBuffer.prototype.truncate = function(count) {
+  this.write = Math.max(0, this.length() - count);
+  this.read = Math.min(this.read, this.write);
+  return this;
+};
+
+/**
+ * Converts this buffer to a hexadecimal string.
+ *
+ * @return a hexadecimal string.
+ */
+util.DataBuffer.prototype.toHex = function() {
+  var rval = '';
+  for(var i = this.read; i < this.data.byteLength; ++i) {
+    var b = this.data.getUint8(i);
+    if(b < 16) {
+      rval += '0';
+    }
+    rval += b.toString(16);
+  }
+  return rval;
+};
+
+/**
+ * Converts this buffer to a string, using the given encoding. If no
+ * encoding is given, 'utf8' (UTF-8) is used.
+ *
+ * @param [encoding] the encoding to use: 'binary', 'utf8', 'utf16', 'hex',
+ *          'base64' (default: 'utf8').
+ *
+ * @return a string representation of the bytes in this buffer.
+ */
+util.DataBuffer.prototype.toString = function(encoding) {
+  var view = new Uint8Array(this.data, this.read, this.length());
+  encoding = encoding || 'utf8';
+
+  // encode to string
+  if(encoding === 'binary' || encoding === 'raw') {
+    return util.binary.raw.encode(view);
+  }
+  if(encoding === 'hex') {
+    return util.binary.hex.encode(view);
+  }
+  if(encoding === 'base64') {
+    return util.binary.base64.encode(view);
+  }
+
+  // decode to text
+  if(encoding === 'utf8') {
+    return util.text.utf8.decode(view);
+  }
+  if(encoding === 'utf16') {
+    return util.text.utf16.decode(view);
+  }
+
+  throw new Error('Invalid encoding: ' + encoding);
+};
+
+/** End Buffer w/UInt8Array backing */
+
+/**
+ * Creates a buffer that stores bytes. A value may be given to populate the
+ * buffer with data. This value can either be string of encoded bytes or a
+ * regular string of characters. When passing a string of binary encoded
+ * bytes, the encoding `raw` should be given. This is also the default. When
+ * passing a string of characters, the encoding `utf8` should be given.
+ *
+ * @param [input] a string with encoded bytes to store in the buffer.
+ * @param [encoding] (default: 'raw', other: 'utf8').
+ */
+util.createBuffer = function(input, encoding) {
+  // TODO: deprecate, use new ByteBuffer() instead
+  encoding = encoding || 'raw';
+  if(input !== undefined && encoding === 'utf8') {
+    input = util.encodeUtf8(input);
+  }
+  return new util.ByteBuffer(input);
+};
+
+/**
+ * Fills a string with a particular value. If you want the string to be a byte
+ * string, pass in String.fromCharCode(theByte).
+ *
+ * @param c the character to fill the string with, use String.fromCharCode
+ *          to fill the string with a byte value.
+ * @param n the number of characters of value c to fill with.
+ *
+ * @return the filled string.
+ */
+util.fillString = function(c, n) {
+  var s = '';
+  while(n > 0) {
+    if(n & 1) {
+      s += c;
+    }
+    n >>>= 1;
+    if(n > 0) {
+      c += c;
+    }
+  }
+  return s;
+};
+
+/**
+ * Performs a per byte XOR between two byte strings and returns the result as a
+ * string of bytes.
+ *
+ * @param s1 first string of bytes.
+ * @param s2 second string of bytes.
+ * @param n the number of bytes to XOR.
+ *
+ * @return the XOR'd result.
+ */
+util.xorBytes = function(s1, s2, n) {
+  var s3 = '';
+  var b = '';
+  var t = '';
+  var i = 0;
+  var c = 0;
+  for(; n > 0; --n, ++i) {
+    b = s1.charCodeAt(i) ^ s2.charCodeAt(i);
+    if(c >= 10) {
+      s3 += t;
+      t = '';
+      c = 0;
+    }
+    t += String.fromCharCode(b);
+    ++c;
+  }
+  s3 += t;
+  return s3;
+};
+
+/**
+ * Converts a hex string into a 'binary' encoded string of bytes.
+ *
+ * @param hex the hexadecimal string to convert.
+ *
+ * @return the binary-encoded string of bytes.
+ */
+util.hexToBytes = function(hex) {
+  // TODO: deprecate: "Deprecated. Use util.binary.hex.decode instead."
+  var rval = '';
+  var i = 0;
+  if(hex.length & 1 == 1) {
+    // odd number of characters, convert first character alone
+    i = 1;
+    rval += String.fromCharCode(parseInt(hex[0], 16));
+  }
+  // convert 2 characters (1 byte) at a time
+  for(; i < hex.length; i += 2) {
+    rval += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
+  }
+  return rval;
+};
+
+/**
+ * Converts a 'binary' encoded string of bytes to hex.
+ *
+ * @param bytes the byte string to convert.
+ *
+ * @return the string of hexadecimal characters.
+ */
+util.bytesToHex = function(bytes) {
+  // TODO: deprecate: "Deprecated. Use util.binary.hex.encode instead."
+  return util.createBuffer(bytes).toHex();
+};
+
+/**
+ * Converts an 32-bit integer to 4-big-endian byte string.
+ *
+ * @param i the integer.
+ *
+ * @return the byte string.
+ */
+util.int32ToBytes = function(i) {
+  return (
+    String.fromCharCode(i >> 24 & 0xFF) +
+    String.fromCharCode(i >> 16 & 0xFF) +
+    String.fromCharCode(i >> 8 & 0xFF) +
+    String.fromCharCode(i & 0xFF));
+};
+
+// base64 characters, reverse mapping
+var _base64 =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
+var _base64Idx = [
+/*43 -43 = 0*/
+/*'+',  1,  2,  3,'/' */
+   62, -1, -1, -1, 63,
+
+/*'0','1','2','3','4','5','6','7','8','9' */
+   52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+
+/*15, 16, 17,'=', 19, 20, 21 */
+  -1, -1, -1, 64, -1, -1, -1,
+
+/*65 - 43 = 22*/
+/*'A','B','C','D','E','F','G','H','I','J','K','L','M', */
+   0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,
+
+/*'N','O','P','Q','R','S','T','U','V','W','X','Y','Z' */
+   13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+
+/*91 - 43 = 48 */
+/*48, 49, 50, 51, 52, 53 */
+  -1, -1, -1, -1, -1, -1,
+
+/*97 - 43 = 54*/
+/*'a','b','c','d','e','f','g','h','i','j','k','l','m' */
+   26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
+
+/*'n','o','p','q','r','s','t','u','v','w','x','y','z' */
+   39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51
+];
+
+// base58 characters (Bitcoin alphabet)
+var _base58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/**
+ * Base64 encodes a 'binary' encoded string of bytes.
+ *
+ * @param input the binary encoded string of bytes to base64-encode.
+ * @param maxline the maximum number of encoded characters per line to use,
+ *          defaults to none.
+ *
+ * @return the base64-encoded output.
+ */
+util.encode64 = function(input, maxline) {
+  // TODO: deprecate: "Deprecated. Use util.binary.base64.encode instead."
+  var line = '';
+  var output = '';
+  var chr1, chr2, chr3;
+  var i = 0;
+  while(i < input.length) {
+    // use only the low byte of each character (#932); chr2 and chr3 are
+    // masked where they're used instead, since past the end of the input
+    // they're NaN, which the padding checks below rely on
+    chr1 = input.charCodeAt(i++) & 0xff;
+    chr2 = input.charCodeAt(i++);
+    chr3 = input.charCodeAt(i++);
+
+    // encode 4 character group
+    line += _base64.charAt(chr1 >> 2);
+    line += _base64.charAt(((chr1 & 3) << 4) | ((chr2 & 0xff) >> 4));
+    if(isNaN(chr2)) {
+      line += '==';
+    } else {
+      line += _base64.charAt(((chr2 & 15) << 2) | ((chr3 & 0xff) >> 6));
+      line += isNaN(chr3) ? '=' : _base64.charAt(chr3 & 63);
+    }
+
+    if(maxline && line.length > maxline) {
+      output += line.substr(0, maxline) + '\r\n';
+      line = line.substr(maxline);
+    }
+  }
+  output += line;
+  return output;
+};
+
+/**
+ * Base64 decodes a string into a 'binary' encoded string of bytes.
+ *
+ * @param input the base64-encoded input.
+ *
+ * @return the binary encoded string.
+ */
+util.decode64 = function(input) {
+  // TODO: deprecate: "Deprecated. Use util.binary.base64.decode instead."
+
+  // remove all non-base64 characters
+  input = input.replace(/[^A-Za-z0-9\+\/\=]/g, '');
+
+  var output = '';
+  var enc1, enc2, enc3, enc4;
+  var i = 0;
+
+  while(i < input.length) {
+    enc1 = _base64Idx[input.charCodeAt(i++) - 43];
+    enc2 = _base64Idx[input.charCodeAt(i++) - 43];
+    enc3 = _base64Idx[input.charCodeAt(i++) - 43];
+    enc4 = _base64Idx[input.charCodeAt(i++) - 43];
+
+    output += String.fromCharCode((enc1 << 2) | (enc2 >> 4));
+    if(enc3 !== 64) {
+      // decoded at least 2 bytes
+      output += String.fromCharCode(((enc2 & 15) << 4) | (enc3 >> 2));
+      if(enc4 !== 64) {
+        // decoded 3 bytes
+        output += String.fromCharCode(((enc3 & 3) << 6) | enc4);
+      }
+    }
+  }
+
+  return output;
+};
+
+/**
+ * Encodes the given string of characters (a standard JavaScript
+ * string) as a binary encoded string where the bytes represent
+ * a UTF-8 encoded string of characters. Non-ASCII characters will be
+ * encoded as multiple bytes according to UTF-8.
+ *
+ * @param str a standard string of characters to encode.
+ *
+ * @return the binary encoded string.
+ */
+util.encodeUtf8 = function(str) {
+  return unescape(encodeURIComponent(str));
+};
+
+/**
+ * Decodes a binary encoded string that contains bytes that
+ * represent a UTF-8 encoded string of characters -- into a
+ * string of characters (a standard JavaScript string).
+ *
+ * @param str the binary encoded string to decode.
+ *
+ * @return the resulting standard string of characters.
+ */
+util.decodeUtf8 = function(str) {
+  return decodeURIComponent(escape(str));
+};
+
+// binary encoding/decoding tools
+// FIXME: Experimental. Do not use yet.
+util.binary = {
+  raw: {},
+  hex: {},
+  base64: {},
+  base58: {},
+  baseN : {
+    encode: baseN.encode,
+    decode: baseN.decode
+  }
+};
+
+/**
+ * Encodes a Uint8Array as a binary-encoded string. This encoding uses
+ * a value between 0 and 255 for each character.
+ *
+ * @param bytes the Uint8Array to encode.
+ *
+ * @return the binary-encoded string.
+ */
+util.binary.raw.encode = function(bytes) {
+  return String.fromCharCode.apply(null, bytes);
+};
+
+/**
+ * Decodes a binary-encoded string to a Uint8Array. This encoding uses
+ * a value between 0 and 255 for each character.
+ *
+ * @param str the binary-encoded string to decode.
+ * @param [output] an optional Uint8Array to write the output to; if it
+ *          is too small, an exception will be thrown.
+ * @param [offset] the start offset for writing to the output (default: 0).
+ *
+ * @return the Uint8Array or the number of bytes written if output was given.
+ */
+util.binary.raw.decode = function(str, output, offset) {
+  var out = output;
+  if(!out) {
+    out = new Uint8Array(str.length);
+  }
+  offset = offset || 0;
+  var j = offset;
+  for(var i = 0; i < str.length; ++i) {
+    out[j++] = str.charCodeAt(i);
+  }
+  return output ? (j - offset) : out;
+};
+
+/**
+ * Encodes a 'binary' string, ArrayBuffer, DataView, TypedArray, or
+ * ByteBuffer as a string of hexadecimal characters.
+ *
+ * @param bytes the bytes to convert.
+ *
+ * @return the string of hexadecimal characters.
+ */
+util.binary.hex.encode = util.bytesToHex;
+
+/**
+ * Decodes a hex-encoded string to a Uint8Array.
+ *
+ * @param hex the hexadecimal string to convert.
+ * @param [output] an optional Uint8Array to write the output to; if it
+ *          is too small, an exception will be thrown.
+ * @param [offset] the start offset for writing to the output (default: 0).
+ *
+ * @return the Uint8Array or the number of bytes written if output was given.
+ */
+util.binary.hex.decode = function(hex, output, offset) {
+  var out = output;
+  if(!out) {
+    out = new Uint8Array(Math.ceil(hex.length / 2));
+  }
+  offset = offset || 0;
+  var i = 0, j = offset;
+  if(hex.length & 1) {
+    // odd number of characters, convert first character alone
+    i = 1;
+    out[j++] = parseInt(hex[0], 16);
+  }
+  // convert 2 characters (1 byte) at a time
+  for(; i < hex.length; i += 2) {
+    out[j++] = parseInt(hex.substr(i, 2), 16);
+  }
+  return output ? (j - offset) : out;
+};
+
+/**
+ * Base64-encodes a Uint8Array.
+ *
+ * @param input the Uint8Array to encode.
+ * @param maxline the maximum number of encoded characters per line to use,
+ *          defaults to none.
+ *
+ * @return the base64-encoded output string.
+ */
+util.binary.base64.encode = function(input, maxline) {
+  var line = '';
+  var output = '';
+  var chr1, chr2, chr3;
+  var i = 0;
+  while(i < input.byteLength) {
+    chr1 = input[i++];
+    chr2 = input[i++];
+    chr3 = input[i++];
+
+    // encode 4 character group
+    line += _base64.charAt(chr1 >> 2);
+    line += _base64.charAt(((chr1 & 3) << 4) | (chr2 >> 4));
+    if(isNaN(chr2)) {
+      line += '==';
+    } else {
+      line += _base64.charAt(((chr2 & 15) << 2) | (chr3 >> 6));
+      line += isNaN(chr3) ? '=' : _base64.charAt(chr3 & 63);
+    }
+
+    if(maxline && line.length > maxline) {
+      output += line.substr(0, maxline) + '\r\n';
+      line = line.substr(maxline);
+    }
+  }
+  output += line;
+  return output;
+};
+
+/**
+ * Decodes a base64-encoded string to a Uint8Array.
+ *
+ * @param input the base64-encoded input string.
+ * @param [output] an optional Uint8Array to write the output to; if it
+ *          is too small, an exception will be thrown.
+ * @param [offset] the start offset for writing to the output (default: 0).
+ *
+ * @return the Uint8Array or the number of bytes written if output was given.
+ */
+util.binary.base64.decode = function(input, output, offset) {
+  var out = output;
+  if(!out) {
+    out = new Uint8Array(Math.ceil(input.length / 4) * 3);
+  }
+
+  // remove all non-base64 characters
+  input = input.replace(/[^A-Za-z0-9\+\/\=]/g, '');
+
+  offset = offset || 0;
+  var enc1, enc2, enc3, enc4;
+  var i = 0, j = offset;
+
+  while(i < input.length) {
+    enc1 = _base64Idx[input.charCodeAt(i++) - 43];
+    enc2 = _base64Idx[input.charCodeAt(i++) - 43];
+    enc3 = _base64Idx[input.charCodeAt(i++) - 43];
+    enc4 = _base64Idx[input.charCodeAt(i++) - 43];
+
+    out[j++] = (enc1 << 2) | (enc2 >> 4);
+    if(enc3 !== 64) {
+      // decoded at least 2 bytes
+      out[j++] = ((enc2 & 15) << 4) | (enc3 >> 2);
+      if(enc4 !== 64) {
+        // decoded 3 bytes
+        out[j++] = ((enc3 & 3) << 6) | enc4;
+      }
+    }
+  }
+
+  // make sure result is the exact decoded length
+  return output ? (j - offset) : out.subarray(0, j);
+};
+
+// add support for base58 encoding/decoding with Bitcoin alphabet
+util.binary.base58.encode = function(input, maxline) {
+  return util.binary.baseN.encode(input, _base58, maxline);
+};
+util.binary.base58.decode = function(input, maxline) {
+  return util.binary.baseN.decode(input, _base58, maxline);
+};
+
+// text encoding/decoding tools
+// FIXME: Experimental. Do not use yet.
+util.text = {
+  utf8: {},
+  utf16: {}
+};
+
+/**
+ * Encodes the given string as UTF-8 in a Uint8Array.
+ *
+ * @param str the string to encode.
+ * @param [output] an optional Uint8Array to write the output to; if it
+ *          is too small, an exception will be thrown.
+ * @param [offset] the start offset for writing to the output (default: 0).
+ *
+ * @return the Uint8Array or the number of bytes written if output was given.
+ */
+util.text.utf8.encode = function(str, output, offset) {
+  str = util.encodeUtf8(str);
+  var out = output;
+  if(!out) {
+    out = new Uint8Array(str.length);
+  }
+  offset = offset || 0;
+  var j = offset;
+  for(var i = 0; i < str.length; ++i) {
+    out[j++] = str.charCodeAt(i);
+  }
+  return output ? (j - offset) : out;
+};
+
+/**
+ * Decodes the UTF-8 contents from a Uint8Array.
+ *
+ * @param bytes the Uint8Array to decode.
+ *
+ * @return the resulting string.
+ */
+util.text.utf8.decode = function(bytes) {
+  return util.decodeUtf8(String.fromCharCode.apply(null, bytes));
+};
+
+/**
+ * Encodes the given string as UTF-16 in a Uint8Array.
+ *
+ * @param str the string to encode.
+ * @param [output] an optional Uint8Array to write the output to; if it
+ *          is too small, an exception will be thrown.
+ * @param [offset] the start offset for writing to the output (default: 0).
+ *
+ * @return the Uint8Array or the number of bytes written if output was given.
+ */
+util.text.utf16.encode = function(str, output, offset) {
+  var out = output;
+  if(!out) {
+    out = new Uint8Array(str.length * 2);
+  }
+  var view = new Uint16Array(out.buffer);
+  offset = offset || 0;
+  var j = offset;
+  var k = offset;
+  for(var i = 0; i < str.length; ++i) {
+    view[k++] = str.charCodeAt(i);
+    j += 2;
+  }
+  return output ? (j - offset) : out;
+};
+
+/**
+ * Decodes the UTF-16 contents from a Uint8Array.
+ *
+ * @param bytes the Uint8Array to decode.
+ *
+ * @return the resulting string.
+ */
+util.text.utf16.decode = function(bytes) {
+  return String.fromCharCode.apply(null, new Uint16Array(bytes.buffer));
+};
+
+/**
+ * Deflates the given data using a flash interface.
+ *
+ * @param api the flash interface.
+ * @param bytes the data.
+ * @param raw true to return only raw deflate data, false to include zlib
+ *          header and trailer.
+ *
+ * @return the deflated data as a string.
+ */
+util.deflate = function(api, bytes, raw) {
+  bytes = util.decode64(api.deflate(util.encode64(bytes)).rval);
+
+  // strip zlib header and trailer if necessary
+  if(raw) {
+    // zlib header is 2 bytes (CMF,FLG) where FLG indicates that
+    // there is a 4-byte DICT (alder-32) block before the data if
+    // its 5th bit is set
+    var start = 2;
+    var flg = bytes.charCodeAt(1);
+    if(flg & 0x20) {
+      start = 6;
+    }
+    // zlib trailer is 4 bytes of adler-32
+    bytes = bytes.substring(start, bytes.length - 4);
+  }
+
+  return bytes;
+};
+
+/**
+ * Inflates the given data using a flash interface.
+ *
+ * @param api the flash interface.
+ * @param bytes the data.
+ * @param raw true if the incoming data has no zlib header or trailer and is
+ *          raw DEFLATE data.
+ *
+ * @return the inflated data as a string, null on error.
+ */
+util.inflate = function(api, bytes, raw) {
+  // TODO: add zlib header and trailer if necessary/possible
+  var rval = api.inflate(util.encode64(bytes)).rval;
+  return (rval === null) ? null : util.decode64(rval);
+};
+
+/**
+ * Sets a storage object.
+ *
+ * @param api the storage interface.
+ * @param id the storage ID to use.
+ * @param obj the storage object, null to remove.
+ */
+var _setStorageObject = function(api, id, obj) {
+  if(!api) {
+    throw new Error('WebStorage not available.');
+  }
+
+  var rval;
+  if(obj === null) {
+    rval = api.removeItem(id);
+  } else {
+    // json-encode and base64-encode object
+    obj = util.encode64(JSON.stringify(obj));
+    rval = api.setItem(id, obj);
+  }
+
+  // handle potential flash error
+  if(typeof(rval) !== 'undefined' && rval.rval !== true) {
+    var error = new Error(rval.error.message);
+    error.id = rval.error.id;
+    error.name = rval.error.name;
+    throw error;
+  }
+};
+
+/**
+ * Gets a storage object.
+ *
+ * @param api the storage interface.
+ * @param id the storage ID to use.
+ *
+ * @return the storage object entry or null if none exists.
+ */
+var _getStorageObject = function(api, id) {
+  if(!api) {
+    throw new Error('WebStorage not available.');
+  }
+
+  // get the existing entry
+  var rval = api.getItem(id);
+
+  /* Note: We check api.init because we can't do (api == localStorage)
+    on IE because of "Class doesn't support Automation" exception. Only
+    the flash api has an init method so this works too, but we need a
+    better solution in the future. */
+
+  // flash returns item wrapped in an object, handle special case
+  if(api.init) {
+    if(rval.rval === null) {
+      if(rval.error) {
+        var error = new Error(rval.error.message);
+        error.id = rval.error.id;
+        error.name = rval.error.name;
+        throw error;
+      }
+      // no error, but also no item
+      rval = null;
+    } else {
+      rval = rval.rval;
+    }
+  }
+
+  // handle decoding
+  if(rval !== null) {
+    // base64-decode and json-decode data
+    rval = JSON.parse(util.decode64(rval));
+  }
+
+  return rval;
+};
+
+/**
+ * Stores an item in local storage.
+ *
+ * @param api the storage interface.
+ * @param id the storage ID to use.
+ * @param key the key for the item.
+ * @param data the data for the item (any javascript object/primitive).
+ */
+var _setItem = function(api, id, key, data) {
+  // get storage object
+  var obj = _getStorageObject(api, id);
+  if(obj === null) {
+    // create a new storage object
+    obj = {};
+  }
+  // update key
+  obj[key] = data;
+
+  // set storage object
+  _setStorageObject(api, id, obj);
+};
+
+/**
+ * Gets an item from local storage.
+ *
+ * @param api the storage interface.
+ * @param id the storage ID to use.
+ * @param key the key for the item.
+ *
+ * @return the item.
+ */
+var _getItem = function(api, id, key) {
+  // get storage object
+  var rval = _getStorageObject(api, id);
+  if(rval !== null) {
+    // return data at key
+    rval = (key in rval) ? rval[key] : null;
+  }
+
+  return rval;
+};
+
+/**
+ * Removes an item from local storage.
+ *
+ * @param api the storage interface.
+ * @param id the storage ID to use.
+ * @param key the key for the item.
+ */
+var _removeItem = function(api, id, key) {
+  // get storage object
+  var obj = _getStorageObject(api, id);
+  if(obj !== null && key in obj) {
+    // remove key
+    delete obj[key];
+
+    // see if entry has no keys remaining
+    var empty = true;
+    for(var prop in obj) {
+      empty = false;
+      break;
+    }
+    if(empty) {
+      // remove entry entirely if no keys are left
+      obj = null;
+    }
+
+    // set storage object
+    _setStorageObject(api, id, obj);
+  }
+};
+
+/**
+ * Clears the local disk storage identified by the given ID.
+ *
+ * @param api the storage interface.
+ * @param id the storage ID to use.
+ */
+var _clearItems = function(api, id) {
+  _setStorageObject(api, id, null);
+};
+
+/**
+ * Calls a storage function.
+ *
+ * @param func the function to call.
+ * @param args the arguments for the function.
+ * @param location the location argument.
+ *
+ * @return the return value from the function.
+ */
+var _callStorageFunction = function(func, args, location) {
+  var rval = null;
+
+  // default storage types
+  if(typeof(location) === 'undefined') {
+    location = ['web', 'flash'];
+  }
+
+  // apply storage types in order of preference
+  var type;
+  var done = false;
+  var exception = null;
+  for(var idx in location) {
+    type = location[idx];
+    try {
+      if(type === 'flash' || type === 'both') {
+        if(args[0] === null) {
+          throw new Error('Flash local storage not available.');
+        }
+        rval = func.apply(this, args);
+        done = (type === 'flash');
+      }
+      if(type === 'web' || type === 'both') {
+        args[0] = localStorage;
+        rval = func.apply(this, args);
+        done = true;
+      }
+    } catch(ex) {
+      exception = ex;
+    }
+    if(done) {
+      break;
+    }
+  }
+
+  if(!done) {
+    throw exception;
+  }
+
+  return rval;
+};
+
+/**
+ * Stores an item on local disk.
+ *
+ * The available types of local storage include 'flash', 'web', and 'both'.
+ *
+ * The type 'flash' refers to flash local storage (SharedObject). In order
+ * to use flash local storage, the 'api' parameter must be valid. The type
+ * 'web' refers to WebStorage, if supported by the browser. The type 'both'
+ * refers to storing using both 'flash' and 'web', not just one or the
+ * other.
+ *
+ * The location array should list the storage types to use in order of
+ * preference:
+ *
+ * ['flash']: flash only storage
+ * ['web']: web only storage
+ * ['both']: try to store in both
+ * ['flash','web']: store in flash first, but if not available, 'web'
+ * ['web','flash']: store in web first, but if not available, 'flash'
+ *
+ * The location array defaults to: ['web', 'flash']
+ *
+ * @param api the flash interface, null to use only WebStorage.
+ * @param id the storage ID to use.
+ * @param key the key for the item.
+ * @param data the data for the item (any javascript object/primitive).
+ * @param location an array with the preferred types of storage to use.
+ */
+util.setItem = function(api, id, key, data, location) {
+  _callStorageFunction(_setItem, arguments, location);
+};
+
+/**
+ * Gets an item on local disk.
+ *
+ * Set setItem() for details on storage types.
+ *
+ * @param api the flash interface, null to use only WebStorage.
+ * @param id the storage ID to use.
+ * @param key the key for the item.
+ * @param location an array with the preferred types of storage to use.
+ *
+ * @return the item.
+ */
+util.getItem = function(api, id, key, location) {
+  return _callStorageFunction(_getItem, arguments, location);
+};
+
+/**
+ * Removes an item on local disk.
+ *
+ * Set setItem() for details on storage types.
+ *
+ * @param api the flash interface.
+ * @param id the storage ID to use.
+ * @param key the key for the item.
+ * @param location an array with the preferred types of storage to use.
+ */
+util.removeItem = function(api, id, key, location) {
+  _callStorageFunction(_removeItem, arguments, location);
+};
+
+/**
+ * Clears the local disk storage identified by the given ID.
+ *
+ * Set setItem() for details on storage types.
+ *
+ * @param api the flash interface if flash is available.
+ * @param id the storage ID to use.
+ * @param location an array with the preferred types of storage to use.
+ */
+util.clearItems = function(api, id, location) {
+  _callStorageFunction(_clearItems, arguments, location);
+};
+
+/**
+ * Check if an object is empty.
+ *
+ * Taken from:
+ * http://stackoverflow.com/questions/679915/how-do-i-test-for-an-empty-javascript-object-from-json/679937#679937
+ *
+ * @param object the object to check.
+ */
+util.isEmpty = function(obj) {
+  for(var prop in obj) {
+    if(obj.hasOwnProperty(prop)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/**
+ * Format with simple printf-style interpolation.
+ *
+ * %%: literal '%'
+ * %s,%o: convert next argument into a string.
+ *
+ * @param format the string to format.
+ * @param ... arguments to interpolate into the format string.
+ */
+util.format = function(format) {
+  var re = /%./g;
+  // current match
+  var match;
+  // current part
+  var part;
+  // current arg index
+  var argi = 0;
+  // collected parts to recombine later
+  var parts = [];
+  // last index found
+  var last = 0;
+  // loop while matches remain
+  while((match = re.exec(format))) {
+    part = format.substring(last, re.lastIndex - 2);
+    // don't add empty strings (ie, parts between %s%s)
+    if(part.length > 0) {
+      parts.push(part);
+    }
+    last = re.lastIndex;
+    // switch on % code
+    var code = match[0][1];
+    switch(code) {
+    case 's':
+    case 'o':
+      // check if enough arguments were given
+      if(argi < arguments.length) {
+        parts.push(arguments[argi++ + 1]);
+      } else {
+        parts.push('<?>');
+      }
+      break;
+    // FIXME: do proper formatting for numbers, etc
+    //case 'f':
+    //case 'd':
+    case '%':
+      parts.push('%');
+      break;
+    default:
+      parts.push('<%' + code + '?>');
+    }
+  }
+  // add trailing part of format string
+  parts.push(format.substring(last));
+  return parts.join('');
+};
+
+/**
+ * Formats a number.
+ *
+ * http://snipplr.com/view/5945/javascript-numberformat--ported-from-php/
+ */
+util.formatNumber = function(number, decimals, dec_point, thousands_sep) {
+  // http://kevin.vanzonneveld.net
+  // +   original by: Jonas Raoni Soares Silva (http://www.jsfromhell.com)
+  // +   improved by: Kevin van Zonneveld (http://kevin.vanzonneveld.net)
+  // +     bugfix by: Michael White (http://crestidg.com)
+  // +     bugfix by: Benjamin Lupton
+  // +     bugfix by: Allan Jensen (http://www.winternet.no)
+  // +    revised by: Jonas Raoni Soares Silva (http://www.jsfromhell.com)
+  // *     example 1: number_format(1234.5678, 2, '.', '');
+  // *     returns 1: 1234.57
+
+  var n = number, c = isNaN(decimals = Math.abs(decimals)) ? 2 : decimals;
+  var d = dec_point === undefined ? ',' : dec_point;
+  var t = thousands_sep === undefined ?
+   '.' : thousands_sep, s = n < 0 ? '-' : '';
+  var i = parseInt((n = Math.abs(+n || 0).toFixed(c)), 10) + '';
+  var j = (i.length > 3) ? i.length % 3 : 0;
+  return s + (j ? i.substr(0, j) + t : '') +
+    i.substr(j).replace(/(\d{3})(?=\d)/g, '$1' + t) +
+    (c ? d + Math.abs(n - i).toFixed(c).slice(2) : '');
+};
+
+/**
+ * Formats a byte size.
+ *
+ * http://snipplr.com/view/5949/format-humanize-file-byte-size-presentation-in-javascript/
+ */
+util.formatSize = function(size) {
+  if(size >= 1073741824) {
+    size = util.formatNumber(size / 1073741824, 2, '.', '') + ' GiB';
+  } else if(size >= 1048576) {
+    size = util.formatNumber(size / 1048576, 2, '.', '') + ' MiB';
+  } else if(size >= 1024) {
+    size = util.formatNumber(size / 1024, 0) + ' KiB';
+  } else {
+    size = util.formatNumber(size, 0) + ' bytes';
+  }
+  return size;
+};
+
+/**
+ * Converts an IPv4 or IPv6 string representation into bytes (in network order).
+ *
+ * @param ip the IPv4 or IPv6 address to convert.
+ *
+ * @return the 4-byte IPv6 or 16-byte IPv6 address or null if the address can't
+ *         be parsed.
+ */
+util.bytesFromIP = function(ip) {
+  if(ip.indexOf('.') !== -1) {
+    return util.bytesFromIPv4(ip);
+  }
+  if(ip.indexOf(':') !== -1) {
+    return util.bytesFromIPv6(ip);
+  }
+  return null;
+};
+
+/**
+ * Converts an IPv4 string representation into bytes (in network order).
+ *
+ * @param ip the IPv4 address to convert.
+ *
+ * @return the 4-byte address or null if the address can't be parsed.
+ */
+util.bytesFromIPv4 = function(ip) {
+  ip = ip.split('.');
+  if(ip.length !== 4) {
+    return null;
+  }
+  var b = util.createBuffer();
+  for(var i = 0; i < ip.length; ++i) {
+    var num = parseInt(ip[i], 10);
+    if(isNaN(num)) {
+      return null;
+    }
+    b.putByte(num);
+  }
+  return b.getBytes();
+};
+
+/**
+ * Converts an IPv6 string representation into bytes (in network order).
+ *
+ * @param ip the IPv6 address to convert.
+ *
+ * @return the 16-byte address or null if the address can't be parsed.
+ */
+util.bytesFromIPv6 = function(ip) {
+  var blanks = 0;
+  ip = ip.split(':').filter(function(e) {
+    if(e.length === 0) ++blanks;
+    return true;
+  });
+  var zeros = (8 - ip.length + blanks) * 2;
+  var b = util.createBuffer();
+  for(var i = 0; i < 8; ++i) {
+    if(!ip[i] || ip[i].length === 0) {
+      b.fillWithByte(0, zeros);
+      zeros = 0;
+      continue;
+    }
+    var bytes = util.hexToBytes(ip[i]);
+    if(bytes.length < 2) {
+      b.putByte(0);
+    }
+    b.putBytes(bytes);
+  }
+  return b.getBytes();
+};
+
+/**
+ * Converts 4-bytes into an IPv4 string representation or 16-bytes into
+ * an IPv6 string representation. The bytes must be in network order.
+ *
+ * @param bytes the bytes to convert.
+ *
+ * @return the IPv4 or IPv6 string representation if 4 or 16 bytes,
+ *         respectively, are given, otherwise null.
+ */
+util.bytesToIP = function(bytes) {
+  if(bytes.length === 4) {
+    return util.bytesToIPv4(bytes);
+  }
+  if(bytes.length === 16) {
+    return util.bytesToIPv6(bytes);
+  }
+  return null;
+};
+
+/**
+ * Converts 4-bytes into an IPv4 string representation. The bytes must be
+ * in network order.
+ *
+ * @param bytes the bytes to convert.
+ *
+ * @return the IPv4 string representation or null for an invalid # of bytes.
+ */
+util.bytesToIPv4 = function(bytes) {
+  if(bytes.length !== 4) {
+    return null;
+  }
+  var ip = [];
+  for(var i = 0; i < bytes.length; ++i) {
+    ip.push(bytes.charCodeAt(i));
+  }
+  return ip.join('.');
+};
+
+/**
+ * Converts 16-bytes into an IPv16 string representation. The bytes must be
+ * in network order.
+ *
+ * @param bytes the bytes to convert.
+ *
+ * @return the IPv16 string representation or null for an invalid # of bytes.
+ */
+util.bytesToIPv6 = function(bytes) {
+  if(bytes.length !== 16) {
+    return null;
+  }
+  var ip = [];
+  var zeroGroups = [];
+  var zeroMaxGroup = 0;
+  for(var i = 0; i < bytes.length; i += 2) {
+    var hex = util.bytesToHex(bytes[i] + bytes[i + 1]);
+    // canonicalize zero representation
+    while(hex[0] === '0' && hex !== '0') {
+      hex = hex.substr(1);
+    }
+    if(hex === '0') {
+      var last = zeroGroups[zeroGroups.length - 1];
+      var idx = ip.length;
+      if(!last || idx !== last.end + 1) {
+        zeroGroups.push({start: idx, end: idx});
+      } else {
+        last.end = idx;
+        if((last.end - last.start) >
+          (zeroGroups[zeroMaxGroup].end - zeroGroups[zeroMaxGroup].start)) {
+          zeroMaxGroup = zeroGroups.length - 1;
+        }
+      }
+    }
+    ip.push(hex);
+  }
+  if(zeroGroups.length > 0) {
+    var group = zeroGroups[zeroMaxGroup];
+    // only shorten group of length > 0
+    if(group.end - group.start > 0) {
+      ip.splice(group.start, group.end - group.start + 1, '');
+      if(group.start === 0) {
+        ip.unshift('');
+      }
+      if(group.end === 7) {
+        ip.push('');
+      }
+    }
+  }
+  return ip.join(':');
+};
+
+/**
+ * Estimates the number of processes that can be run concurrently. If
+ * creating Web Workers, keep in mind that the main JavaScript process needs
+ * its own core.
+ *
+ * @param options the options to use:
+ *          update true to force an update (not use the cached value).
+ * @param callback(err, max) called once the operation completes.
+ */
+util.estimateCores = function(options, callback) {
+  if(typeof options === 'function') {
+    callback = options;
+    options = {};
+  }
+  options = options || {};
+  if('cores' in util && !options.update) {
+    return callback(null, util.cores);
+  }
+  if(typeof navigator !== 'undefined' &&
+    'hardwareConcurrency' in navigator &&
+    navigator.hardwareConcurrency > 0) {
+    util.cores = navigator.hardwareConcurrency;
+    return callback(null, util.cores);
+  }
+  if(typeof Worker === 'undefined') {
+    // workers not available
+    util.cores = 1;
+    return callback(null, util.cores);
+  }
+  if(typeof Blob === 'undefined') {
+    // can't estimate, default to 2
+    util.cores = 2;
+    return callback(null, util.cores);
+  }
+
+  // create worker concurrency estimation code as blob
+  var blobUrl = URL.createObjectURL(new Blob(['(',
+    function() {
+      self.addEventListener('message', function(e) {
+        // run worker for 4 ms
+        var st = Date.now();
+        var et = st + 4;
+        while(Date.now() < et);
+        self.postMessage({st: st, et: et});
+      });
+    }.toString(),
+  ')()'], {type: 'application/javascript'}));
+
+  // take 5 samples using 16 workers
+  sample([], 5, 16);
+
+  function sample(max, samples, numWorkers) {
+    if(samples === 0) {
+      // get overlap average
+      var avg = Math.floor(max.reduce(function(avg, x) {
+        return avg + x;
+      }, 0) / max.length);
+      util.cores = Math.max(1, avg);
+      URL.revokeObjectURL(blobUrl);
+      return callback(null, util.cores);
+    }
+    map(numWorkers, function(err, results) {
+      max.push(reduce(numWorkers, results));
+      sample(max, samples - 1, numWorkers);
+    });
+  }
+
+  function map(numWorkers, callback) {
+    var workers = [];
+    var results = [];
+    for(var i = 0; i < numWorkers; ++i) {
+      var worker = new Worker(blobUrl);
+      worker.addEventListener('message', function(e) {
+        results.push(e.data);
+        if(results.length === numWorkers) {
+          for(var i = 0; i < numWorkers; ++i) {
+            workers[i].terminate();
+          }
+          callback(null, results);
+        }
+      });
+      workers.push(worker);
+    }
+    for(var i = 0; i < numWorkers; ++i) {
+      workers[i].postMessage(i);
+    }
+  }
+
+  function reduce(numWorkers, results) {
+    // find overlapping time windows
+    var overlaps = [];
+    for(var n = 0; n < numWorkers; ++n) {
+      var r1 = results[n];
+      var overlap = overlaps[n] = [];
+      for(var i = 0; i < numWorkers; ++i) {
+        if(n === i) {
+          continue;
+        }
+        var r2 = results[i];
+        if((r1.st > r2.st && r1.st < r2.et) ||
+          (r2.st > r1.st && r2.st < r1.et)) {
+          overlap.push(i);
+        }
+      }
+    }
+    // get maximum overlaps ... don't include overlapping worker itself
+    // as the main JS process was also being scheduled during the work and
+    // would have to be subtracted from the estimate anyway
+    return overlaps.reduce(function(max, overlap) {
+      return Math.max(max, overlap.length);
+    }, 0);
+  }
+};
+
+};
+modules['./cipher']=function(module,exports,require){
+/**
+ * Cipher base API.
+ *
+ * @author Dave Longley
+ *
+ * Copyright (c) 2010-2014 Digital Bazaar, Inc.
+ */
+var forge = require('./forge');
+require('./util');
+
+module.exports = forge.cipher = forge.cipher || {};
+
+// registered algorithms
+forge.cipher.algorithms = forge.cipher.algorithms || {};
+
+/**
+ * Creates a cipher object that can be used to encrypt data using the given
+ * algorithm and key. The algorithm may be provided as a string value for a
+ * previously registered algorithm or it may be given as a cipher algorithm
+ * API object.
+ *
+ * @param algorithm the algorithm to use, either a string or an algorithm API
+ *          object.
+ * @param key the key to use, as a binary-encoded string of bytes or a
+ *          byte buffer.
+ *
+ * @return the cipher.
+ */
+forge.cipher.createCipher = function(algorithm, key) {
+  var api = algorithm;
+  if(typeof api === 'string') {
+    api = forge.cipher.getAlgorithm(api);
+    if(api) {
+      api = api();
+    }
+  }
+  if(!api) {
+    throw new Error('Unsupported algorithm: ' + algorithm);
+  }
+
+  // assume block cipher
+  return new forge.cipher.BlockCipher({
+    algorithm: api,
+    key: key,
+    decrypt: false
+  });
+};
+
+/**
+ * Creates a decipher object that can be used to decrypt data using the given
+ * algorithm and key. The algorithm may be provided as a string value for a
+ * previously registered algorithm or it may be given as a cipher algorithm
+ * API object.
+ *
+ * @param algorithm the algorithm to use, either a string or an algorithm API
+ *          object.
+ * @param key the key to use, as a binary-encoded string of bytes or a
+ *          byte buffer.
+ *
+ * @return the cipher.
+ */
+forge.cipher.createDecipher = function(algorithm, key) {
+  var api = algorithm;
+  if(typeof api === 'string') {
+    api = forge.cipher.getAlgorithm(api);
+    if(api) {
+      api = api();
+    }
+  }
+  if(!api) {
+    throw new Error('Unsupported algorithm: ' + algorithm);
+  }
+
+  // assume block cipher
+  return new forge.cipher.BlockCipher({
+    algorithm: api,
+    key: key,
+    decrypt: true
+  });
+};
+
+/**
+ * Registers an algorithm by name. If the name was already registered, the
+ * algorithm API object will be overwritten.
+ *
+ * @param name the name of the algorithm.
+ * @param algorithm the algorithm API object.
+ */
+forge.cipher.registerAlgorithm = function(name, algorithm) {
+  name = name.toUpperCase();
+  forge.cipher.algorithms[name] = algorithm;
+};
+
+/**
+ * Gets a registered algorithm by name.
+ *
+ * @param name the name of the algorithm.
+ *
+ * @return the algorithm, if found, null if not.
+ */
+forge.cipher.getAlgorithm = function(name) {
+  name = name.toUpperCase();
+  if(name in forge.cipher.algorithms) {
+    return forge.cipher.algorithms[name];
+  }
+  return null;
+};
+
+var BlockCipher = forge.cipher.BlockCipher = function(options) {
+  this.algorithm = options.algorithm;
+  this.mode = this.algorithm.mode;
+  this.blockSize = this.mode.blockSize;
+  this._finish = false;
+  this._input = null;
+  this.output = null;
+  this._op = options.decrypt ? this.mode.decrypt : this.mode.encrypt;
+  this._decrypt = options.decrypt;
+  this.algorithm.initialize(options);
+};
+
+/**
+ * Starts or restarts the encryption or decryption process, whichever
+ * was previously configured.
+ *
+ * For non-GCM mode, the IV may be a binary-encoded string of bytes, an array
+ * of bytes, a byte buffer, or an array of 32-bit integers. If the IV is in
+ * bytes, then it must be Nb (16) bytes in length. If the IV is given in as
+ * 32-bit integers, then it must be 4 integers long.
+ *
+ * Note: an IV is not required or used in ECB mode.
+ *
+ * For GCM-mode, the IV must be given as a binary-encoded string of bytes or
+ * a byte buffer. The number of bytes should be 12 (96 bits) as recommended
+ * by NIST SP-800-38D but another length may be given.
+ *
+ * @param options the options to use:
+ *          iv the initialization vector to use as a binary-encoded string of
+ *            bytes, null to reuse the last ciphered block from a previous
+ *            update() (this "residue" method is for legacy support only).
+ *          additionalData additional authentication data as a binary-encoded
+ *            string of bytes, for 'GCM' mode, (default: none).
+ *          tagLength desired length of authentication tag, in bits, for
+ *            'GCM' mode (128, 120, 112, 104, 96, 64 or 32, default: 128).
+ *          tag the authentication tag to check if decrypting, as a
+ *             binary-encoded string of bytes.
+ *          output the output the buffer to write to, null to create one.
+ */
+BlockCipher.prototype.start = function(options) {
+  options = options || {};
+  var opts = {};
+  for(var key in options) {
+    opts[key] = options[key];
+  }
+  opts.decrypt = this._decrypt;
+  this._finish = false;
+  this._input = forge.util.createBuffer();
+  this.output = options.output || forge.util.createBuffer();
+  this.mode.start(opts);
+};
+
+/**
+ * Updates the next block according to the cipher mode.
+ *
+ * @param input the buffer to read from.
+ */
+BlockCipher.prototype.update = function(input) {
+  if(input) {
+    // input given, so empty it into the input buffer
+    this._input.putBuffer(input);
+  }
+
+  // do cipher operation until it needs more input and not finished
+  while(!this._op.call(this.mode, this._input, this.output, this._finish) &&
+    !this._finish) {}
+
+  // free consumed memory from input buffer
+  this._input.compact();
+};
+
+/**
+ * Finishes encrypting or decrypting.
+ *
+ * @param pad a padding function to use in CBC mode, null for default,
+ *          signature(blockSize, buffer, decrypt).
+ *
+ * @return true if successful, false on error.
+ */
+BlockCipher.prototype.finish = function(pad) {
+  // backwards-compatibility w/deprecated padding API
+  // Note: will overwrite padding functions even after another start() call
+  if(pad && (this.mode.name === 'ECB' || this.mode.name === 'CBC')) {
+    this.mode.pad = function(input) {
+      return pad(this.blockSize, input, false);
+    };
+    this.mode.unpad = function(output) {
+      return pad(this.blockSize, output, true);
+    };
+  }
+
+  // build options for padding and afterFinish functions
+  var options = {};
+  options.decrypt = this._decrypt;
+
+  // get # of bytes that won't fill a block
+  options.overflow = this._input.length() % this.blockSize;
+
+  if(!this._decrypt && this.mode.pad) {
+    if(!this.mode.pad(this._input, options)) {
+      return false;
+    }
+  }
+
+  // do final update
+  this._finish = true;
+  this.update();
+
+  if(this._decrypt && this.mode.unpad) {
+    if(!this.mode.unpad(this.output, options)) {
+      return false;
+    }
+  }
+
+  if(this.mode.afterFinish) {
+    if(!this.mode.afterFinish(this.output, options)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+};
+modules['./cipherModes']=function(module,exports,require){
+/**
+ * Supported cipher modes.
+ *
+ * @author Dave Longley
+ *
+ * Copyright (c) 2010-2014 Digital Bazaar, Inc.
+ */
+var forge = require('./forge');
+require('./util');
+
+forge.cipher = forge.cipher || {};
+
+// supported cipher modes
+var modes = module.exports = forge.cipher.modes = forge.cipher.modes || {};
+
+/** Electronic codebook (ECB) (Don't use this; it's not secure) **/
+
+modes.ecb = function(options) {
+  options = options || {};
+  this.name = 'ECB';
+  this.cipher = options.cipher;
+  this.blockSize = options.blockSize || 16;
+  this._ints = this.blockSize / 4;
+  this._inBlock = new Array(this._ints);
+  this._outBlock = new Array(this._ints);
+};
+
+modes.ecb.prototype.start = function(options) {};
+
+modes.ecb.prototype.encrypt = function(input, output, finish) {
+  // not enough input to encrypt
+  if(input.length() < this.blockSize && !(finish && input.length() > 0)) {
+    return true;
+  }
+
+  // get next block
+  for(var i = 0; i < this._ints; ++i) {
+    this._inBlock[i] = input.getInt32();
+  }
+
+  // encrypt block
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // write output
+  for(var i = 0; i < this._ints; ++i) {
+    output.putInt32(this._outBlock[i]);
+  }
+};
+
+modes.ecb.prototype.decrypt = function(input, output, finish) {
+  // not enough input to decrypt
+  if(input.length() < this.blockSize && !(finish && input.length() > 0)) {
+    return true;
+  }
+
+  // get next block
+  for(var i = 0; i < this._ints; ++i) {
+    this._inBlock[i] = input.getInt32();
+  }
+
+  // decrypt block
+  this.cipher.decrypt(this._inBlock, this._outBlock);
+
+  // write output
+  for(var i = 0; i < this._ints; ++i) {
+    output.putInt32(this._outBlock[i]);
+  }
+};
+
+modes.ecb.prototype.pad = function(input, options) {
+  // add PKCS#7 padding to block (each pad byte is the
+  // value of the number of pad bytes)
+  var padding = (input.length() === this.blockSize ?
+    this.blockSize : (this.blockSize - input.length()));
+  input.fillWithByte(padding, padding);
+  return true;
+};
+
+modes.ecb.prototype.unpad = function(output, options) {
+  // check for error: input data not a multiple of blockSize
+  if(options.overflow > 0) {
+    return false;
+  }
+
+  // nothing to unpad, e.g. the caller already read all output
+  var len = output.length();
+  if(len === 0) {
+    return true;
+  }
+
+  // ensure padding byte count is valid
+  var count = output.at(len - 1);
+  if(count === 0 || count > this.blockSize || count > len) {
+    return false;
+  }
+
+  // ensure all padding bytes match the padding count (RFC 5652 6.3)
+  for(var i = 2; i <= count; ++i) {
+    if(output.at(len - i) !== count) {
+      return false;
+    }
+  }
+
+  // trim off padding bytes
+  output.truncate(count);
+  return true;
+};
+
+/** Cipher-block Chaining (CBC) **/
+
+modes.cbc = function(options) {
+  options = options || {};
+  this.name = 'CBC';
+  this.cipher = options.cipher;
+  this.blockSize = options.blockSize || 16;
+  this._ints = this.blockSize / 4;
+  this._inBlock = new Array(this._ints);
+  this._outBlock = new Array(this._ints);
+};
+
+modes.cbc.prototype.start = function(options) {
+  // Note: legacy support for using IV residue (has security flaws)
+  // if IV is null, reuse block from previous processing
+  if(options.iv === null) {
+    // must have a previous block
+    if(!this._prev) {
+      throw new Error('Invalid IV parameter.');
+    }
+    this._iv = this._prev.slice(0);
+  } else if(!('iv' in options)) {
+    throw new Error('Invalid IV parameter.');
+  } else {
+    // save IV as "previous" block
+    this._iv = transformIV(options.iv, this.blockSize);
+    this._prev = this._iv.slice(0);
+  }
+};
+
+modes.cbc.prototype.encrypt = function(input, output, finish) {
+  // not enough input to encrypt
+  if(input.length() < this.blockSize && !(finish && input.length() > 0)) {
+    return true;
+  }
+
+  // get next block
+  // CBC XOR's IV (or previous block) with plaintext
+  for(var i = 0; i < this._ints; ++i) {
+    this._inBlock[i] = this._prev[i] ^ input.getInt32();
+  }
+
+  // encrypt block
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // write output, save previous block
+  for(var i = 0; i < this._ints; ++i) {
+    output.putInt32(this._outBlock[i]);
+  }
+  this._prev = this._outBlock;
+};
+
+modes.cbc.prototype.decrypt = function(input, output, finish) {
+  // not enough input to decrypt
+  if(input.length() < this.blockSize && !(finish && input.length() > 0)) {
+    return true;
+  }
+
+  // get next block
+  for(var i = 0; i < this._ints; ++i) {
+    this._inBlock[i] = input.getInt32();
+  }
+
+  // decrypt block
+  this.cipher.decrypt(this._inBlock, this._outBlock);
+
+  // write output, save previous ciphered block
+  // CBC XOR's IV (or previous block) with ciphertext
+  for(var i = 0; i < this._ints; ++i) {
+    output.putInt32(this._prev[i] ^ this._outBlock[i]);
+  }
+  this._prev = this._inBlock.slice(0);
+};
+
+modes.cbc.prototype.pad = function(input, options) {
+  // add PKCS#7 padding to block (each pad byte is the
+  // value of the number of pad bytes)
+  var padding = (input.length() === this.blockSize ?
+    this.blockSize : (this.blockSize - input.length()));
+  input.fillWithByte(padding, padding);
+  return true;
+};
+
+modes.cbc.prototype.unpad = function(output, options) {
+  // check for error: input data not a multiple of blockSize
+  if(options.overflow > 0) {
+    return false;
+  }
+
+  // nothing to unpad, e.g. the caller already read all output
+  var len = output.length();
+  if(len === 0) {
+    return true;
+  }
+
+  // ensure padding byte count is valid
+  var count = output.at(len - 1);
+  if(count === 0 || count > this.blockSize || count > len) {
+    return false;
+  }
+
+  // ensure all padding bytes match the padding count (RFC 5652 6.3)
+  for(var i = 2; i <= count; ++i) {
+    if(output.at(len - i) !== count) {
+      return false;
+    }
+  }
+
+  // trim off padding bytes
+  output.truncate(count);
+  return true;
+};
+
+/** Cipher feedback (CFB) **/
+
+modes.cfb = function(options) {
+  options = options || {};
+  this.name = 'CFB';
+  this.cipher = options.cipher;
+  this.blockSize = options.blockSize || 16;
+  this._ints = this.blockSize / 4;
+  this._inBlock = null;
+  this._outBlock = new Array(this._ints);
+  this._partialBlock = new Array(this._ints);
+  this._partialOutput = forge.util.createBuffer();
+  this._partialBytes = 0;
+};
+
+modes.cfb.prototype.start = function(options) {
+  if(!('iv' in options)) {
+    throw new Error('Invalid IV parameter.');
+  }
+  // use IV as first input
+  this._iv = transformIV(options.iv, this.blockSize);
+  this._inBlock = this._iv.slice(0);
+  this._partialBytes = 0;
+};
+
+modes.cfb.prototype.encrypt = function(input, output, finish) {
+  // not enough input to encrypt
+  var inputLength = input.length();
+  if(inputLength === 0) {
+    return true;
+  }
+
+  // encrypt block
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // handle full block
+  if(this._partialBytes === 0 && inputLength >= this.blockSize) {
+    // XOR input with output, write input as output
+    for(var i = 0; i < this._ints; ++i) {
+      this._inBlock[i] = input.getInt32() ^ this._outBlock[i];
+      output.putInt32(this._inBlock[i]);
+    }
+    return;
+  }
+
+  // handle partial block
+  var partialBytes = (this.blockSize - inputLength) % this.blockSize;
+  if(partialBytes > 0) {
+    partialBytes = this.blockSize - partialBytes;
+  }
+
+  // XOR input with output, write input as partial output
+  this._partialOutput.clear();
+  for(var i = 0; i < this._ints; ++i) {
+    this._partialBlock[i] = input.getInt32() ^ this._outBlock[i];
+    this._partialOutput.putInt32(this._partialBlock[i]);
+  }
+
+  if(partialBytes > 0) {
+    // block still incomplete, restore input buffer
+    input.read -= this.blockSize;
+  } else {
+    // block complete, update input block
+    for(var i = 0; i < this._ints; ++i) {
+      this._inBlock[i] = this._partialBlock[i];
+    }
+  }
+
+  // skip any previous partial bytes
+  if(this._partialBytes > 0) {
+    this._partialOutput.getBytes(this._partialBytes);
+  }
+
+  if(partialBytes > 0 && !finish) {
+    output.putBytes(this._partialOutput.getBytes(
+      partialBytes - this._partialBytes));
+    this._partialBytes = partialBytes;
+    return true;
+  }
+
+  output.putBytes(this._partialOutput.getBytes(
+    inputLength - this._partialBytes));
+  this._partialBytes = 0;
+};
+
+modes.cfb.prototype.decrypt = function(input, output, finish) {
+  // not enough input to decrypt
+  var inputLength = input.length();
+  if(inputLength === 0) {
+    return true;
+  }
+
+  // encrypt block (CFB always uses encryption mode)
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // handle full block
+  if(this._partialBytes === 0 && inputLength >= this.blockSize) {
+    // XOR input with output, write input as output
+    for(var i = 0; i < this._ints; ++i) {
+      this._inBlock[i] = input.getInt32();
+      output.putInt32(this._inBlock[i] ^ this._outBlock[i]);
+    }
+    return;
+  }
+
+  // handle partial block
+  var partialBytes = (this.blockSize - inputLength) % this.blockSize;
+  if(partialBytes > 0) {
+    partialBytes = this.blockSize - partialBytes;
+  }
+
+  // XOR input with output, write input as partial output
+  this._partialOutput.clear();
+  for(var i = 0; i < this._ints; ++i) {
+    this._partialBlock[i] = input.getInt32();
+    this._partialOutput.putInt32(this._partialBlock[i] ^ this._outBlock[i]);
+  }
+
+  if(partialBytes > 0) {
+    // block still incomplete, restore input buffer
+    input.read -= this.blockSize;
+  } else {
+    // block complete, update input block
+    for(var i = 0; i < this._ints; ++i) {
+      this._inBlock[i] = this._partialBlock[i];
+    }
+  }
+
+  // skip any previous partial bytes
+  if(this._partialBytes > 0) {
+    this._partialOutput.getBytes(this._partialBytes);
+  }
+
+  if(partialBytes > 0 && !finish) {
+    output.putBytes(this._partialOutput.getBytes(
+      partialBytes - this._partialBytes));
+    this._partialBytes = partialBytes;
+    return true;
+  }
+
+  output.putBytes(this._partialOutput.getBytes(
+    inputLength - this._partialBytes));
+  this._partialBytes = 0;
+};
+
+/** Output feedback (OFB) **/
+
+modes.ofb = function(options) {
+  options = options || {};
+  this.name = 'OFB';
+  this.cipher = options.cipher;
+  this.blockSize = options.blockSize || 16;
+  this._ints = this.blockSize / 4;
+  this._inBlock = null;
+  this._outBlock = new Array(this._ints);
+  this._partialOutput = forge.util.createBuffer();
+  this._partialBytes = 0;
+};
+
+modes.ofb.prototype.start = function(options) {
+  if(!('iv' in options)) {
+    throw new Error('Invalid IV parameter.');
+  }
+  // use IV as first input
+  this._iv = transformIV(options.iv, this.blockSize);
+  this._inBlock = this._iv.slice(0);
+  this._partialBytes = 0;
+};
+
+modes.ofb.prototype.encrypt = function(input, output, finish) {
+  // not enough input to encrypt
+  var inputLength = input.length();
+  if(input.length() === 0) {
+    return true;
+  }
+
+  // encrypt block (OFB always uses encryption mode)
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // handle full block
+  if(this._partialBytes === 0 && inputLength >= this.blockSize) {
+    // XOR input with output and update next input
+    for(var i = 0; i < this._ints; ++i) {
+      output.putInt32(input.getInt32() ^ this._outBlock[i]);
+      this._inBlock[i] = this._outBlock[i];
+    }
+    return;
+  }
+
+  // handle partial block
+  var partialBytes = (this.blockSize - inputLength) % this.blockSize;
+  if(partialBytes > 0) {
+    partialBytes = this.blockSize - partialBytes;
+  }
+
+  // XOR input with output
+  this._partialOutput.clear();
+  for(var i = 0; i < this._ints; ++i) {
+    this._partialOutput.putInt32(input.getInt32() ^ this._outBlock[i]);
+  }
+
+  if(partialBytes > 0) {
+    // block still incomplete, restore input buffer
+    input.read -= this.blockSize;
+  } else {
+    // block complete, update input block
+    for(var i = 0; i < this._ints; ++i) {
+      this._inBlock[i] = this._outBlock[i];
+    }
+  }
+
+  // skip any previous partial bytes
+  if(this._partialBytes > 0) {
+    this._partialOutput.getBytes(this._partialBytes);
+  }
+
+  if(partialBytes > 0 && !finish) {
+    output.putBytes(this._partialOutput.getBytes(
+      partialBytes - this._partialBytes));
+    this._partialBytes = partialBytes;
+    return true;
+  }
+
+  output.putBytes(this._partialOutput.getBytes(
+    inputLength - this._partialBytes));
+  this._partialBytes = 0;
+};
+
+modes.ofb.prototype.decrypt = modes.ofb.prototype.encrypt;
+
+/** Counter (CTR) **/
+
+modes.ctr = function(options) {
+  options = options || {};
+  this.name = 'CTR';
+  this.cipher = options.cipher;
+  this.blockSize = options.blockSize || 16;
+  this._ints = this.blockSize / 4;
+  this._inBlock = null;
+  this._outBlock = new Array(this._ints);
+  this._partialOutput = forge.util.createBuffer();
+  this._partialBytes = 0;
+};
+
+modes.ctr.prototype.start = function(options) {
+  if(!('iv' in options)) {
+    throw new Error('Invalid IV parameter.');
+  }
+  // use IV as first input
+  this._iv = transformIV(options.iv, this.blockSize);
+  this._inBlock = this._iv.slice(0);
+  this._partialBytes = 0;
+};
+
+modes.ctr.prototype.encrypt = function(input, output, finish) {
+  // not enough input to encrypt
+  var inputLength = input.length();
+  if(inputLength === 0) {
+    return true;
+  }
+
+  // encrypt block (CTR always uses encryption mode)
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // handle full block
+  if(this._partialBytes === 0 && inputLength >= this.blockSize) {
+    // XOR input with output
+    for(var i = 0; i < this._ints; ++i) {
+      output.putInt32(input.getInt32() ^ this._outBlock[i]);
+    }
+  } else {
+    // handle partial block
+    var partialBytes = (this.blockSize - inputLength) % this.blockSize;
+    if(partialBytes > 0) {
+      partialBytes = this.blockSize - partialBytes;
+    }
+
+    // XOR input with output
+    this._partialOutput.clear();
+    for(var i = 0; i < this._ints; ++i) {
+      this._partialOutput.putInt32(input.getInt32() ^ this._outBlock[i]);
+    }
+
+    if(partialBytes > 0) {
+      // block still incomplete, restore input buffer
+      input.read -= this.blockSize;
+    }
+
+    // skip any previous partial bytes
+    if(this._partialBytes > 0) {
+      this._partialOutput.getBytes(this._partialBytes);
+    }
+
+    if(partialBytes > 0 && !finish) {
+      output.putBytes(this._partialOutput.getBytes(
+        partialBytes - this._partialBytes));
+      this._partialBytes = partialBytes;
+      return true;
+    }
+
+    output.putBytes(this._partialOutput.getBytes(
+      inputLength - this._partialBytes));
+    this._partialBytes = 0;
+  }
+
+  // block complete, increment counter (input block)
+  inc32(this._inBlock);
+};
+
+modes.ctr.prototype.decrypt = modes.ctr.prototype.encrypt;
+
+/** Galois/Counter Mode (GCM) **/
+
+modes.gcm = function(options) {
+  options = options || {};
+  this.name = 'GCM';
+  this.cipher = options.cipher;
+  this.blockSize = options.blockSize || 16;
+  this._ints = this.blockSize / 4;
+  this._inBlock = new Array(this._ints);
+  this._outBlock = new Array(this._ints);
+  this._partialOutput = forge.util.createBuffer();
+  this._partialBytes = 0;
+
+  // R is actually this value concatenated with 120 more zero bits, but
+  // we only XOR against R so the other zeros have no effect -- we just
+  // apply this value to the first integer in a block
+  this._R = 0xE1000000;
+};
+
+modes.gcm.prototype.start = function(options) {
+  if(!('iv' in options)) {
+    throw new Error('Invalid IV parameter.');
+  }
+  // ensure IV is a byte buffer
+  var iv = forge.util.createBuffer(options.iv);
+
+  // no ciphered data processed yet
+  this._cipherLength = 0;
+
+  // default additional data is none
+  var additionalData;
+  if('additionalData' in options) {
+    additionalData = forge.util.createBuffer(options.additionalData);
+  } else {
+    additionalData = forge.util.createBuffer();
+  }
+
+  // default tag length is 128 bits
+  if(options.tagLength !== undefined && options.tagLength !== null) {
+    this._tagLength = Number(options.tagLength);
+  } else {
+    this._tagLength = 128;
+  }
+  // NIST SP-800-38D 5.2.1.2
+  if([128, 120, 112, 104, 96, 64, 32].indexOf(this._tagLength) === -1) {
+    throw new Error('Invalid tag length.');
+  }
+
+  // if tag is given, ensure tag matches tag length
+  this._tag = null;
+  if(options.decrypt) {
+    // save tag to check later
+    this._tag = forge.util.createBuffer(options.tag).getBytes();
+    if(this._tag.length !== (this._tagLength / 8)) {
+      throw new Error('Authentication tag does not match tag length.');
+    }
+  }
+
+  // create tmp storage for hash calculation
+  this._hashBlock = new Array(this._ints);
+
+  // no tag generated yet
+  this.tag = null;
+
+  // generate hash subkey
+  // (apply block cipher to "zero" block)
+  this._hashSubkey = new Array(this._ints);
+  this.cipher.encrypt([0, 0, 0, 0], this._hashSubkey);
+
+  // generate table M
+  // use 4-bit tables (32 component decomposition of a 16 byte value)
+  // 8-bit tables take more space and are known to have security
+  // vulnerabilities (in native implementations)
+  this.componentBits = 4;
+  this._m = this.generateHashTable(this._hashSubkey, this.componentBits);
+
+  // Note: support IV length different from 96 bits? (only supporting
+  // 96 bits is recommended by NIST SP-800-38D)
+  // generate J_0
+  var ivLength = iv.length();
+  if(ivLength === 12) {
+    // 96-bit IV
+    this._j0 = [iv.getInt32(), iv.getInt32(), iv.getInt32(), 1];
+  } else {
+    // IV is NOT 96-bits
+    this._j0 = [0, 0, 0, 0];
+    while(iv.length() > 0) {
+      this._j0 = this.ghash(
+        this._hashSubkey, this._j0,
+        [iv.getInt32(), iv.getInt32(), iv.getInt32(), iv.getInt32()]);
+    }
+    this._j0 = this.ghash(
+      this._hashSubkey, this._j0, [0, 0].concat(from64To32(ivLength * 8)));
+  }
+
+  // generate ICB (initial counter block)
+  this._inBlock = this._j0.slice(0);
+  inc32(this._inBlock);
+  this._partialBytes = 0;
+
+  // consume authentication data
+  additionalData = forge.util.createBuffer(additionalData);
+  // save additional data length as a BE 64-bit number
+  this._aDataLength = from64To32(additionalData.length() * 8);
+  // pad additional data to 128 bit (16 byte) block size
+  var overflow = additionalData.length() % this.blockSize;
+  if(overflow) {
+    additionalData.fillWithByte(0, this.blockSize - overflow);
+  }
+  this._s = [0, 0, 0, 0];
+  while(additionalData.length() > 0) {
+    this._s = this.ghash(this._hashSubkey, this._s, [
+      additionalData.getInt32(),
+      additionalData.getInt32(),
+      additionalData.getInt32(),
+      additionalData.getInt32()
+    ]);
+  }
+};
+
+modes.gcm.prototype.encrypt = function(input, output, finish) {
+  // not enough input to encrypt
+  var inputLength = input.length();
+  if(inputLength === 0) {
+    return true;
+  }
+
+  // encrypt block
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // handle full block
+  if(this._partialBytes === 0 && inputLength >= this.blockSize) {
+    // XOR input with output
+    for(var i = 0; i < this._ints; ++i) {
+      output.putInt32(this._outBlock[i] ^= input.getInt32());
+    }
+    this._cipherLength += this.blockSize;
+  } else {
+    // handle partial block
+    var partialBytes = (this.blockSize - inputLength) % this.blockSize;
+    if(partialBytes > 0) {
+      partialBytes = this.blockSize - partialBytes;
+    }
+
+    // XOR input with output
+    this._partialOutput.clear();
+    for(var i = 0; i < this._ints; ++i) {
+      this._partialOutput.putInt32(input.getInt32() ^ this._outBlock[i]);
+    }
+
+    if(partialBytes <= 0 || finish) {
+      // handle overflow prior to hashing
+      if(finish) {
+        // get block overflow
+        var overflow = inputLength % this.blockSize;
+        this._cipherLength += overflow;
+        // truncate for hash function
+        this._partialOutput.truncate(this.blockSize - overflow);
+      } else {
+        this._cipherLength += this.blockSize;
+      }
+
+      // get output block for hashing
+      for(var i = 0; i < this._ints; ++i) {
+        this._outBlock[i] = this._partialOutput.getInt32();
+      }
+      this._partialOutput.read -= this.blockSize;
+    }
+
+    // skip any previous partial bytes
+    if(this._partialBytes > 0) {
+      this._partialOutput.getBytes(this._partialBytes);
+    }
+
+    if(partialBytes > 0 && !finish) {
+      // block still incomplete, restore input buffer, get partial output,
+      // and return early
+      input.read -= this.blockSize;
+      output.putBytes(this._partialOutput.getBytes(
+        partialBytes - this._partialBytes));
+      this._partialBytes = partialBytes;
+      return true;
+    }
+
+    output.putBytes(this._partialOutput.getBytes(
+      inputLength - this._partialBytes));
+    this._partialBytes = 0;
+  }
+
+  // update hash block S
+  this._s = this.ghash(this._hashSubkey, this._s, this._outBlock);
+
+  // increment counter (input block)
+  inc32(this._inBlock);
+};
+
+modes.gcm.prototype.decrypt = function(input, output, finish) {
+  // not enough input to decrypt
+  var inputLength = input.length();
+  if(inputLength < this.blockSize && !(finish && inputLength > 0)) {
+    return true;
+  }
+
+  // encrypt block (GCM always uses encryption mode)
+  this.cipher.encrypt(this._inBlock, this._outBlock);
+
+  // increment counter (input block)
+  inc32(this._inBlock);
+
+  // update hash block S
+  this._hashBlock[0] = input.getInt32();
+  this._hashBlock[1] = input.getInt32();
+  this._hashBlock[2] = input.getInt32();
+  this._hashBlock[3] = input.getInt32();
+  this._s = this.ghash(this._hashSubkey, this._s, this._hashBlock);
+
+  // XOR hash input with output
+  for(var i = 0; i < this._ints; ++i) {
+    output.putInt32(this._outBlock[i] ^ this._hashBlock[i]);
+  }
+
+  // increment cipher data length
+  if(inputLength < this.blockSize) {
+    this._cipherLength += inputLength % this.blockSize;
+  } else {
+    this._cipherLength += this.blockSize;
+  }
+};
+
+modes.gcm.prototype.afterFinish = function(output, options) {
+  var rval = true;
+
+  // handle overflow
+  if(options.decrypt && options.overflow) {
+    output.truncate(this.blockSize - options.overflow);
+  }
+
+  // handle authentication tag
+  this.tag = forge.util.createBuffer();
+
+  // concatenate additional data length with cipher length
+  var lengths = this._aDataLength.concat(from64To32(this._cipherLength * 8));
+
+  // include lengths in hash
+  this._s = this.ghash(this._hashSubkey, this._s, lengths);
+
+  // do GCTR(J_0, S)
+  var tag = [];
+  this.cipher.encrypt(this._j0, tag);
+  for(var i = 0; i < this._ints; ++i) {
+    this.tag.putInt32(this._s[i] ^ tag[i]);
+  }
+
+  // trim tag to length
+  this.tag.truncate(this.tag.length() % (this._tagLength / 8));
+
+  // check authentication tag
+  if(options.decrypt && this.tag.bytes() !== this._tag) {
+    rval = false;
+  }
+
+  return rval;
+};
+
+/**
+ * See NIST SP-800-38D 6.3 (Algorithm 1). This function performs Galois
+ * field multiplication. The field, GF(2^128), is defined by the polynomial:
+ *
+ * x^128 + x^7 + x^2 + x + 1
+ *
+ * Which is represented in little-endian binary form as: 11100001 (0xe1). When
+ * the value of a coefficient is 1, a bit is set. The value R, is the
+ * concatenation of this value and 120 zero bits, yielding a 128-bit value
+ * which matches the block size.
+ *
+ * This function will multiply two elements (vectors of bytes), X and Y, in
+ * the field GF(2^128). The result is initialized to zero. For each bit of
+ * X (out of 128), x_i, if x_i is set, then the result is multiplied (XOR'd)
+ * by the current value of Y. For each bit, the value of Y will be raised by
+ * a power of x (multiplied by the polynomial x). This can be achieved by
+ * shifting Y once to the right. If the current value of Y, prior to being
+ * multiplied by x, has 0 as its LSB, then it is a 127th degree polynomial.
+ * Otherwise, we must divide by R after shifting to find the remainder.
+ *
+ * @param x the first block to multiply by the second.
+ * @param y the second block to multiply by the first.
+ *
+ * @return the block result of the multiplication.
+ */
+modes.gcm.prototype.multiply = function(x, y) {
+  var z_i = [0, 0, 0, 0];
+  var v_i = y.slice(0);
+
+  // calculate Z_128 (block has 128 bits)
+  for(var i = 0; i < 128; ++i) {
+    // if x_i is 0, Z_{i+1} = Z_i (unchanged)
+    // else Z_{i+1} = Z_i ^ V_i
+    // get x_i by finding 32-bit int position, then left shift 1 by remainder
+    var x_i = x[(i / 32) | 0] & (1 << (31 - i % 32));
+    if(x_i) {
+      z_i[0] ^= v_i[0];
+      z_i[1] ^= v_i[1];
+      z_i[2] ^= v_i[2];
+      z_i[3] ^= v_i[3];
+    }
+
+    // if LSB(V_i) is 1, V_i = V_i >> 1
+    // else V_i = (V_i >> 1) ^ R
+    this.pow(v_i, v_i);
+  }
+
+  return z_i;
+};
+
+modes.gcm.prototype.pow = function(x, out) {
+  // if LSB(x) is 1, x = x >>> 1
+  // else x = (x >>> 1) ^ R
+  var lsb = x[3] & 1;
+
+  // always do x >>> 1:
+  // starting with the rightmost integer, shift each integer to the right
+  // one bit, pulling in the bit from the integer to the left as its top
+  // most bit (do this for the last 3 integers)
+  for(var i = 3; i > 0; --i) {
+    out[i] = (x[i] >>> 1) | ((x[i - 1] & 1) << 31);
+  }
+  // shift the first integer normally
+  out[0] = x[0] >>> 1;
+
+  // if lsb was not set, then polynomial had a degree of 127 and doesn't
+  // need to divided; otherwise, XOR with R to find the remainder; we only
+  // need to XOR the first integer since R technically ends w/120 zero bits
+  if(lsb) {
+    out[0] ^= this._R;
+  }
+};
+
+modes.gcm.prototype.tableMultiply = function(x) {
+  // assumes 4-bit tables are used
+  var z = [0, 0, 0, 0];
+  for(var i = 0; i < 32; ++i) {
+    var idx = (i / 8) | 0;
+    var x_i = (x[idx] >>> ((7 - (i % 8)) * 4)) & 0xF;
+    var ah = this._m[i][x_i];
+    z[0] ^= ah[0];
+    z[1] ^= ah[1];
+    z[2] ^= ah[2];
+    z[3] ^= ah[3];
+  }
+  return z;
+};
+
+/**
+ * A continuing version of the GHASH algorithm that operates on a single
+ * block. The hash block, last hash value (Ym) and the new block to hash
+ * are given.
+ *
+ * @param h the hash block.
+ * @param y the previous value for Ym, use [0, 0, 0, 0] for a new hash.
+ * @param x the block to hash.
+ *
+ * @return the hashed value (Ym).
+ */
+modes.gcm.prototype.ghash = function(h, y, x) {
+  y[0] ^= x[0];
+  y[1] ^= x[1];
+  y[2] ^= x[2];
+  y[3] ^= x[3];
+  return this.tableMultiply(y);
+  //return this.multiply(y, h);
+};
+
+/**
+ * Precomputes a table for multiplying against the hash subkey. This
+ * mechanism provides a substantial speed increase over multiplication
+ * performed without a table. The table-based multiplication this table is
+ * for solves X * H by multiplying each component of X by H and then
+ * composing the results together using XOR.
+ *
+ * This function can be used to generate tables with different bit sizes
+ * for the components, however, this implementation assumes there are
+ * 32 components of X (which is a 16 byte vector), therefore each component
+ * takes 4-bits (so the table is constructed with bits=4).
+ *
+ * @param h the hash subkey.
+ * @param bits the bit size for a component.
+ */
+modes.gcm.prototype.generateHashTable = function(h, bits) {
+  // TODO: There are further optimizations that would use only the
+  // first table M_0 (or some variant) along with a remainder table;
+  // this can be explored in the future
+  var multiplier = 8 / bits;
+  var perInt = 4 * multiplier;
+  var size = 16 * multiplier;
+  var m = new Array(size);
+  for(var i = 0; i < size; ++i) {
+    var tmp = [0, 0, 0, 0];
+    var idx = (i / perInt) | 0;
+    var shft = ((perInt - 1 - (i % perInt)) * bits);
+    tmp[idx] = (1 << (bits - 1)) << shft;
+    m[i] = this.generateSubHashTable(this.multiply(tmp, h), bits);
+  }
+  return m;
+};
+
+/**
+ * Generates a table for multiplying against the hash subkey for one
+ * particular component (out of all possible component values).
+ *
+ * @param mid the pre-multiplied value for the middle key of the table.
+ * @param bits the bit size for a component.
+ */
+modes.gcm.prototype.generateSubHashTable = function(mid, bits) {
+  // compute the table quickly by minimizing the number of
+  // POW operations -- they only need to be performed for powers of 2,
+  // all other entries can be composed from those powers using XOR
+  var size = 1 << bits;
+  var half = size >>> 1;
+  var m = new Array(size);
+  m[half] = mid.slice(0);
+  var i = half >>> 1;
+  while(i > 0) {
+    // raise m0[2 * i] and store in m0[i]
+    this.pow(m[2 * i], m[i] = []);
+    i >>= 1;
+  }
+  i = 2;
+  while(i < half) {
+    for(var j = 1; j < i; ++j) {
+      var m_i = m[i];
+      var m_j = m[j];
+      m[i + j] = [
+        m_i[0] ^ m_j[0],
+        m_i[1] ^ m_j[1],
+        m_i[2] ^ m_j[2],
+        m_i[3] ^ m_j[3]
+      ];
+    }
+    i *= 2;
+  }
+  m[0] = [0, 0, 0, 0];
+  /* Note: We could avoid storing these by doing composition during multiply
+  calculate top half using composition by speed is preferred. */
+  for(i = half + 1; i < size; ++i) {
+    var c = m[i ^ half];
+    m[i] = [mid[0] ^ c[0], mid[1] ^ c[1], mid[2] ^ c[2], mid[3] ^ c[3]];
+  }
+  return m;
+};
+
+/** Utility functions */
+
+function transformIV(iv, blockSize) {
+  if(typeof iv === 'string') {
+    // convert iv string into byte buffer
+    iv = forge.util.createBuffer(iv);
+  }
+
+  if(forge.util.isArray(iv) && iv.length > 4) {
+    // convert iv byte array into byte buffer
+    var tmp = iv;
+    iv = forge.util.createBuffer();
+    for(var i = 0; i < tmp.length; ++i) {
+      iv.putByte(tmp[i]);
+    }
+  }
+
+  if(iv.length() < blockSize) {
+    throw new Error(
+      'Invalid IV length; got ' + iv.length() +
+      ' bytes and expected ' + blockSize + ' bytes.');
+  }
+
+  if(!forge.util.isArray(iv)) {
+    // convert iv byte buffer into 32-bit integer array
+    var ints = [];
+    var blocks = blockSize / 4;
+    for(var i = 0; i < blocks; ++i) {
+      ints.push(iv.getInt32());
+    }
+    iv = ints;
+  }
+
+  return iv;
+}
+
+function inc32(block) {
+  // increment last 32 bits of block only
+  block[block.length - 1] = (block[block.length - 1] + 1) & 0xFFFFFFFF;
+}
+
+function from64To32(num) {
+  // convert 64-bit number to two BE Int32s
+  return [(num / 0x100000000) | 0, num & 0xFFFFFFFF];
+}
+
+};
+modules['./aes']=function(module,exports,require){
+/**
+ * Advanced Encryption Standard (AES) implementation.
+ *
+ * This implementation is based on the public domain library 'jscrypto' which
+ * was written by:
+ *
+ * Emily Stark (estark@stanford.edu)
+ * Mike Hamburg (mhamburg@stanford.edu)
+ * Dan Boneh (dabo@cs.stanford.edu)
+ *
+ * Parts of this code are based on the OpenSSL implementation of AES:
+ * http://www.openssl.org
+ *
+ * @author Dave Longley
+ *
+ * Copyright (c) 2010-2014 Digital Bazaar, Inc.
+ */
+var forge = require('./forge');
+require('./cipher');
+require('./cipherModes');
+require('./util');
+
+/* AES API */
+module.exports = forge.aes = forge.aes || {};
+
+/**
+ * Deprecated. Instead, use:
+ *
+ * var cipher = forge.cipher.createCipher('AES-<mode>', key);
+ * cipher.start({iv: iv});
+ *
+ * Creates an AES cipher object to encrypt data using the given symmetric key.
+ * The output will be stored in the 'output' member of the returned cipher.
+ *
+ * The key and iv may be given as a string of bytes, an array of bytes,
+ * a byte buffer, or an array of 32-bit words.
+ *
+ * @param key the symmetric key to use.
+ * @param iv the initialization vector to use.
+ * @param output the buffer to write to, null to create one.
+ * @param mode the cipher mode to use (default: 'CBC').
+ *
+ * @return the cipher.
+ */
+forge.aes.startEncrypting = function(key, iv, output, mode) {
+  var cipher = _createCipher({
+    key: key,
+    output: output,
+    decrypt: false,
+    mode: mode
+  });
+  cipher.start(iv);
+  return cipher;
+};
+
+/**
+ * Deprecated. Instead, use:
+ *
+ * var cipher = forge.cipher.createCipher('AES-<mode>', key);
+ *
+ * Creates an AES cipher object to encrypt data using the given symmetric key.
+ *
+ * The key may be given as a string of bytes, an array of bytes, a
+ * byte buffer, or an array of 32-bit words.
+ *
+ * @param key the symmetric key to use.
+ * @param mode the cipher mode to use (default: 'CBC').
+ *
+ * @return the cipher.
+ */
+forge.aes.createEncryptionCipher = function(key, mode) {
+  return _createCipher({
+    key: key,
+    output: null,
+    decrypt: false,
+    mode: mode
+  });
+};
+
+/**
+ * Deprecated. Instead, use:
+ *
+ * var decipher = forge.cipher.createDecipher('AES-<mode>', key);
+ * decipher.start({iv: iv});
+ *
+ * Creates an AES cipher object to decrypt data using the given symmetric key.
+ * The output will be stored in the 'output' member of the returned cipher.
+ *
+ * The key and iv may be given as a string of bytes, an array of bytes,
+ * a byte buffer, or an array of 32-bit words.
+ *
+ * @param key the symmetric key to use.
+ * @param iv the initialization vector to use.
+ * @param output the buffer to write to, null to create one.
+ * @param mode the cipher mode to use (default: 'CBC').
+ *
+ * @return the cipher.
+ */
+forge.aes.startDecrypting = function(key, iv, output, mode) {
+  var cipher = _createCipher({
+    key: key,
+    output: output,
+    decrypt: true,
+    mode: mode
+  });
+  cipher.start(iv);
+  return cipher;
+};
+
+/**
+ * Deprecated. Instead, use:
+ *
+ * var decipher = forge.cipher.createDecipher('AES-<mode>', key);
+ *
+ * Creates an AES cipher object to decrypt data using the given symmetric key.
+ *
+ * The key may be given as a string of bytes, an array of bytes, a
+ * byte buffer, or an array of 32-bit words.
+ *
+ * @param key the symmetric key to use.
+ * @param mode the cipher mode to use (default: 'CBC').
+ *
+ * @return the cipher.
+ */
+forge.aes.createDecryptionCipher = function(key, mode) {
+  return _createCipher({
+    key: key,
+    output: null,
+    decrypt: true,
+    mode: mode
+  });
+};
+
+/**
+ * Creates a new AES cipher algorithm object.
+ *
+ * @param name the name of the algorithm.
+ * @param mode the mode factory function.
+ *
+ * @return the AES algorithm object.
+ */
+forge.aes.Algorithm = function(name, mode) {
+  if(!init) {
+    initialize();
+  }
+  var self = this;
+  self.name = name;
+  self.mode = new mode({
+    blockSize: 16,
+    cipher: {
+      encrypt: function(inBlock, outBlock) {
+        return _updateBlock(self._w, inBlock, outBlock, false);
+      },
+      decrypt: function(inBlock, outBlock) {
+        return _updateBlock(self._w, inBlock, outBlock, true);
+      }
+    }
+  });
+  self._init = false;
+};
+
+/**
+ * Initializes this AES algorithm by expanding its key.
+ *
+ * @param options the options to use.
+ *          key the key to use with this algorithm.
+ *          decrypt true if the algorithm should be initialized for decryption,
+ *            false for encryption.
+ */
+forge.aes.Algorithm.prototype.initialize = function(options) {
+  if(this._init) {
+    return;
+  }
+
+  var key = options.key;
+  var tmp;
+
+  /* Note: The key may be a string of bytes, an array of bytes, a byte
+    buffer, or an array of 32-bit integers. If the key is in bytes, then
+    it must be 16, 24, or 32 bytes in length. If it is in 32-bit
+    integers, it must be 4, 6, or 8 integers long. */
+
+  if(typeof key === 'string' &&
+    (key.length === 16 || key.length === 24 || key.length === 32)) {
+    // convert key string into byte buffer
+    key = forge.util.createBuffer(key);
+  } else if(forge.util.isArray(key) &&
+    (key.length === 16 || key.length === 24 || key.length === 32)) {
+    // convert key integer array into byte buffer
+    tmp = key;
+    key = forge.util.createBuffer();
+    for(var i = 0; i < tmp.length; ++i) {
+      key.putByte(tmp[i]);
+    }
+  }
+
+  // convert key byte buffer into 32-bit integer array
+  if(!forge.util.isArray(key)) {
+    tmp = key;
+    key = [];
+
+    // key lengths of 16, 24, 32 bytes allowed
+    var len = tmp.length();
+    if(len === 16 || len === 24 || len === 32) {
+      len = len >>> 2;
+      for(var i = 0; i < len; ++i) {
+        key.push(tmp.getInt32());
+      }
+    }
+  }
+
+  // key must be an array of 32-bit integers by now
+  if(!forge.util.isArray(key) ||
+    !(key.length === 4 || key.length === 6 || key.length === 8)) {
+    throw new Error('Invalid key parameter.');
+  }
+
+  // encryption operation is always used for these modes
+  var mode = this.mode.name;
+  var encryptOp = (['CFB', 'OFB', 'CTR', 'GCM'].indexOf(mode) !== -1);
+
+  // do key expansion
+  this._w = _expandKey(key, options.decrypt && !encryptOp);
+  this._init = true;
+};
+
+/**
+ * Expands a key. Typically only used for testing.
+ *
+ * @param key the symmetric key to expand, as an array of 32-bit words.
+ * @param decrypt true to expand for decryption, false for encryption.
+ *
+ * @return the expanded key.
+ */
+forge.aes._expandKey = function(key, decrypt) {
+  if(!init) {
+    initialize();
+  }
+  return _expandKey(key, decrypt);
+};
+
+/**
+ * Updates a single block. Typically only used for testing.
+ *
+ * @param w the expanded key to use.
+ * @param input an array of block-size 32-bit words.
+ * @param output an array of block-size 32-bit words.
+ * @param decrypt true to decrypt, false to encrypt.
+ */
+forge.aes._updateBlock = _updateBlock;
+
+/** Register AES algorithms **/
+
+registerAlgorithm('AES-ECB', forge.cipher.modes.ecb);
+registerAlgorithm('AES-CBC', forge.cipher.modes.cbc);
+registerAlgorithm('AES-CFB', forge.cipher.modes.cfb);
+registerAlgorithm('AES-OFB', forge.cipher.modes.ofb);
+registerAlgorithm('AES-CTR', forge.cipher.modes.ctr);
+registerAlgorithm('AES-GCM', forge.cipher.modes.gcm);
+
+function registerAlgorithm(name, mode) {
+  var factory = function() {
+    return new forge.aes.Algorithm(name, mode);
+  };
+  forge.cipher.registerAlgorithm(name, factory);
+}
+
+/** AES implementation **/
+
+var init = false; // not yet initialized
+var Nb = 4;       // number of words comprising the state (AES = 4)
+var sbox;         // non-linear substitution table used in key expansion
+var isbox;        // inversion of sbox
+var rcon;         // round constant word array
+var mix;          // mix-columns table
+var imix;         // inverse mix-columns table
+
+/**
+ * Performs initialization, ie: precomputes tables to optimize for speed.
+ *
+ * One way to understand how AES works is to imagine that 'addition' and
+ * 'multiplication' are interfaces that require certain mathematical
+ * properties to hold true (ie: they are associative) but they might have
+ * different implementations and produce different kinds of results ...
+ * provided that their mathematical properties remain true. AES defines
+ * its own methods of addition and multiplication but keeps some important
+ * properties the same, ie: associativity and distributivity. The
+ * explanation below tries to shed some light on how AES defines addition
+ * and multiplication of bytes and 32-bit words in order to perform its
+ * encryption and decryption algorithms.
+ *
+ * The basics:
+ *
+ * The AES algorithm views bytes as binary representations of polynomials
+ * that have either 1 or 0 as the coefficients. It defines the addition
+ * or subtraction of two bytes as the XOR operation. It also defines the
+ * multiplication of two bytes as a finite field referred to as GF(2^8)
+ * (Note: 'GF' means "Galois Field" which is a field that contains a finite
+ * number of elements so GF(2^8) has 256 elements).
+ *
+ * This means that any two bytes can be represented as binary polynomials;
+ * when they multiplied together and modularly reduced by an irreducible
+ * polynomial of the 8th degree, the results are the field GF(2^8). The
+ * specific irreducible polynomial that AES uses in hexadecimal is 0x11b.
+ * This multiplication is associative with 0x01 as the identity:
+ *
+ * (b * 0x01 = GF(b, 0x01) = b).
+ *
+ * The operation GF(b, 0x02) can be performed at the byte level by left
+ * shifting b once and then XOR'ing it (to perform the modular reduction)
+ * with 0x11b if b is >= 128. Repeated application of the multiplication
+ * of 0x02 can be used to implement the multiplication of any two bytes.
+ *
+ * For instance, multiplying 0x57 and 0x13, denoted as GF(0x57, 0x13), can
+ * be performed by factoring 0x13 into 0x01, 0x02, and 0x10. Then these
+ * factors can each be multiplied by 0x57 and then added together. To do
+ * the multiplication, values for 0x57 multiplied by each of these 3 factors
+ * can be precomputed and stored in a table. To add them, the values from
+ * the table are XOR'd together.
+ *
+ * AES also defines addition and multiplication of words, that is 4-byte
+ * numbers represented as polynomials of 3 degrees where the coefficients
+ * are the values of the bytes.
+ *
+ * The word [a0, a1, a2, a3] is a polynomial a3x^3 + a2x^2 + a1x + a0.
+ *
+ * Addition is performed by XOR'ing like powers of x. Multiplication
+ * is performed in two steps, the first is an algebraic expansion as
+ * you would do normally (where addition is XOR). But the result is
+ * a polynomial larger than 3 degrees and thus it cannot fit in a word. So
+ * next the result is modularly reduced by an AES-specific polynomial of
+ * degree 4 which will always produce a polynomial of less than 4 degrees
+ * such that it will fit in a word. In AES, this polynomial is x^4 + 1.
+ *
+ * The modular product of two polynomials 'a' and 'b' is thus:
+ *
+ * d(x) = d3x^3 + d2x^2 + d1x + d0
+ * with
+ * d0 = GF(a0, b0) ^ GF(a3, b1) ^ GF(a2, b2) ^ GF(a1, b3)
+ * d1 = GF(a1, b0) ^ GF(a0, b1) ^ GF(a3, b2) ^ GF(a2, b3)
+ * d2 = GF(a2, b0) ^ GF(a1, b1) ^ GF(a0, b2) ^ GF(a3, b3)
+ * d3 = GF(a3, b0) ^ GF(a2, b1) ^ GF(a1, b2) ^ GF(a0, b3)
+ *
+ * As a matrix:
+ *
+ * [d0] = [a0 a3 a2 a1][b0]
+ * [d1]   [a1 a0 a3 a2][b1]
+ * [d2]   [a2 a1 a0 a3][b2]
+ * [d3]   [a3 a2 a1 a0][b3]
+ *
+ * Special polynomials defined by AES (0x02 == {02}):
+ * a(x)    = {03}x^3 + {01}x^2 + {01}x + {02}
+ * a^-1(x) = {0b}x^3 + {0d}x^2 + {09}x + {0e}.
+ *
+ * These polynomials are used in the MixColumns() and InverseMixColumns()
+ * operations, respectively, to cause each element in the state to affect
+ * the output (referred to as diffusing).
+ *
+ * RotWord() uses: a0 = a1 = a2 = {00} and a3 = {01}, which is the
+ * polynomial x3.
+ *
+ * The ShiftRows() method modifies the last 3 rows in the state (where
+ * the state is 4 words with 4 bytes per word) by shifting bytes cyclically.
+ * The 1st byte in the second row is moved to the end of the row. The 1st
+ * and 2nd bytes in the third row are moved to the end of the row. The 1st,
+ * 2nd, and 3rd bytes are moved in the fourth row.
+ *
+ * More details on how AES arithmetic works:
+ *
+ * In the polynomial representation of binary numbers, XOR performs addition
+ * and subtraction and multiplication in GF(2^8) denoted as GF(a, b)
+ * corresponds with the multiplication of polynomials modulo an irreducible
+ * polynomial of degree 8. In other words, for AES, GF(a, b) will multiply
+ * polynomial 'a' with polynomial 'b' and then do a modular reduction by
+ * an AES-specific irreducible polynomial of degree 8.
+ *
+ * A polynomial is irreducible if its only divisors are one and itself. For
+ * the AES algorithm, this irreducible polynomial is:
+ *
+ * m(x) = x^8 + x^4 + x^3 + x + 1,
+ *
+ * or {01}{1b} in hexadecimal notation, where each coefficient is a bit:
+ * 100011011 = 283 = 0x11b.
+ *
+ * For example, GF(0x57, 0x83) = 0xc1 because
+ *
+ * 0x57 = 87  = 01010111 = x^6 + x^4 + x^2 + x + 1
+ * 0x85 = 131 = 10000101 = x^7 + x + 1
+ *
+ * (x^6 + x^4 + x^2 + x + 1) * (x^7 + x + 1)
+ * =  x^13 + x^11 + x^9 + x^8 + x^7 +
+ *    x^7 + x^5 + x^3 + x^2 + x +
+ *    x^6 + x^4 + x^2 + x + 1
+ * =  x^13 + x^11 + x^9 + x^8 + x^6 + x^5 + x^4 + x^3 + 1 = y
+ *    y modulo (x^8 + x^4 + x^3 + x + 1)
+ * =  x^7 + x^6 + 1.
+ *
+ * The modular reduction by m(x) guarantees the result will be a binary
+ * polynomial of less than degree 8, so that it can fit in a byte.
+ *
+ * The operation to multiply a binary polynomial b with x (the polynomial
+ * x in binary representation is 00000010) is:
+ *
+ * b_7x^8 + b_6x^7 + b_5x^6 + b_4x^5 + b_3x^4 + b_2x^3 + b_1x^2 + b_0x^1
+ *
+ * To get GF(b, x) we must reduce that by m(x). If b_7 is 0 (that is the
+ * most significant bit is 0 in b) then the result is already reduced. If
+ * it is 1, then we can reduce it by subtracting m(x) via an XOR.
+ *
+ * It follows that multiplication by x (00000010 or 0x02) can be implemented
+ * by performing a left shift followed by a conditional bitwise XOR with
+ * 0x1b. This operation on bytes is denoted by xtime(). Multiplication by
+ * higher powers of x can be implemented by repeated application of xtime().
+ *
+ * By adding intermediate results, multiplication by any constant can be
+ * implemented. For instance:
+ *
+ * GF(0x57, 0x13) = 0xfe because:
+ *
+ * xtime(b) = (b & 128) ? (b << 1 ^ 0x11b) : (b << 1)
+ *
+ * Note: We XOR with 0x11b instead of 0x1b because in javascript our
+ * datatype for b can be larger than 1 byte, so a left shift will not
+ * automatically eliminate bits that overflow a byte ... by XOR'ing the
+ * overflow bit with 1 (the extra one from 0x11b) we zero it out.
+ *
+ * GF(0x57, 0x02) = xtime(0x57) = 0xae
+ * GF(0x57, 0x04) = xtime(0xae) = 0x47
+ * GF(0x57, 0x08) = xtime(0x47) = 0x8e
+ * GF(0x57, 0x10) = xtime(0x8e) = 0x07
+ *
+ * GF(0x57, 0x13) = GF(0x57, (0x01 ^ 0x02 ^ 0x10))
+ *
+ * And by the distributive property (since XOR is addition and GF() is
+ * multiplication):
+ *
+ * = GF(0x57, 0x01) ^ GF(0x57, 0x02) ^ GF(0x57, 0x10)
+ * = 0x57 ^ 0xae ^ 0x07
+ * = 0xfe.
+ */
+function initialize() {
+  init = true;
+
+  /* Populate the Rcon table. These are the values given by
+    [x^(i-1),{00},{00},{00}] where x^(i-1) are powers of x (and x = 0x02)
+    in the field of GF(2^8), where i starts at 1.
+
+    rcon[0] = [0x00, 0x00, 0x00, 0x00]
+    rcon[1] = [0x01, 0x00, 0x00, 0x00] 2^(1-1) = 2^0 = 1
+    rcon[2] = [0x02, 0x00, 0x00, 0x00] 2^(2-1) = 2^1 = 2
+    ...
+    rcon[9]  = [0x1B, 0x00, 0x00, 0x00] 2^(9-1)  = 2^8 = 0x1B
+    rcon[10] = [0x36, 0x00, 0x00, 0x00] 2^(10-1) = 2^9 = 0x36
+
+    We only store the first byte because it is the only one used.
+  */
+  rcon = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36];
+
+  // compute xtime table which maps i onto GF(i, 0x02)
+  var xtime = new Array(256);
+  for(var i = 0; i < 128; ++i) {
+    xtime[i] = i << 1;
+    xtime[i + 128] = (i + 128) << 1 ^ 0x11B;
+  }
+
+  // compute all other tables
+  sbox = new Array(256);
+  isbox = new Array(256);
+  mix = new Array(4);
+  imix = new Array(4);
+  for(var i = 0; i < 4; ++i) {
+    mix[i] = new Array(256);
+    imix[i] = new Array(256);
+  }
+  var e = 0, ei = 0, e2, e4, e8, sx, sx2, me, ime;
+  for(var i = 0; i < 256; ++i) {
+    /* We need to generate the SubBytes() sbox and isbox tables so that
+      we can perform byte substitutions. This requires us to traverse
+      all of the elements in GF, find their multiplicative inverses,
+      and apply to each the following affine transformation:
+
+      bi' = bi ^ b(i + 4) mod 8 ^ b(i + 5) mod 8 ^ b(i + 6) mod 8 ^
+            b(i + 7) mod 8 ^ ci
+      for 0 <= i < 8, where bi is the ith bit of the byte, and ci is the
+      ith bit of a byte c with the value {63} or {01100011}.
+
+      It is possible to traverse every possible value in a Galois field
+      using what is referred to as a 'generator'. There are many
+      generators (128 out of 256): 3,5,6,9,11,82 to name a few. To fully
+      traverse GF we iterate 255 times, multiplying by our generator
+      each time.
+
+      On each iteration we can determine the multiplicative inverse for
+      the current element.
+
+      Suppose there is an element in GF 'e'. For a given generator 'g',
+      e = g^x. The multiplicative inverse of e is g^(255 - x). It turns
+      out that if use the inverse of a generator as another generator
+      it will produce all of the corresponding multiplicative inverses
+      at the same time. For this reason, we choose 5 as our inverse
+      generator because it only requires 2 multiplies and 1 add and its
+      inverse, 82, requires relatively few operations as well.
+
+      In order to apply the affine transformation, the multiplicative
+      inverse 'ei' of 'e' can be repeatedly XOR'd (4 times) with a
+      bit-cycling of 'ei'. To do this 'ei' is first stored in 's' and
+      'x'. Then 's' is left shifted and the high bit of 's' is made the
+      low bit. The resulting value is stored in 's'. Then 'x' is XOR'd
+      with 's' and stored in 'x'. On each subsequent iteration the same
+      operation is performed. When 4 iterations are complete, 'x' is
+      XOR'd with 'c' (0x63) and the transformed value is stored in 'x'.
+      For example:
+
+      s = 01000001
+      x = 01000001
+
+      iteration 1: s = 10000010, x ^= s
+      iteration 2: s = 00000101, x ^= s
+      iteration 3: s = 00001010, x ^= s
+      iteration 4: s = 00010100, x ^= s
+      x ^= 0x63
+
+      This can be done with a loop where s = (s << 1) | (s >> 7). However,
+      it can also be done by using a single 16-bit (in this case 32-bit)
+      number 'sx'. Since XOR is an associative operation, we can set 'sx'
+      to 'ei' and then XOR it with 'sx' left-shifted 1,2,3, and 4 times.
+      The most significant bits will flow into the high 8 bit positions
+      and be correctly XOR'd with one another. All that remains will be
+      to cycle the high 8 bits by XOR'ing them all with the lower 8 bits
+      afterwards.
+
+      At the same time we're populating sbox and isbox we can precompute
+      the multiplication we'll need to do to do MixColumns() later.
+    */
+
+    // apply affine transformation
+    sx = ei ^ (ei << 1) ^ (ei << 2) ^ (ei << 3) ^ (ei << 4);
+    sx = (sx >> 8) ^ (sx & 255) ^ 0x63;
+
+    // update tables
+    sbox[e] = sx;
+    isbox[sx] = e;
+
+    /* Mixing columns is done using matrix multiplication. The columns
+      that are to be mixed are each a single word in the current state.
+      The state has Nb columns (4 columns). Therefore each column is a
+      4 byte word. So to mix the columns in a single column 'c' where
+      its rows are r0, r1, r2, and r3, we use the following matrix
+      multiplication:
+
+      [2 3 1 1]*[r0,c]=[r'0,c]
+      [1 2 3 1] [r1,c] [r'1,c]
+      [1 1 2 3] [r2,c] [r'2,c]
+      [3 1 1 2] [r3,c] [r'3,c]
+
+      r0, r1, r2, and r3 are each 1 byte of one of the words in the
+      state (a column). To do matrix multiplication for each mixed
+      column c' we multiply the corresponding row from the left matrix
+      with the corresponding column from the right matrix. In total, we
+      get 4 equations:
+
+      r0,c' = 2*r0,c + 3*r1,c + 1*r2,c + 1*r3,c
+      r1,c' = 1*r0,c + 2*r1,c + 3*r2,c + 1*r3,c
+      r2,c' = 1*r0,c + 1*r1,c + 2*r2,c + 3*r3,c
+      r3,c' = 3*r0,c + 1*r1,c + 1*r2,c + 2*r3,c
+
+      As usual, the multiplication is as previously defined and the
+      addition is XOR. In order to optimize mixing columns we can store
+      the multiplication results in tables. If you think of the whole
+      column as a word (it might help to visualize by mentally rotating
+      the equations above by counterclockwise 90 degrees) then you can
+      see that it would be useful to map the multiplications performed on
+      each byte (r0, r1, r2, r3) onto a word as well. For instance, we
+      could map 2*r0,1*r0,1*r0,3*r0 onto a word by storing 2*r0 in the
+      highest 8 bits and 3*r0 in the lowest 8 bits (with the other two
+      respectively in the middle). This means that a table can be
+      constructed that uses r0 as an index to the word. We can do the
+      same with r1, r2, and r3, creating a total of 4 tables.
+
+      To construct a full c', we can just look up each byte of c in
+      their respective tables and XOR the results together.
+
+      Also, to build each table we only have to calculate the word
+      for 2,1,1,3 for every byte ... which we can do on each iteration
+      of this loop since we will iterate over every byte. After we have
+      calculated 2,1,1,3 we can get the results for the other tables
+      by cycling the byte at the end to the beginning. For instance
+      we can take the result of table 2,1,1,3 and produce table 3,2,1,1
+      by moving the right most byte to the left most position just like
+      how you can imagine the 3 moved out of 2,1,1,3 and to the front
+      to produce 3,2,1,1.
+
+      There is another optimization in that the same multiples of
+      the current element we need in order to advance our generator
+      to the next iteration can be reused in performing the 2,1,1,3
+      calculation. We also calculate the inverse mix column tables,
+      with e,9,d,b being the inverse of 2,1,1,3.
+
+      When we're done, and we need to actually mix columns, the first
+      byte of each state word should be put through mix[0] (2,1,1,3),
+      the second through mix[1] (3,2,1,1) and so forth. Then they should
+      be XOR'd together to produce the fully mixed column.
+    */
+
+    // calculate mix and imix table values
+    sx2 = xtime[sx];
+    e2 = xtime[e];
+    e4 = xtime[e2];
+    e8 = xtime[e4];
+    me =
+      (sx2 << 24) ^  // 2
+      (sx << 16) ^   // 1
+      (sx << 8) ^    // 1
+      (sx ^ sx2);    // 3
+    ime =
+      (e2 ^ e4 ^ e8) << 24 ^  // E (14)
+      (e ^ e8) << 16 ^        // 9
+      (e ^ e4 ^ e8) << 8 ^    // D (13)
+      (e ^ e2 ^ e8);          // B (11)
+    // produce each of the mix tables by rotating the 2,1,1,3 value
+    for(var n = 0; n < 4; ++n) {
+      mix[n][e] = me;
+      imix[n][sx] = ime;
+      // cycle the right most byte to the left most position
+      // ie: 2,1,1,3 becomes 3,2,1,1
+      me = me << 24 | me >>> 8;
+      ime = ime << 24 | ime >>> 8;
+    }
+
+    // get next element and inverse
+    if(e === 0) {
+      // 1 is the inverse of 1
+      e = ei = 1;
+    } else {
+      // e = 2e + 2*2*2*(10e)) = multiply e by 82 (chosen generator)
+      // ei = ei + 2*2*ei = multiply ei by 5 (inverse generator)
+      e = e2 ^ xtime[xtime[xtime[e2 ^ e8]]];
+      ei ^= xtime[xtime[ei]];
+    }
+  }
+}
+
+/**
+ * Generates a key schedule using the AES key expansion algorithm.
+ *
+ * The AES algorithm takes the Cipher Key, K, and performs a Key Expansion
+ * routine to generate a key schedule. The Key Expansion generates a total
+ * of Nb*(Nr + 1) words: the algorithm requires an initial set of Nb words,
+ * and each of the Nr rounds requires Nb words of key data. The resulting
+ * key schedule consists of a linear array of 4-byte words, denoted [wi ],
+ * with i in the range 0 <= i < Nb(Nr + 1).
+ *
+ * KeyExpansion(byte key[4*Nk], word w[Nb*(Nr+1)], Nk)
+ * AES-128 (Nb=4, Nk=4, Nr=10)
+ * AES-192 (Nb=4, Nk=6, Nr=12)
+ * AES-256 (Nb=4, Nk=8, Nr=14)
+ * Note: Nr=Nk+6.
+ *
+ * Nb is the number of columns (32-bit words) comprising the State (or
+ * number of bytes in a block). For AES, Nb=4.
+ *
+ * @param key the key to schedule (as an array of 32-bit words).
+ * @param decrypt true to modify the key schedule to decrypt, false not to.
+ *
+ * @return the generated key schedule.
+ */
+function _expandKey(key, decrypt) {
+  // copy the key's words to initialize the key schedule
+  var w = key.slice(0);
+
+  /* RotWord() will rotate a word, moving the first byte to the last
+    byte's position (shifting the other bytes left).
+
+    We will be getting the value of Rcon at i / Nk. 'i' will iterate
+    from Nk to (Nb * Nr+1). Nk = 4 (4 byte key), Nb = 4 (4 words in
+    a block), Nr = Nk + 6 (10). Therefore 'i' will iterate from
+    4 to 44 (exclusive). Each time we iterate 4 times, i / Nk will
+    increase by 1. We use a counter iNk to keep track of this.
+   */
+
+  // go through the rounds expanding the key
+  var temp, iNk = 1;
+  var Nk = w.length;
+  var Nr1 = Nk + 6 + 1;
+  var end = Nb * Nr1;
+  for(var i = Nk; i < end; ++i) {
+    temp = w[i - 1];
+    if(i % Nk === 0) {
+      // temp = SubWord(RotWord(temp)) ^ Rcon[i / Nk]
+      temp =
+        sbox[temp >>> 16 & 255] << 24 ^
+        sbox[temp >>> 8 & 255] << 16 ^
+        sbox[temp & 255] << 8 ^
+        sbox[temp >>> 24] ^ (rcon[iNk] << 24);
+      iNk++;
+    } else if(Nk > 6 && (i % Nk === 4)) {
+      // temp = SubWord(temp)
+      temp =
+        sbox[temp >>> 24] << 24 ^
+        sbox[temp >>> 16 & 255] << 16 ^
+        sbox[temp >>> 8 & 255] << 8 ^
+        sbox[temp & 255];
+    }
+    w[i] = w[i - Nk] ^ temp;
+  }
+
+  /* When we are updating a cipher block we always use the code path for
+     encryption whether we are decrypting or not (to shorten code and
+     simplify the generation of look up tables). However, because there
+     are differences in the decryption algorithm, other than just swapping
+     in different look up tables, we must transform our key schedule to
+     account for these changes:
+
+     1. The decryption algorithm gets its key rounds in reverse order.
+     2. The decryption algorithm adds the round key before mixing columns
+       instead of afterwards.
+
+     We don't need to modify our key schedule to handle the first case,
+     we can just traverse the key schedule in reverse order when decrypting.
+
+     The second case requires a little work.
+
+     The tables we built for performing rounds will take an input and then
+     perform SubBytes() and MixColumns() or, for the decrypt version,
+     InvSubBytes() and InvMixColumns(). But the decrypt algorithm requires
+     us to AddRoundKey() before InvMixColumns(). This means we'll need to
+     apply some transformations to the round key to inverse-mix its columns
+     so they'll be correct for moving AddRoundKey() to after the state has
+     had its columns inverse-mixed.
+
+     To inverse-mix the columns of the state when we're decrypting we use a
+     lookup table that will apply InvSubBytes() and InvMixColumns() at the
+     same time. However, the round key's bytes are not inverse-substituted
+     in the decryption algorithm. To get around this problem, we can first
+     substitute the bytes in the round key so that when we apply the
+     transformation via the InvSubBytes()+InvMixColumns() table, it will
+     undo our substitution leaving us with the original value that we
+     want -- and then inverse-mix that value.
+
+     This change will correctly alter our key schedule so that we can XOR
+     each round key with our already transformed decryption state. This
+     allows us to use the same code path as the encryption algorithm.
+
+     We make one more change to the decryption key. Since the decryption
+     algorithm runs in reverse from the encryption algorithm, we reverse
+     the order of the round keys to avoid having to iterate over the key
+     schedule backwards when running the encryption algorithm later in
+     decryption mode. In addition to reversing the order of the round keys,
+     we also swap each round key's 2nd and 4th rows. See the comments
+     section where rounds are performed for more details about why this is
+     done. These changes are done inline with the other substitution
+     described above.
+  */
+  if(decrypt) {
+    var tmp;
+    var m0 = imix[0];
+    var m1 = imix[1];
+    var m2 = imix[2];
+    var m3 = imix[3];
+    var wnew = w.slice(0);
+    end = w.length;
+    for(var i = 0, wi = end - Nb; i < end; i += Nb, wi -= Nb) {
+      // do not sub the first or last round key (round keys are Nb
+      // words) as no column mixing is performed before they are added,
+      // but do change the key order
+      if(i === 0 || i === (end - Nb)) {
+        wnew[i] = w[wi];
+        wnew[i + 1] = w[wi + 3];
+        wnew[i + 2] = w[wi + 2];
+        wnew[i + 3] = w[wi + 1];
+      } else {
+        // substitute each round key byte because the inverse-mix
+        // table will inverse-substitute it (effectively cancel the
+        // substitution because round key bytes aren't sub'd in
+        // decryption mode) and swap indexes 3 and 1
+        for(var n = 0; n < Nb; ++n) {
+          tmp = w[wi + n];
+          wnew[i + (3&-n)] =
+            m0[sbox[tmp >>> 24]] ^
+            m1[sbox[tmp >>> 16 & 255]] ^
+            m2[sbox[tmp >>> 8 & 255]] ^
+            m3[sbox[tmp & 255]];
+        }
+      }
+    }
+    w = wnew;
+  }
+
+  return w;
+}
+
+/**
+ * Updates a single block (16 bytes) using AES. The update will either
+ * encrypt or decrypt the block.
+ *
+ * @param w the key schedule.
+ * @param input the input block (an array of 32-bit words).
+ * @param output the updated output block.
+ * @param decrypt true to decrypt the block, false to encrypt it.
+ */
+function _updateBlock(w, input, output, decrypt) {
+  /*
+  Cipher(byte in[4*Nb], byte out[4*Nb], word w[Nb*(Nr+1)])
+  begin
+    byte state[4,Nb]
+    state = in
+    AddRoundKey(state, w[0, Nb-1])
+    for round = 1 step 1 to Nr-1
+      SubBytes(state)
+      ShiftRows(state)
+      MixColumns(state)
+      AddRoundKey(state, w[round*Nb, (round+1)*Nb-1])
+    end for
+    SubBytes(state)
+    ShiftRows(state)
+    AddRoundKey(state, w[Nr*Nb, (Nr+1)*Nb-1])
+    out = state
+  end
+
+  InvCipher(byte in[4*Nb], byte out[4*Nb], word w[Nb*(Nr+1)])
+  begin
+    byte state[4,Nb]
+    state = in
+    AddRoundKey(state, w[Nr*Nb, (Nr+1)*Nb-1])
+    for round = Nr-1 step -1 downto 1
+      InvShiftRows(state)
+      InvSubBytes(state)
+      AddRoundKey(state, w[round*Nb, (round+1)*Nb-1])
+      InvMixColumns(state)
+    end for
+    InvShiftRows(state)
+    InvSubBytes(state)
+    AddRoundKey(state, w[0, Nb-1])
+    out = state
+  end
+  */
+
+  // Encrypt: AddRoundKey(state, w[0, Nb-1])
+  // Decrypt: AddRoundKey(state, w[Nr*Nb, (Nr+1)*Nb-1])
+  var Nr = w.length / 4 - 1;
+  var m0, m1, m2, m3, sub;
+  if(decrypt) {
+    m0 = imix[0];
+    m1 = imix[1];
+    m2 = imix[2];
+    m3 = imix[3];
+    sub = isbox;
+  } else {
+    m0 = mix[0];
+    m1 = mix[1];
+    m2 = mix[2];
+    m3 = mix[3];
+    sub = sbox;
+  }
+  var a, b, c, d, a2, b2, c2;
+  a = input[0] ^ w[0];
+  b = input[decrypt ? 3 : 1] ^ w[1];
+  c = input[2] ^ w[2];
+  d = input[decrypt ? 1 : 3] ^ w[3];
+  var i = 3;
+
+  /* In order to share code we follow the encryption algorithm when both
+    encrypting and decrypting. To account for the changes required in the
+    decryption algorithm, we use different lookup tables when decrypting
+    and use a modified key schedule to account for the difference in the
+    order of transformations applied when performing rounds. We also get
+    key rounds in reverse order (relative to encryption). */
+  for(var round = 1; round < Nr; ++round) {
+    /* As described above, we'll be using table lookups to perform the
+      column mixing. Each column is stored as a word in the state (the
+      array 'input' has one column as a word at each index). In order to
+      mix a column, we perform these transformations on each row in c,
+      which is 1 byte in each word. The new column for c0 is c'0:
+
+               m0      m1      m2      m3
+      r0,c'0 = 2*r0,c0 + 3*r1,c0 + 1*r2,c0 + 1*r3,c0
+      r1,c'0 = 1*r0,c0 + 2*r1,c0 + 3*r2,c0 + 1*r3,c0
+      r2,c'0 = 1*r0,c0 + 1*r1,c0 + 2*r2,c0 + 3*r3,c0
+      r3,c'0 = 3*r0,c0 + 1*r1,c0 + 1*r2,c0 + 2*r3,c0
+
+      So using mix tables where c0 is a word with r0 being its upper
+      8 bits and r3 being its lower 8 bits:
+
+      m0[c0 >> 24] will yield this word: [2*r0,1*r0,1*r0,3*r0]
+      ...
+      m3[c0 & 255] will yield this word: [1*r3,1*r3,3*r3,2*r3]
+
+      Therefore to mix the columns in each word in the state we
+      do the following (& 255 omitted for brevity):
+      c'0,r0 = m0[c0 >> 24] ^ m1[c1 >> 16] ^ m2[c2 >> 8] ^ m3[c3]
+      c'0,r1 = m0[c0 >> 24] ^ m1[c1 >> 16] ^ m2[c2 >> 8] ^ m3[c3]
+      c'0,r2 = m0[c0 >> 24] ^ m1[c1 >> 16] ^ m2[c2 >> 8] ^ m3[c3]
+      c'0,r3 = m0[c0 >> 24] ^ m1[c1 >> 16] ^ m2[c2 >> 8] ^ m3[c3]
+
+      However, before mixing, the algorithm requires us to perform
+      ShiftRows(). The ShiftRows() transformation cyclically shifts the
+      last 3 rows of the state over different offsets. The first row
+      (r = 0) is not shifted.
+
+      s'_r,c = s_r,(c + shift(r, Nb) mod Nb
+      for 0 < r < 4 and 0 <= c < Nb and
+      shift(1, 4) = 1
+      shift(2, 4) = 2
+      shift(3, 4) = 3.
+
+      This causes the first byte in r = 1 to be moved to the end of
+      the row, the first 2 bytes in r = 2 to be moved to the end of
+      the row, the first 3 bytes in r = 3 to be moved to the end of
+      the row:
+
+      r1: [c0 c1 c2 c3] => [c1 c2 c3 c0]
+      r2: [c0 c1 c2 c3]    [c2 c3 c0 c1]
+      r3: [c0 c1 c2 c3]    [c3 c0 c1 c2]
+
+      We can make these substitutions inline with our column mixing to
+      generate an updated set of equations to produce each word in the
+      state (note the columns have changed positions):
+
+      c0 c1 c2 c3 => c0 c1 c2 c3
+      c0 c1 c2 c3    c1 c2 c3 c0  (cycled 1 byte)
+      c0 c1 c2 c3    c2 c3 c0 c1  (cycled 2 bytes)
+      c0 c1 c2 c3    c3 c0 c1 c2  (cycled 3 bytes)
+
+      Therefore:
+
+      c'0 = 2*r0,c0 + 3*r1,c1 + 1*r2,c2 + 1*r3,c3
+      c'0 = 1*r0,c0 + 2*r1,c1 + 3*r2,c2 + 1*r3,c3
+      c'0 = 1*r0,c0 + 1*r1,c1 + 2*r2,c2 + 3*r3,c3
+      c'0 = 3*r0,c0 + 1*r1,c1 + 1*r2,c2 + 2*r3,c3
+
+      c'1 = 2*r0,c1 + 3*r1,c2 + 1*r2,c3 + 1*r3,c0
+      c'1 = 1*r0,c1 + 2*r1,c2 + 3*r2,c3 + 1*r3,c0
+      c'1 = 1*r0,c1 + 1*r1,c2 + 2*r2,c3 + 3*r3,c0
+      c'1 = 3*r0,c1 + 1*r1,c2 + 1*r2,c3 + 2*r3,c0
+
+      ... and so forth for c'2 and c'3. The important distinction is
+      that the columns are cycling, with c0 being used with the m0
+      map when calculating c0, but c1 being used with the m0 map when
+      calculating c1 ... and so forth.
+
+      When performing the inverse we transform the mirror image and
+      skip the bottom row, instead of the top one, and move upwards:
+
+      c3 c2 c1 c0 => c0 c3 c2 c1  (cycled 3 bytes) *same as encryption
+      c3 c2 c1 c0    c1 c0 c3 c2  (cycled 2 bytes)
+      c3 c2 c1 c0    c2 c1 c0 c3  (cycled 1 byte)  *same as encryption
+      c3 c2 c1 c0    c3 c2 c1 c0
+
+      If you compare the resulting matrices for ShiftRows()+MixColumns()
+      and for InvShiftRows()+InvMixColumns() the 2nd and 4th columns are
+      different (in encrypt mode vs. decrypt mode). So in order to use
+      the same code to handle both encryption and decryption, we will
+      need to do some mapping.
+
+      If in encryption mode we let a=c0, b=c1, c=c2, d=c3, and r<N> be
+      a row number in the state, then the resulting matrix in encryption
+      mode for applying the above transformations would be:
+
+      r1: a b c d
+      r2: b c d a
+      r3: c d a b
+      r4: d a b c
+
+      If we did the same in decryption mode we would get:
+
+      r1: a d c b
+      r2: b a d c
+      r3: c b a d
+      r4: d c b a
+
+      If instead we swap d and b (set b=c3 and d=c1), then we get:
+
+      r1: a b c d
+      r2: d a b c
+      r3: c d a b
+      r4: b c d a
+
+      Now the 1st and 3rd rows are the same as the encryption matrix. All
+      we need to do then to make the mapping exactly the same is to swap
+      the 2nd and 4th rows when in decryption mode. To do this without
+      having to do it on each iteration, we swapped the 2nd and 4th rows
+      in the decryption key schedule. We also have to do the swap above
+      when we first pull in the input and when we set the final output. */
+    a2 =
+      m0[a >>> 24] ^
+      m1[b >>> 16 & 255] ^
+      m2[c >>> 8 & 255] ^
+      m3[d & 255] ^ w[++i];
+    b2 =
+      m0[b >>> 24] ^
+      m1[c >>> 16 & 255] ^
+      m2[d >>> 8 & 255] ^
+      m3[a & 255] ^ w[++i];
+    c2 =
+      m0[c >>> 24] ^
+      m1[d >>> 16 & 255] ^
+      m2[a >>> 8 & 255] ^
+      m3[b & 255] ^ w[++i];
+    d =
+      m0[d >>> 24] ^
+      m1[a >>> 16 & 255] ^
+      m2[b >>> 8 & 255] ^
+      m3[c & 255] ^ w[++i];
+    a = a2;
+    b = b2;
+    c = c2;
+  }
+
+  /*
+    Encrypt:
+    SubBytes(state)
+    ShiftRows(state)
+    AddRoundKey(state, w[Nr*Nb, (Nr+1)*Nb-1])
+
+    Decrypt:
+    InvShiftRows(state)
+    InvSubBytes(state)
+    AddRoundKey(state, w[0, Nb-1])
+   */
+  // Note: rows are shifted inline
+  output[0] =
+    (sub[a >>> 24] << 24) ^
+    (sub[b >>> 16 & 255] << 16) ^
+    (sub[c >>> 8 & 255] << 8) ^
+    (sub[d & 255]) ^ w[++i];
+  output[decrypt ? 3 : 1] =
+    (sub[b >>> 24] << 24) ^
+    (sub[c >>> 16 & 255] << 16) ^
+    (sub[d >>> 8 & 255] << 8) ^
+    (sub[a & 255]) ^ w[++i];
+  output[2] =
+    (sub[c >>> 24] << 24) ^
+    (sub[d >>> 16 & 255] << 16) ^
+    (sub[a >>> 8 & 255] << 8) ^
+    (sub[b & 255]) ^ w[++i];
+  output[decrypt ? 1 : 3] =
+    (sub[d >>> 24] << 24) ^
+    (sub[a >>> 16 & 255] << 16) ^
+    (sub[b >>> 8 & 255] << 8) ^
+    (sub[c & 255]) ^ w[++i];
+}
+
+/**
+ * Deprecated. Instead, use:
+ *
+ * forge.cipher.createCipher('AES-<mode>', key);
+ * forge.cipher.createDecipher('AES-<mode>', key);
+ *
+ * Creates a deprecated AES cipher object. This object's mode will default to
+ * CBC (cipher-block-chaining).
+ *
+ * The key and iv may be given as a string of bytes, an array of bytes, a
+ * byte buffer, or an array of 32-bit words.
+ *
+ * @param options the options to use.
+ *          key the symmetric key to use.
+ *          output the buffer to write to.
+ *          decrypt true for decryption, false for encryption.
+ *          mode the cipher mode to use (default: 'CBC').
+ *
+ * @return the cipher.
+ */
+function _createCipher(options) {
+  options = options || {};
+  var mode = (options.mode || 'CBC').toUpperCase();
+  var algorithm = 'AES-' + mode;
+
+  var cipher;
+  if(options.decrypt) {
+    cipher = forge.cipher.createDecipher(algorithm, options.key);
+  } else {
+    cipher = forge.cipher.createCipher(algorithm, options.key);
+  }
+
+  // backwards compatible start API
+  var start = cipher.start;
+  cipher.start = function(iv, options) {
+    // backwards compatibility: support second arg as output buffer
+    var output = null;
+    if(options instanceof forge.util.ByteBuffer) {
+      output = options;
+      options = {};
+    }
+    options = options || {};
+    options.output = output;
+    options.iv = iv;
+    start.call(cipher, options);
+  };
+
+  return cipher;
+}
+
+};
+function load(id){if(cache[id])return cache[id].exports;if(!Object.hasOwn(modules,id))throw new Error('Unreviewed module '+id);const module={exports:{}};cache[id]=module;modules[id](module,module.exports,load);return module.exports;}
+load('./aes');return load('./forge');
+}
+
 const ENCRYPTED_EXPORT_PROFILE=Object.freeze({schema:'closed-loop-encrypted-export/1',algorithm:'AES-256-GCM',kdf:'PBKDF2-HMAC-SHA-256',iterations:600000,keyBits:256,saltBytes:16,ivBytes:12,tagBytes:16,plaintextMediaType:'application/gzip'});
 function containsCredentialSecret(value){
   if(!value||typeof value!=='object')return false;
@@ -5349,18 +11934,148 @@ function encryptionBytes(value,length){if(typeof value!=='string'||!new RegExp(`
 async function backupKey(passphrase,salt,usage){
   if(typeof passphrase!=='string'||!passphrase.length)throw storageError('Enter the backup password to continue.','BACKUP_PASSPHRASE_REQUIRED');
   const api=encryptionCrypto(),encoded=new TextEncoder().encode(passphrase);
-  try{const material=await hash.readWithDeadline(api.subtle.importKey('raw',encoded,'PBKDF2',false,['deriveKey']),'Preparing backup protection');return await hash.readWithDeadline(api.subtle.deriveKey({name:'PBKDF2',salt,iterations:ENCRYPTED_EXPORT_PROFILE.iterations,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,[usage]),'Deriving backup protection key');}finally{encoded.fill(0);}
+  try{
+    const incremental=usage==='incremental',purpose=incremental?'deriveBits':'deriveKey';
+    const material=await hash.readWithDeadline(api.subtle.importKey('raw',encoded,'PBKDF2',false,[purpose]),'Preparing backup protection');
+    const parameters={name:'PBKDF2',salt,iterations:ENCRYPTED_EXPORT_PROFILE.iterations,hash:'SHA-256'};
+    if(incremental)return new Uint8Array(await hash.readWithDeadline(api.subtle.deriveBits(parameters,material,256),'Deriving backup protection key'));
+    return await hash.readWithDeadline(api.subtle.deriveKey(parameters,material,{name:'AES-GCM',length:256},false,[usage]),'Deriving backup protection key');
+  }finally{encoded.fill(0);}
 }
-async function encryptedPackage(blob,manifestSha256,passphrase){
-  const api=encryptionCrypto(),salt=api.getRandomValues(new Uint8Array(16)),iv=api.getRandomValues(new Uint8Array(12)),key=await backupKey(passphrase,salt,'encrypt'),aad=encryptionBytes(manifestSha256,32);
-  // Reserve the salt/IV pair before encryption. The ledger contains no key or
-  // passphrase; repeated CSPRNG output fails before any ciphertext is returned.
-  const tx=await openTransaction(META,'readwrite'),nonceKey='encryptedExportNonce:'+encryptionHex(salt)+':'+encryptionHex(iv);
-  try{if(await request(tx.objectStore(META).get(nonceKey)))throw storageError('Secure backup randomness was repeated. Retry with a working cryptography provider.','BACKUP_NONCE_REUSE');fault('during-backup-protection');tx.objectStore(META).put({key:nonceKey,value:{profile:ENCRYPTED_EXPORT_PROFILE.schema,createdAt:now()}});await complete(tx);}catch(error){try{tx.abort();}catch{}throw error;}
-  const bytes=new Uint8Array(await hash.readWithDeadline(blob.arrayBuffer(),'Reading backup bytes'));let result;
-  try{result=new Uint8Array(await hash.readWithDeadline(api.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad,tagLength:128},key,bytes),'Protecting backup bytes'));}finally{bytes.fill(0);}
-  const ciphertext=result.subarray(0,result.length-16),tag=result.subarray(result.length-16),container={...ENCRYPTED_EXPORT_PROFILE,salt:encryptionHex(salt),iv:encryptionHex(iv),manifestSha256,ciphertextLength:ciphertext.length,authenticationTag:encryptionHex(tag),ciphertext:bytesToBase64(ciphertext)};
-  return new Blob([JSON.stringify(container)],{type:'application/vnd.closed-loop.encrypted+json'});
+
+// AES-GCM /1 permits at most (2^39 - 256) plaintext bits per message.
+// The native single-call fast path has a fixed app-owned buffer ceiling.
+const PROTECTED_NATIVE_BUFFER_BYTES=8*1024*1024;
+const MAX_GCM_MESSAGE_BYTES=2**36-32;
+const PROTECTED_CIPHER_CHUNK_BYTES=48*1024; // multiples of both a GCM block and a base64 triple
+function backupCipherBinary(bytes){
+  let value='';
+  for(let offset=0;offset<bytes.length;offset+=4096)value+=String.fromCharCode(...bytes.subarray(offset,offset+4096));
+  return value;
+}
+function backupCipherBytes(binary){
+  const bytes=new Uint8Array(binary.length);
+  for(let index=0;index<bytes.length;index++)bytes[index]=binary.charCodeAt(index);
+  return bytes;
+}
+function backupAuthenticationError(){
+  return storageError('The backup password is incorrect or the encrypted file has changed. The existing project is unchanged.','BACKUP_AUTHENTICATION_FAILED');
+}
+function startIncrementalBackupCipher(key,iv,aad,tag){
+  const provider=backupCipherProvider(),decrypt=tag!==undefined;
+  const cipher=decrypt?provider.cipher.createDecipher('AES-GCM',backupCipherBinary(key)):provider.cipher.createCipher('AES-GCM',backupCipherBinary(key));
+  cipher.start({iv:backupCipherBinary(iv),additionalData:backupCipherBinary(aad),tagLength:128,...(decrypt?{tag:backupCipherBinary(tag)}:{})});
+  return {
+    update(bytes){cipher.update(provider.util.createBuffer(backupCipherBinary(bytes)));return backupCipherBytes(cipher.output.getBytes());},
+    finish(){
+      if(!cipher.finish())throw backupAuthenticationError();
+      return {tail:backupCipherBytes(cipher.output.getBytes()),tag:decrypt?undefined:backupCipherBytes(cipher.mode.tag.getBytes())};
+    }
+  };
+}
+async function incrementalBackupEncryption(blob,passphrase,salt,iv,aad,progress){
+  const key=await backupKey(passphrase,salt,'incremental'),output=createBlobAccumulator();
+  try{
+    const cipher=startIncrementalBackupCipher(key,iv,aad);
+    // Nonfinal windows are aligned to AES blocks and base64 triples.
+    for(let offset=0;offset<blob.size;offset+=PROTECTED_CIPHER_CHUNK_BYTES){
+      const input=new Uint8Array(await hash.readWithDeadline(blob.slice(offset,offset+PROTECTED_CIPHER_CHUNK_BYTES).arrayBuffer(),'Reading backup bytes'));
+      let ciphertext;
+      try{ciphertext=cipher.update(input);}finally{input.fill(0);}
+      if(offset+PROTECTED_CIPHER_CHUNK_BYTES>=blob.size){
+        const final=cipher.finish(),last=new Uint8Array(ciphertext.length+final.tail.length);
+        last.set(ciphertext);last.set(final.tail,ciphertext.length);
+        output.push(new Blob([bytesToBase64(last)]));progress?.();
+        return {encoded:output.toBlob('text/plain'),tag:final.tag};
+      }
+      if(ciphertext.length!==PROTECTED_CIPHER_CHUNK_BYTES)throw storageError('Backup protection returned an incomplete window.','ENCRYPTED_PACKAGE_INVALID');
+      output.push(new Blob([bytesToBase64(ciphertext)]));progress?.();
+    }
+    const final=cipher.finish();
+    return {encoded:output.toBlob('text/plain'),tag:final.tag};
+  }finally{key.fill(0);}
+}
+async function nativeBackupEncryption(blob,passphrase,salt,iv,aad,progress){
+  const key=await backupKey(passphrase,salt,'encrypt'),bytes=new Uint8Array(await hash.readWithDeadline(blob.arrayBuffer(),'Reading backup bytes'));
+  let result;
+  try{result=new Uint8Array(await hash.readWithDeadline(encryptionCrypto().subtle.encrypt({name:'AES-GCM',iv,additionalData:aad,tagLength:128},key,bytes),'Protecting backup bytes'));}finally{bytes.fill(0);}
+  const output=createBlobAccumulator();
+  for(let offset=0;offset<blob.size;offset+=PROTECTED_CIPHER_CHUNK_BYTES){
+    output.push(new Blob([bytesToBase64(result.subarray(offset,Math.min(offset+PROTECTED_CIPHER_CHUNK_BYTES,blob.size)))]));progress?.();
+  }
+  return {encoded:output.toBlob('text/plain'),tag:result.slice(blob.size)};
+}
+
+const EXPORT_NONCE_PREFIX='encryptedExportNonce:',EXPORT_TICKET_PREFIX='encryptedExportTicket:',EXPORT_TICKET_COUNT=3;
+function randomExportNonce(){
+  const api=encryptionCrypto();
+  return {salt:api.getRandomValues(new Uint8Array(16)),iv:api.getRandomValues(new Uint8Array(12))};
+}
+function exportTicketKeys(store){
+  return request(store.getAllKeys(IDBKeyRange.bound(EXPORT_TICKET_PREFIX,'encryptedExportTicket;',false,true),EXPORT_TICKET_COUNT));
+}
+async function writeExportNonce(store,nonce,ticket=false){
+  const salt=encryptionHex(nonce.salt),iv=encryptionHex(nonce.iv),suffix=salt+':'+iv;
+  const key=EXPORT_NONCE_PREFIX+suffix,ticketKey=EXPORT_TICKET_PREFIX+suffix;
+  if(await request(store.get(key)))throw storageError('Secure backup randomness was repeated. Retry with a working cryptography provider.','BACKUP_NONCE_REUSE');
+  const value={profile:ENCRYPTED_EXPORT_PROFILE.schema,createdAt:now()};
+  if(ticket)value.ticketKey=ticketKey;
+  store.put({key,value});
+  if(ticket)store.put({key:ticketKey,value:{profile:value.profile,salt,iv}});
+}
+// Prepay the permanent reservation while the origin is writable. A failed
+// replenishment leaves both the existing tickets and an ordinary export usable.
+async function replenishExportTickets(){
+  let tx;
+  try{
+    tx=await openTransaction(META,'readwrite');
+    const store=tx.objectStore(META),tickets=await exportTicketKeys(store);
+    for(let count=tickets.length;count<EXPORT_TICKET_COUNT;count++)await writeExportNonce(store,randomExportNonce(),true);
+    await complete(tx);
+  }catch{try{tx?.abort();}catch{}}
+}
+async function consumeExportTicket(quotaError){
+  const tx=await openTransaction(META,'readwrite'),store=tx.objectStore(META);
+  try{
+    const [ticketKey]=await exportTicketKeys(store);
+    if(!ticketKey)throw quotaError;
+    const ticket=await request(store.get(ticketKey)),value=ticket?.value;
+    if(ticket?.key!==ticketKey||value?.profile!==ENCRYPTED_EXPORT_PROFILE.schema||
+        typeof value.salt!=='string'||!/^[a-f0-9]{32}$/.test(value.salt)||
+        typeof value.iv!=='string'||!/^[a-f0-9]{24}$/.test(value.iv)||
+        ticketKey!==EXPORT_TICKET_PREFIX+value.salt+':'+value.iv)throw invalidExportTicket();
+    const markerKey=EXPORT_NONCE_PREFIX+value.salt+':'+value.iv,marker=await request(store.get(markerKey));
+    if(marker?.key!==markerKey||marker.value?.ticketKey!==ticketKey||marker.value?.profile!==value.profile)throw invalidExportTicket();
+    fault('during-backup-protection');
+    store.delete(ticketKey);await complete(tx);
+    return {salt:encryptionBytes(value.salt,16),iv:encryptionBytes(value.iv,12)};
+  }catch(error){try{tx.abort();}catch{}throw error;}
+}
+function invalidExportTicket(){return storageError('The stored backup protection reservation could not be verified.','BACKUP_NONCE_RESERVATION_INVALID');}
+async function reserveExportNonce(){
+  const nonce=randomExportNonce();
+  let tx;
+  try{
+    tx=await openTransaction(META,'readwrite');
+    fault('during-backup-protection');
+    await writeExportNonce(tx.objectStore(META),nonce);
+    await complete(tx);
+  }catch(error){
+    try{tx?.abort();}catch{}
+    if(!isStoreFullError(error))throw error;
+    return consumeExportTicket(error);
+  }
+  await replenishExportTickets();
+  return nonce;
+}
+async function encryptedPackage(blob,manifestSha256,passphrase,reportBackupProgress=null){
+  if(blob.size>MAX_GCM_MESSAGE_BYTES)throw storageError('The compressed backup exceeds the AES-GCM /1 message size.','ENCRYPTED_PACKAGE_INVALID');
+  if(typeof passphrase!=='string'||!passphrase.length)throw storageError('Enter the backup password to continue.','BACKUP_PASSPHRASE_REQUIRED');
+  const aad=encryptionBytes(manifestSha256,32),{salt,iv}=await reserveExportNonce();
+  const encrypt=blob.size>PROTECTED_NATIVE_BUFFER_BYTES?incrementalBackupEncryption:nativeBackupEncryption;
+  const {encoded,tag}=await encrypt(blob,passphrase,salt,iv,aad,reportBackupProgress);
+  const metadata={...ENCRYPTED_EXPORT_PROFILE,salt:encryptionHex(salt),iv:encryptionHex(iv),manifestSha256,ciphertextLength:blob.size,authenticationTag:encryptionHex(tag)};
+  return new Blob([JSON.stringify(metadata).slice(0,-1),',"ciphertext":"',encoded,'"}'],{type:'application/vnd.closed-loop.encrypted+json'});
 }
 async function isEncryptedPackage(blob){return /^\s*\{\s*"schema"\s*:\s*"closed-loop-encrypted-export\/1"/.test(await hash.readWithDeadline(blob.slice(0,160).text(),'Reading backup header'));}
 function validEncryptedBase64(value){
@@ -5369,35 +12084,100 @@ function validEncryptedBase64(value){
   for(let i=0;i<end;i++){const code=value.charCodeAt(i);if(!(code>=65&&code<=90||code>=97&&code<=122||code>=48&&code<=57||code===43||code===47))return false;}
   return true;
 }
-async function decryptPackage(blob,passphrase){
-  let container;try{container=JSON.parse(await hash.readWithDeadline(blob.text(),'Reading protected backup'));}catch(error){if(error?.code==='IO_READ_TIMEOUT')throw error;throw storageError('The encrypted backup is incomplete or invalid.','ENCRYPTED_PACKAGE_INVALID');}
+async function decryptPackage(blob,passphrase,reportBackupProgress=null){
+  const invalid=()=>storageError('The encrypted backup is incomplete or invalid.','ENCRYPTED_PACKAGE_INVALID');
+  // Every /1 file we write has a small ASCII metadata prefix followed by
+  // its unescaped base64 member. Slice those original immutable bytes in
+  // place. Other JSON spellings still use the full streaming parser.
+  const field=',"ciphertext":"',prefix=await hash.readWithDeadline(blob.slice(0,1024).text(),'Reading protected backup metadata');
+  const fieldStart=prefix.indexOf(field),dataStart=fieldStart+field.length;
+  let container,ciphertext;
+  if(fieldStart>0&&/^[ -~]+$/.test(prefix.slice(0,dataStart))){
+    try{container=JSON.parse(prefix.slice(0,fieldStart)+',"ciphertext":""}');}catch{}
+    if(Number.isSafeInteger(container?.ciphertextLength)&&container.ciphertextLength>=0
+      &&dataStart+4*Math.ceil(container.ciphertextLength/3)+2===blob.size
+      &&await hash.readWithDeadline(blob.slice(-2).text(),'Reading protected backup boundary')==='"}'){
+      ciphertext=blob.slice(dataStart,-2);
+    }
+  }
+  if(!ciphertext){
+    try{
+      const parsed=await readPackageJson(blob,{compressed:false,spoolArtifacts:false,spoolCiphertext:true,reportBackupProgress});
+      container=parsed.payload;ciphertext=parsed.fileContents.get(container)?.blob;
+    }catch(error){if(error?.code==='IO_READ_TIMEOUT')throw error;throw invalid();}
+  }
   const expected=[...Object.keys(ENCRYPTED_EXPORT_PROFILE),'salt','iv','manifestSha256','ciphertextLength','authenticationTag','ciphertext'];
-  if(Object.keys(container).length!==expected.length||Object.keys(container).some(key=>!expected.includes(key))||Object.entries(ENCRYPTED_EXPORT_PROFILE).some(([key,value])=>container[key]!==value))throw storageError('The encrypted backup uses unsupported or modified protection settings.','ENCRYPTED_PACKAGE_INVALID');
-  if(!validEncryptedBase64(container.ciphertext))throw storageError('Encrypted backup ciphertext is invalid.','ENCRYPTED_PACKAGE_INVALID');
-  const salt=encryptionBytes(container.salt,16),iv=encryptionBytes(container.iv,12),tag=encryptionBytes(container.authenticationTag,16),aad=encryptionBytes(container.manifestSha256,32),ciphertext=base64ToBytes(container.ciphertext);
-  if(!Number.isSafeInteger(container.ciphertextLength)||ciphertext.length!==container.ciphertextLength)throw storageError('The encrypted backup has missing or modified bytes.','ENCRYPTED_PACKAGE_INVALID');
-  const key=await backupKey(passphrase,salt,'decrypt'),combined=new Uint8Array(ciphertext.length+tag.length);combined.set(ciphertext);combined.set(tag,ciphertext.length);let plaintext;
-  try{plaintext=await hash.readWithDeadline(encryptionCrypto().subtle.decrypt({name:'AES-GCM',iv,additionalData:aad,tagLength:128},key,combined),'Verifying protected backup');}catch(error){if(error?.code==='IO_READ_TIMEOUT')throw error;throw storageError('The backup password is incorrect or the encrypted file has changed. The existing project is unchanged.','BACKUP_AUTHENTICATION_FAILED');}
-  const result=new Blob([plaintext],{type:'application/gzip'}),parsed=await readPackageJson(result);
-  if(hash.sha256Value(parsed.payload.packageManifest)!==container.manifestSha256)throw storageError('The decrypted backup does not match its protected manifest.','BACKUP_AUTHENTICATION_FAILED');
-  new Uint8Array(plaintext).fill(0);return result;
+  if(!container||typeof container!=='object'||Object.keys(container).length!==expected.length||Object.keys(container).some(key=>!expected.includes(key))||Object.entries(ENCRYPTED_EXPORT_PROFILE).some(([key,value])=>container[key]!==value))throw invalid();
+  const salt=encryptionBytes(container.salt,16),iv=encryptionBytes(container.iv,12),tag=encryptionBytes(container.authenticationTag,16),aad=encryptionBytes(container.manifestSha256,32);
+  const length=container.ciphertextLength;
+  if(!ciphertext||!Number.isSafeInteger(length)||length<0||ciphertext.size!==4*Math.ceil(length/3))throw invalid();
+  if(length>MAX_GCM_MESSAGE_BYTES)throw invalid();
+  async function* decodedCiphertext(){
+    let written=0;
+    for(let offset=0;offset<ciphertext.size;offset+=65536){
+      const text=await hash.readWithDeadline(ciphertext.slice(offset,offset+65536).text(),'Reading protected backup bytes');
+      if(!validEncryptedBase64(text)||offset+text.length<ciphertext.size&&text.endsWith('='))throw invalid();
+      const bytes=base64ToBytes(text);
+      if(written+bytes.length>length)throw invalid();
+      written+=bytes.length;yield bytes;reportBackupProgress?.();
+    }
+    if(written!==length)throw invalid();
+  }
+  if(length>PROTECTED_NATIVE_BUFFER_BYTES){
+    // Authenticate a private immutable Blob before retaining any plaintext.
+    // A second pass over that same Blob writes only authenticated bytes, and
+    // verifies the tag again before returning the completed package.
+    const key=await backupKey(passphrase,salt,'incremental'),output=createBlobAccumulator();
+    try{
+      for(const retain of [false,true]){
+        const cipher=startIncrementalBackupCipher(key,iv,aad,tag);
+        for await(const bytes of decodedCiphertext()){
+          const plain=cipher.update(bytes);
+          try{if(retain)output.push(new Blob([plain]));}finally{plain.fill(0);}
+        }
+        const {tail}=cipher.finish();
+        try{if(retain)output.push(new Blob([tail]));}finally{tail.fill(0);}
+      }
+      return {blob:output.toBlob('application/gzip'),manifestSha256:container.manifestSha256};
+    }finally{key.fill(0);}
+  }
+  let combined=new Uint8Array(length+tag.length);
+  let written=0;
+  for await(const bytes of decodedCiphertext()){combined.set(bytes,written);written+=bytes.length;}
+  combined.set(tag,written);
+  const key=await backupKey(passphrase,salt,'decrypt');let plaintext;
+  try{
+    const decrypting=encryptionCrypto().subtle.decrypt({name:'AES-GCM',iv,additionalData:aad,tagLength:128},key,combined);
+    combined=null;
+    plaintext=await hash.readWithDeadline(decrypting,'Verifying protected backup');
+  }catch(error){if(error?.code==='IO_READ_TIMEOUT')throw error;throw backupAuthenticationError();}
+  try{return {blob:new Blob([plaintext],{type:'application/gzip'}),manifestSha256:container.manifestSha256};}
+  finally{new Uint8Array(plaintext).fill(0);}
 }
-async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operationId=null,[COLD_HISTORY_VERIFICATION]:coldHistory=false}={}){
+// A write the browser refused because it has no room left to save: the
+// DOMException name (or the older Firefox name), its legacy code 22 as the
+// storage worker carries it, or that transport's message when the browser
+// gave no text of its own. Only the error itself is read, never its cause.
+function isStoreFullError(error){return Boolean(error)&&typeof error==='object'&&(error.name==='QuotaExceededError'||error.name==='NS_ERROR_DOM_QUOTA_REACHED'||error.code===22||/^QuotaExceededError\b/.test(String(error.message||'')));}
+// Exported files handed over although the browser refused their receipt.
+const unrecordedExports=new WeakSet();
+async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operationId=null,requireReceipt=false,[COLD_HISTORY_VERIFICATION]:coldHistory=false,[BACKUP_PROGRESS]:reportBackupProgress=null}={}){
   // Export runs in the store worker, which owns the History root proofs; the
   // page realm never holds them. Its queue orders export with this tab's writes.
+  if(useStoreWorker()&&requireReceipt)return requestStoreWorker('EXPORT_PACKAGE',[jobId,{passphrase,historyRecovery,requireReceipt:true}]);
   if(useStoreWorker())return requestStoreWorker('EXPORT_PACKAGE',[jobId,{passphrase,historyRecovery}]);
   // Tier 1: a retained entry this worker proved skips its decode only after
   // its bytes, parts, descriptor, primitives, natives and validators re-bind.
   const proofs=!historyRecovery&&!coldHistory?historyProofOperation():null;
-  const captured=await readExportSnapshot(jobId),{project,artifacts}=captured,recovery=captured.recovery?clone(captured.recovery):null,artifactEntries=[],fileContents=new WeakMap();assertPackageArtifactCustody(project,artifacts);
+  const captured=await readExportSnapshot(jobId),{project,artifacts}=captured,recovery=captured.recovery?{...captured.recovery}:null,artifactEntries=[],fileContents=new WeakMap();assertPackageArtifactCustody(project,artifacts);
   let requiresEncryption=historyRecovery||containsCredentialSecret(project)||artifacts.some(containsCredentialSecret)||Boolean(recovery?.activeViewOverride)&&containsCredentialSecret(recovery.activeViewOverride);
   const compatibilityObservations=[];
   // As in import, a root that a view reference names is kept once its own
   // entry has been verified, so that reference does not decode it again.
-  const classifiedProjectParts=new Map(),verifiedHistoryRoots=new Map((recovery?.entries||[]).filter(entry=>entry?.projectReference).map(entry=>[entry.projectReference.checkpointId,null])),verifiedHistoryParts=new Map();let previousHistoryRootId=null;
+  const classifiedProjectParts=new Map(),verifiedHistoryRoots=new Map((recovery?.entries||[]).filter(entry=>entry?.projectReference).map(entry=>[entry.projectReference.checkpointId,null])),verifiedHistoryParts=decodedHistoryPartCache();let previousHistoryRootId=null;
   if(recovery&&recovery.activeProjectSha256!==project.projectSha256)throw storageError('Project changed while assembling its backup. Retry from the current version.','STALE_PROJECT_REVISION');
   async function member(a){
-    const actualSize=a.blob.size,actualSha256=await hash.sha256Bytes(a.blob);
+    const actualSize=a.blob.size,actualSha256=await hash.sha256Bytes(a.blob,{onProgress:reportBackupProgress});
     if(actualSize!==Number(a.byteSize)||actualSha256!==String(a.sha256))throw storageError(`Stored file ${a.filename} failed export-time byte verification.`,'ARTIFACT_INTEGRITY_MISMATCH');
     const {blob,...metadata}=a,entry={...metadata,base64:''};artifactEntries.push(entry);fileContents.set(entry,{property:'base64',encoding:'base64',blob});
   }
@@ -5405,7 +12185,7 @@ async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operat
   await verifyOriginalSourceBindings(project,artifacts);
   if(recovery){
     validateRecoveryManifest(recovery);await verifyHistorySourceArchives(recovery);requiresEncryption=requiresEncryption||containsCredentialSecret(recovery.sourceArchives);
-    const exportedEntries=[];
+    const exportedEntries=[],entriesById=new Map(recovery.entries.map(entry=>[entry.id,entry]));
     for(const entry of recovery.entries){const saved=await metaGet(snapshotKey(jobId,entry.id));if(!saved?.blob||saved.sha256!==entry.sha256)throw storageError('A promised checkpoint is missing. Backup export did not complete.','HISTORY_VERSION_UNAVAILABLE');const bytePrimitive=proofs?checkpointBytePrimitives(saved.blob):null;await member({artifactId:'RECOVERY-SNAPSHOT-'+entry.id,jobId,filename:entry.id+'.checkpoint.gz',mediaType:'application/gzip',archiveKind:'RECOVERY_SNAPSHOT',checkpointId:entry.id,byteSize:entry.byteSize,sha256:entry.sha256,blob:saved.blob});
       const proven=proofs?await provenExportEntry(jobId,entry,saved,verifiedHistoryRoots,bytePrimitive,proofs,verifiedHistoryParts):null;
       const {payload:checkpoint}=proven||await readPackageJson(saved.blob,{spoolArtifacts:false});if(checkpoint.schema!==HISTORY_SCHEMA||checkpoint.id!==entry.id||checkpoint.jobId!==String(jobId)||checkpoint.projectSha256!==entry.projectSha256)throw storageError('A saved checkpoint does not match its recorded identity.','HISTORY_VERSION_MISMATCH');// A matching snapshot transport hash does not prove its declared work
@@ -5419,7 +12199,7 @@ async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operat
       // referenced root is kept as proven for the view references that follow.
       else if(proven){if(!entry.projectReference&&verifiedHistoryRoots.has(entry.id))verifiedHistoryRoots.set(entry.id,{snapshotSha256:entry.sha256,proven:true,projectSha256:proven.verifiedProjectSha256,workSha256:proven.verifiedWorkSha256});}
       else{
-      await readCheckpointBody(jobId,{...entry,blob:saved.blob},async id=>{const expected=recovery.entries.find(item=>item.id===id),stored=await metaGet(snapshotKey(jobId,id));return expected&&stored?.blob?{...expected,blob:stored.blob}:null;},verifiedHistoryRoots,false,sha=>metaGet(historyFileKey(jobId,sha)),verifiedHistoryParts);
+      await readCheckpointBody(jobId,{...entry,blob:saved.blob},async id=>{const expected=entriesById.get(id),stored=await metaGet(snapshotKey(jobId,id));return expected&&stored?.blob?{...expected,blob:stored.blob}:null;},verifiedHistoryRoots,false,sha=>metaGet(historyFileKey(jobId,sha)),verifiedHistoryParts);
       }
       // A proof carries the credential classification of these same bytes.
       if(proven)requiresEncryption=requiresEncryption||proven.credential;
@@ -5429,7 +12209,7 @@ async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operat
       // and its parts are retained files. Legacy entries are exported unchanged.
       const record=(({blob,...descriptor})=>descriptor)(saved),exported=Object.hasOwn(entry,'projectPartsSha256')?record:entry;
       if(exported!==entry){if(!historyDescriptorMatches(record,entry))throw storageError('Saved project content references differ from their retained manifest.','HISTORY_VERSION_MISMATCH');assertHistoryPartsRetained(recovery,record.projectParts);assertHistoryVersionProjectBytes(record);}
-      exportedEntries.push(exported);
+      exportedEntries.push(exported);reportBackupProgress?.();
       if(!equivalent(checkpoint.projectParts||null,exported.projectParts||null))throw storageError('Saved project content references differ from their retained manifest.','HISTORY_VERSION_MISMATCH');
       // Every value part and every segment is classified, exported as a
       // RECOVERY_BYTES member and credential-scanned once below.
@@ -5447,7 +12227,7 @@ async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operat
     if(classifiedProjectParts.size)throw storageError('Referenced saved project contents are missing. Backup export did not complete.','HISTORY_FILE_INTEGRITY_FAILED');
     // A validator, primitive or native a used proof relied on changed during
     // this export: its outcome is the cold export's, so redo it cold.
-    if(proofs&&!historyProofOperationCurrent(proofs))return exportPackage(jobId,{passphrase,historyRecovery,operationId,[COLD_HISTORY_VERIFICATION]:true});
+    if(proofs&&!historyProofOperationCurrent(proofs))return exportPackage(jobId,{passphrase,historyRecovery,operationId,requireReceipt,[BACKUP_PROGRESS]:reportBackupProgress,[COLD_HISTORY_VERIFICATION]:true});
     // The exported manifest is the complete legacy form; validate it whole.
     recovery.entries=exportedEntries;validateRecoveryManifest(recovery);
   }
@@ -5455,26 +12235,185 @@ async function exportPackage(jobId,{passphrase=null,historyRecovery=false,operat
   const exportedProject=canonicalProject(project),packageManifest={jobId,projectSha256:project.projectSha256,artifactCount:artifactEntries.length,artifacts:artifactEntries.map(a=>({artifactId:a.artifactId,filename:a.filename,mediaType:a.mediaType,byteSize:a.byteSize,sha256:a.sha256}))};
   if(requiresEncryption&&!passphrase)throw storageError(historyRecovery?'Enter a backup password to preserve the original History in a recovery backup.':'This backup includes credential material in the project or its saved History. Enter a backup password to protect it.','BACKUP_PASSPHRASE_REQUIRED');
   const body={schema:'closed-loop-project-package/1',projectSchema:project.schema,workflow:project.workflow,responseSchema:globalThis.closedLoopWorkflowSchema?.RESPONSE_SCHEMA,project:exportedProject,artifacts:artifactEntries,packageManifest,...(recovery?{recovery}:{}),exportedAt:now()};
-  const {blob:compressed,packageSha256}=await compressPackage(body,fileContents),exportRecord={jobId,packageSha256,projectRevision:project.revision,projectSha256:project.projectSha256,artifactManifestSha256:hash.sha256Value(packageManifest.artifacts),artifactCount:artifactEntries.length,historyCheckpointCount:recovery?.entries.length||0,at:now()};
-  const result=passphrase?await encryptedPackage(compressed,hash.sha256Value(packageManifest),passphrase):new Blob([compressed],{type:'application/gzip'});exportRecord.protectionProfile=passphrase?ENCRYPTED_EXPORT_PROFILE.schema:'UNENCRYPTED';
+  const {blob:compressed,packageSha256}=await compressPackage(body,fileContents,reportBackupProgress),exportRecord={jobId,packageSha256,projectRevision:project.revision,projectSha256:project.projectSha256,artifactManifestSha256:hash.sha256Value(packageManifest.artifacts),artifactCount:artifactEntries.length,historyCheckpointCount:recovery?.entries.length||0,at:now()};
+  const result=passphrase?await encryptedPackage(compressed,hash.sha256Value(packageManifest),passphrase,reportBackupProgress):new Blob([compressed],{type:'application/gzip'});exportRecord.protectionProfile=passphrase?ENCRYPTED_EXPORT_PROFILE.schema:'UNENCRYPTED';
   const tx=await openTransaction([PROJECTS,META],'readwrite'),finished=complete(tx);
-  try{const current=await projectRowWithOperations(tx,jobId),history=(await request(tx.objectStore(META).get(historyKey(jobId))))?.value||null;
+  // The stored project and History must still be the ones this file was built from.
+  const unchangedSince=async tx=>{const current=await projectRowWithOperations(tx,jobId),history=(await assertLegacyHistoryForJob(tx,jobId))?.value||null;
    if(current?.projectSha256!==project.projectSha256||Number(current?.revision)!==Number(project.revision)||Number(history?.generation||0)!==Number(captured.recovery?.generation||0))throw storageError('Project or History changed before its backup completed. Retry from the current version.','STALE_PROJECT_REVISION');
+  };
+  try{await unchangedSince(tx);
    tx.objectStore(META).put({key:'lastVerifiedExport',value:exportRecord,updatedAt:now()});tx.objectStore(META).put({key:'lastVerifiedExport:'+jobId,value:exportRecord,updatedAt:now()});recordWorkerCommit(tx,operationId,project,project.projectSha256);await finished;return result;
-  }catch(error){try{tx.abort();}catch{}await finished.catch(()=>{});throw error;}
+  }catch(error){try{tx.abort();}catch{}await finished.catch(()=>{});
+   // A browser with no room left to save still hands over the finished file once a
+   // read confirms the project and History are unchanged; its receipt is not written.
+   if(!isStoreFullError(error)||requireReceipt)throw error;
+   const check=await openTransaction([PROJECTS,META],'readonly'),checked=complete(check);
+   try{await unchangedSince(check);await checked;}catch(failure){try{check.abort();}catch{}await checked.catch(()=>{});throw failure;}
+   unrecordedExports.add(result);return result;
+  }
 
 }
+// Keep temporary Blob assembly references in bounded fanout levels. Native
+// Blob backing/flattening is host-owned; this does not bound that memory.
+function createBlobAccumulator(){
+  const BlobClass=Blob,sizeOf=Object.getOwnPropertyDescriptor(BlobClass.prototype,'size').get;
+  let levels=[],byteLength=0;
+  function push(blob){
+    const size=sizeOf.call(blob),next=byteLength+size;
+    if(!Number.isSafeInteger(size)||size<0||!Number.isSafeInteger(next))throw new RangeError('Blob byte length must remain a nonnegative safe integer.');
+    if(!size)return;
+    const prepared=levels.slice();let part=blob,level=0;
+    while(true){
+      const pieces=levels[level]?.slice()||[];prepared[level]=pieces;pieces.push(part);
+      if(pieces.length<128)break;
+      part=new BlobClass(pieces);prepared[level]=[];level++;
+    }
+    levels=prepared;byteLength=next;
+  }
+  function toBlob(type=''){
+    const pieces=[];
+    for(let level=levels.length-1;level>=0;level--)for(const part of levels[level])pieces.push(part);
+    return new BlobClass(pieces,{type});
+  }
+  return Object.freeze({push,toBlob,clear(){levels=[];byteLength=0;},get byteLength(){return byteLength;},get retainedPartCount(){return levels.reduce((total,parts)=>total+parts.length,0);},get levelCount(){return levels.length;}});
+}
+// Numeric atom conversion derives exactly from the independently reviewed
+// accumulator c28c3f68189cf896b8b9ff3886ffb3e6422b8bc1dc1fec181e05af66a62390bf.
+// It bounds retained coefficient text; exact counters remain O(log input length).
+const createPackageNumberAccumulator=(()=>{
+const nativeParse = JSON.parse;
+const PREFIX_DIGITS = 780;
+const RAW_FAST_PATH_UNITS = 1024;
+
+function createJsonNumberAccumulator() {
+  let state = 'start', negative = false, failed = false, finished = false;
+  let prefix = '', raw = '', rawRetained = true, tailNonzero = false;
+  let significantDigits = 0n, fractionalDigits = 0n;
+  let exponentNegative = false, exponentMagnitude = 0n;
+  let exponentLimit = 0n, exponentSaturated = false;
+
+  function invalid() {
+    failed = true;
+    throw new SyntaxError('Malformed JSON number.');
+  }
+  function active() {
+    if (failed || finished) throw new TypeError('JSON number accumulator is closed.');
+  }
+  function coefficientDigit(char, fractional) {
+    if (fractional) fractionalDigits++;
+    if (significantDigits !== 0n || char !== '0') {
+      significantDigits++;
+      if (prefix.length < PREFIX_DIGITS) prefix += char;
+      else if (char !== '0') tailNonzero = true;
+    }
+  }
+  function beginExponent() {
+    // The coefficient is now complete. Bound the exponent only relative to its
+    // EXACT opposite offset; independently clamping the two loses cancellation.
+    const offset = significantDigits === 0n ? 0n : significantDigits - fractionalDigits - 1n;
+    exponentLimit = (offset < 0n ? -offset : offset) + 1024n;
+    state = 'exponentStart';
+  }
+  function exponentDigit(char) {
+    if (!exponentSaturated) {
+      const next = exponentMagnitude * 10n + BigInt(char);
+      if (next > exponentLimit) {
+        exponentMagnitude = exponentLimit + 1n;
+        exponentSaturated = true;
+      } else exponentMagnitude = next;
+    }
+  }
+  function push(text) {
+    active();
+    if (typeof text !== 'string') { failed = true; throw new TypeError('JSON number input must be a string.'); }
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i], digit = char >= '0' && char <= '9';
+      if (rawRetained) {
+        if (raw.length < RAW_FAST_PATH_UNITS) raw += char;
+        else { raw = ''; rawRetained = false; }
+      }
+      switch (state) {
+        case 'start':
+          if (char === '-') { negative = true; state = 'sign'; break; }
+          if (!digit) invalid();
+          coefficientDigit(char, false); state = char === '0' ? 'zero' : 'integer'; break;
+        case 'sign':
+          if (!digit) invalid();
+          coefficientDigit(char, false); state = char === '0' ? 'zero' : 'integer'; break;
+        case 'zero':
+          if (char === '.') { state = 'fractionStart'; break; }
+          if (char === 'e' || char === 'E') { beginExponent(); break; }
+          invalid(); break;
+        case 'integer':
+          if (digit) { coefficientDigit(char, false); break; }
+          if (char === '.') { state = 'fractionStart'; break; }
+          if (char === 'e' || char === 'E') { beginExponent(); break; }
+          invalid(); break;
+        case 'fractionStart':
+          if (!digit) invalid();
+          coefficientDigit(char, true); state = 'fraction'; break;
+        case 'fraction':
+          if (digit) { coefficientDigit(char, true); break; }
+          if (char === 'e' || char === 'E') { beginExponent(); break; }
+          invalid(); break;
+        case 'exponentStart':
+          if (char === '+' || char === '-') { exponentNegative = char === '-'; state = 'exponentSign'; break; }
+          if (!digit) invalid();
+          exponentDigit(char); state = 'exponent'; break;
+        case 'exponentSign':
+          if (!digit) invalid();
+          exponentDigit(char); state = 'exponent'; break;
+        case 'exponent':
+          if (!digit) invalid();
+          exponentDigit(char); break;
+        default: invalid();
+      }
+    }
+  }
+  function finish() {
+    active();
+    if (!['zero', 'integer', 'fraction', 'exponent'].includes(state)) invalid();
+    finished = true;
+    // Exact native spelling for all short inputs, including -0 and overflow.
+    if (rawRetained) return nativeParse(raw);
+    const sign = negative ? '-' : '';
+    if (significantDigits === 0n) return nativeParse(sign + '0');
+    const scientificExponent = significantDigits - fractionalDigits - 1n
+      + (exponentNegative ? -exponentMagnitude : exponentMagnitude);
+    // Every discarded character has already passed the complete JSON grammar.
+    if (scientificExponent >= 309n) return nativeParse(sign + '1e309');
+    if (scientificExponent <= -325n) return nativeParse(sign + '0');
+    // A marker beyond 780 significant digits preserves the side of every
+    // binary64 midpoint; never increment the prefix (which could create a tie).
+    const digits = prefix + (tailNonzero ? '1' : '');
+    const scale = scientificExponent - BigInt(digits.length - 1);
+    return nativeParse(sign + digits + 'e' + scale.toString());
+  }
+  function inspect() {
+    // Resource accounting, not heap measurement or a serialization interface.
+    return Object.freeze({state, closed: failed || finished, prefixUnits: prefix.length,
+      rawUnits: raw.length, rawRetained, tailNonzero, exponentSaturated,
+      significantCounterDigits: significantDigits.toString().length,
+      fractionCounterDigits: fractionalDigits.toString().length,
+      exponentCounterDigits: exponentMagnitude.toString().length});
+  }
+  return Object.freeze({push, finish, inspect});
+}
+
+return createJsonNumberAccumulator;
+})();
 // Decode the unchanged JSON package without retaining its complete expanded
 // text. The project remains a finite-memory object; artifact strings are
 // temporary Blobs whose exact decoded spelling is used by the canonical hash.
-async function readPackageJson(blob,{compressed=true,spoolArtifacts=true,capturePackageExtensions=false}={}){
-  const fileContents=new WeakMap(),stack=[],projectSourceParts=[];let root,hasRoot=false,kind=null,atom='',raw='',pieces=[],spooled=false,escape=false,unicode=0,lastYield=Date.now(),projectSourceDepth=null,projectSourceStart=null,projectSourceBlob=null;
+async function readPackageJson(blob,{compressed=true,spoolArtifacts=true,capturePackageExtensions=false,spoolCiphertext=false,reportBackupProgress=null}={}){
+  const fileContents=new WeakMap(),stack=[],projectSourceParts=createBlobAccumulator();let root,hasRoot=false,kind=null,atom='',numberAtom=null,raw='',pieces=[],blobPieces=null,spooled=false,escape=false,unicode=0,lastYield=Date.now(),projectSourceDepth=null,projectSourceStart=null,projectSourceBlob=null;
   const packageMembers=[],rootMemberCounts=new Map();let packageCapture=null;
   const packageKeys=globalThis.closedLoopWorkflowSchema.ORIGINAL_PACKAGE_EXTENSION_SOURCE_CONTRACT.rootKeys;
   function finishPackageMember(text,end){
     if(!packageCapture||stack.length!==1||stack[0].state!=='commaOrEnd')return;
     packageCapture.parts.push(new Blob([text.slice(packageCapture.start,end)]));
-    packageMembers.push({key:packageCapture.key,occurrence:packageCapture.occurrence,hasUnknown:packageCapture.hasUnknown===true,payload:stack[0].value[packageCapture.key],blob:new Blob(packageCapture.parts,{type:'application/octet-stream'})});packageCapture=null;
+    packageMembers.push({key:packageCapture.key,occurrence:packageCapture.occurrence,hasUnknown:packageCapture.hasUnknown===true,payload:stack[0].value[packageCapture.key],blob:packageCapture.parts.toBlob('application/octet-stream')});packageCapture=null;
   }
   const fail=()=>{throw new SyntaxError('Malformed project package JSON.');};
   const frame=()=>stack.at(-1);
@@ -5484,10 +12423,10 @@ async function readPackageJson(blob,{compressed=true,spoolArtifacts=true,capture
     if(parent.type==='object'&&(parent.state==='key'||parent.state==='keyOrEnd')){if(typeof item!=='string')fail();parent.key=item;parent.state='colon';if(capturePackageExtensions&&stack.length===1){const occurrence=rootMemberCounts.get(item)||0;rootMemberCounts.set(item,occurrence+1);if(item==='packageManifest'||!packageKeys.includes(item)){packageCapture.key=item;packageCapture.occurrence=occurrence;}else packageCapture=null;}if(capturePackageExtensions&&packageCapture?.key==='packageManifest'){const contract=globalThis.closedLoopWorkflowSchema.ORIGINAL_PACKAGE_EXTENSION_SOURCE_CONTRACT;if(parent.packageManifest&&!contract.manifestKeys.includes(item)||parent.manifestArtifact&&!contract.manifestArtifactKeys.includes(item))packageCapture.hasUnknown=true;}return;}
     if(!expectsValue())fail();
     if(parent.type==='array')parent.value.push(item);
-    else{Object.defineProperty(parent.value,parent.key,{value:item,enumerable:true,writable:true,configurable:true});if(parent.artifact&&parent.key==='base64'){if(source)fileContents.set(parent.value,source);else fileContents.delete(parent.value);}}
+    else{Object.defineProperty(parent.value,parent.key,{value:item,enumerable:true,writable:true,configurable:true});if(parent.artifact&&parent.key==='base64'||spoolCiphertext&&stack.length===1&&parent.key==='ciphertext'){if(source)fileContents.set(parent.value,source);else fileContents.delete(parent.value);}}
     parent.state='commaOrEnd';
   }
-  function flushString(){if(!raw)return;const text=JSON.parse('"'+raw+'"');raw='';if(spooled){if(/[^\x00-\x7f]/.test(text))throw new TypeError('Artifact base64 must contain ASCII characters.');pieces.push(new Blob([text]));}else pieces.push(text);}
+  function flushString(){if(!raw)return;const text=JSON.parse('"'+raw+'"');raw='';if(spooled){if(/[^\x00-\x7f]/.test(text))throw new TypeError('Artifact base64 must contain ASCII characters.');blobPieces.push(new Blob([text]));}else pieces.push(text);}
   function parseChunk(text){
     let start=kind==='string'?0:-1;if(projectSourceDepth!==null)projectSourceStart=0;if(packageCapture)packageCapture.start=0;
     const stringBoundary=/["\\\u0000-\u001f]/g;
@@ -5509,34 +12448,34 @@ async function readPackageJson(blob,{compressed=true,spoolArtifacts=true,capture
         else if(escape){if(!'"\\/bfnrtu'.includes(char))fail();if(char==='u')unicode=4;escape=false;}
         else if(char==='\\')escape=true;
         else if(char==='"'){
-          raw+=text.slice(start,i);flushString();const item=spooled?'':pieces.join(''),source=spooled?{property:'base64',encoding:'utf8',blob:new Blob(pieces)}:null;
-          kind=null;pieces=[];spooled=false;start=-1;value(item,source);finishPackageMember(text,i+1);continue;
+          raw+=text.slice(start,i);flushString();const item=spooled?'':pieces.join(''),source=spooled?{property:frame().key,encoding:'utf8',blob:blobPieces.toBlob()}:null;
+          kind=null;pieces=[];blobPieces=null;spooled=false;start=-1;value(item,source);finishPackageMember(text,i+1);continue;
         }else if(char<' ')fail();
         if(!escape&&!unicode&&raw.length+i-start+1>=16384){raw+=text.slice(start,i+1);flushString();start=i+1;}
         continue;
       }
       if(kind==='atom'){
-        if(!/[\s,\]}:]/.test(char)){atom+=char;continue;}
-        value(JSON.parse(atom));atom='';kind=null;finishPackageMember(text,i);i--;continue;
+        if(!/[\s,\]}:]/.test(char)){if(numberAtom)numberAtom.push(char);else{if(atom.length>=5)fail();atom+=char;}continue;}
+        value(numberAtom?numberAtom.finish():JSON.parse(atom));atom='';numberAtom=null;kind=null;finishPackageMember(text,i);i--;continue;
       }
       if(char===' '||char==='\t'||char==='\r'||char==='\n')continue;
       const parent=frame();
       if(char==='"'){
         if(!expectsValue()&&!(parent?.type==='object'&&['key','keyOrEnd'].includes(parent.state)))fail();
-        if(capturePackageExtensions&&stack.length===1&&parent?.type==='object'&&['key','keyOrEnd'].includes(parent.state))packageCapture={parts:[],start:i};
-        kind='string';raw='';pieces=[];escape=false;unicode=0;spooled=Boolean(parent?.artifact&&parent.key==='base64'&&parent.state==='value');start=i+1;continue;
+        if(capturePackageExtensions&&stack.length===1&&parent?.type==='object'&&['key','keyOrEnd'].includes(parent.state))packageCapture={parts:createBlobAccumulator(),start:i};
+        kind='string';raw='';pieces=[];escape=false;unicode=0;spooled=parent?.state==='value'&&(parent.artifact&&parent.key==='base64'||spoolCiphertext&&stack.length===1&&parent.key==='ciphertext');blobPieces=spooled?createBlobAccumulator():null;start=i+1;continue;
       }
       if(char==='{'||char==='['){
         if(!expectsValue())fail();const type=char==='{'?'object':'array',item=type==='object'?{}:[],artifact=type==='object'&&Boolean(parent?.artifactArray),artifactArray=spoolArtifacts&&type==='array'&&stack.length===1&&parent.type==='object'&&parent.key==='artifacts';
-        if(spoolArtifacts&&type==='object'&&stack.length===1&&parent.type==='object'&&parent.key==='project'){projectSourceParts.length=0;projectSourceDepth=stack.length+1;projectSourceStart=i;}
+        if(spoolArtifacts&&type==='object'&&stack.length===1&&parent.type==='object'&&parent.key==='project'){projectSourceParts.clear();projectSourceDepth=stack.length+1;projectSourceStart=i;}
         value(item);stack.push({type,value:item,state:type==='object'?'keyOrEnd':'valueOrEnd',artifact,artifactArray,packageManifest:capturePackageExtensions&&type==='object'&&stack.length===1&&parent?.key==='packageManifest',manifestArtifactArray:capturePackageExtensions&&type==='array'&&parent?.packageManifest&&parent.key==='artifacts',manifestArtifact:capturePackageExtensions&&type==='object'&&parent?.manifestArtifactArray});continue;
       }
       if(char==='}'||char===']'){
-        if(!parent||parent.type!==(char==='}'?'object':'array')||!['keyOrEnd','valueOrEnd','commaOrEnd'].includes(parent.state))fail();if(projectSourceDepth===stack.length){projectSourceParts.push(new Blob([text.slice(projectSourceStart,i+1)]));projectSourceBlob=new Blob(projectSourceParts,{type:'application/json'});projectSourceDepth=null;projectSourceStart=null;}stack.pop();finishPackageMember(text,i+1);continue;
+        if(!parent||parent.type!==(char==='}'?'object':'array')||!['keyOrEnd','valueOrEnd','commaOrEnd'].includes(parent.state))fail();if(projectSourceDepth===stack.length){projectSourceParts.push(new Blob([text.slice(projectSourceStart,i+1)]));projectSourceBlob=projectSourceParts.toBlob('application/json');projectSourceDepth=null;projectSourceStart=null;}stack.pop();finishPackageMember(text,i+1);continue;
       }
       if(char===','){if(parent?.state!=='commaOrEnd')fail();parent.state=parent.type==='object'?'key':'value';continue;}
       if(char===':'){if(parent?.type!=='object'||parent.state!=='colon')fail();parent.state='value';continue;}
-      if(!expectsValue()||!/[\-0-9tfn]/.test(char))fail();kind='atom';atom=char;
+      if(!expectsValue()||!/[\-0-9tfn]/.test(char))fail();kind='atom';atom='';numberAtom=/[\-0-9]/.test(char)?createPackageNumberAccumulator():null;if(numberAtom)numberAtom.push(char);else atom=char;
     }
     if(kind==='string')raw+=text.slice(start);if(projectSourceDepth!==null)projectSourceParts.push(new Blob([text.slice(projectSourceStart)]));if(packageCapture)packageCapture.parts.push(new Blob([text.slice(packageCapture.start)]));
   }
@@ -5547,8 +12486,8 @@ async function readPackageJson(blob,{compressed=true,spoolArtifacts=true,capture
   // or legacy checkpoint resumes the existing streaming parser at the exact
   // buffered prefix. Full backup packages always keep artifact strings spooled.
   const METADATA_PARSE_BYTE_LIMIT=8*1024*1024;
-  let metadataText=spoolArtifacts||capturePackageExtensions?null:[];
-  // Yield after about 48 ms of parsing, as the cooperative digests do.
+  let metadataText=spoolArtifacts||capturePackageExtensions||spoolCiphertext?null:[];
+  // Preserve this parser's existing 48 ms scheduling threshold.
   async function consume(text){parseChunk(text);if(Date.now()-lastYield>=48){await new Promise(resolve=>setTimeout(resolve,0));lastYield=Date.now();}}
   try{
     while(true){
@@ -5558,19 +12497,40 @@ async function readPackageJson(blob,{compressed=true,spoolArtifacts=true,capture
       for(let offset=0;offset<bytes.length;offset+=65536){
         const text=decoder.decode(bytes.subarray(offset,offset+65536),{stream:true});
         if(metadataText)metadataText.push(text);else await consume(text);
+        reportBackupProgress?.();
       }
     }
     const tail=decoder.decode();
     if(metadataText)return {payload:JSON.parse(metadataText.join('')+tail),fileContents,expandedBytes};
-    parseChunk(tail);if(kind==='atom'){value(JSON.parse(atom));kind=null;}if(kind||stack.length||!hasRoot)fail();return {payload:root,fileContents,expandedBytes,projectSourceBlob,packageMembers,rootMemberCounts};
+    parseChunk(tail);if(kind==='atom'){value(numberAtom?numberAtom.finish():JSON.parse(atom));numberAtom=null;atom='';kind=null;}if(kind||stack.length||!hasRoot)fail();return {payload:root,fileContents,expandedBytes,projectSourceBlob,packageMembers,rootMemberCounts};
   }catch(error){try{void reader.cancel(error).catch(()=>{});}catch{}throw error;}finally{reader.releaseLock();}
 }
-async function base64BlobToBlob(blob,mediaType){
-  const parts=[];let pending='';
-  for(let offset=0;offset<blob.size;offset+=65536){pending+=(await hash.readWithDeadline(blob.slice(offset,offset+65536).text(),'Reading recovered artifact')).replace(/[\t\n\f\r ]/g,'');const end=Math.max(0,Math.floor(pending.length/4)*4-4);if(end){const part=pending.slice(0,end);if(part.includes('='))throw new TypeError('Invalid base64 padding before the end of an artifact.');parts.push(base64ToBytes(part));pending=pending.slice(end);}}
-  parts.push(base64ToBytes(pending));return new Blob(parts,{type:mediaType||'application/octet-stream'});
+async function base64BlobToBlob(blob,mediaType,reportBackupProgress=null){
+  let stopped=false;
+  async function* decodedParts(){
+    let pending='';
+    for(let offset=0;offset<blob.size;offset+=65536){
+      const text=await hash.readWithDeadline(blob.slice(offset,offset+65536).text(),'Reading recovered artifact');
+      if(stopped)return;
+      pending+=text.replace(/[\t\n\f\r ]/g,'');
+      const end=Math.max(0,Math.floor(pending.length/4)*4-4);
+      if(end){const part=pending.slice(0,end);if(part.includes('='))throw new TypeError('Invalid base64 padding before the end of an artifact.');yield base64ToBytes(part);pending=pending.slice(end);reportBackupProgress?.();}
+    }
+    if(!stopped)yield base64ToBytes(pending);
+  }
+  // Hand off one decoded chunk at a time rather than retaining every typed
+  // array in this function. Response/Blob buffering belongs to the host and
+  // still requires native working-set measurement; this is not a heap bound.
+  const parts=decodedParts(),stream=new ReadableStream({
+    async pull(controller){try{const part=await parts.next();if(stopped)return;if(part.done)controller.close();else controller.enqueue(part.value);}catch(error){if(!stopped)controller.error(error);}},
+    cancel(){stopped=true;return parts.return();}
+  },{highWaterMark:0});
+  const result=await new Response(stream).blob();
+  // Retag immutable Blob bytes without reading them back. Some hosts return
+  // a private subclass from slice(), which cannot carry a native-byte proof.
+  return new Blob([result],{type:mediaType||'application/octet-stream'});
 }
-async function importPackage(blob,{operationId=null,passphrase=null,pendingBackupImport=null,[COLD_HISTORY_VERIFICATION]:coldHistory=false}={}){
+async function importPackage(blob,{operationId=null,passphrase=null,pendingBackupImport=null,[COLD_HISTORY_VERIFICATION]:coldHistory=false,[BACKUP_PROGRESS]:reportBackupProgress=null}={}){
   hash.assertPinnedUnicodeHost();const suppliedBlob=blob;
   // A pending intake is the original transport, including encryption. The
   // worker must verify that same slot before decrypting; passwords exist only
@@ -5581,7 +12541,7 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
     const {jobId,stagingId}=pendingBackupImport;
     stagedBackup=await readPendingBackupImport(jobId);
     if(!stagedBackup||stagedBackup.stagingId!==stagingId)throw staleBackupImportSelection();
-    if(!(blob instanceof Blob)||blob.size!==stagedBackup.byteSize||await hash.sha256Bytes(blob)!==stagedBackup.sha256)throw storageError('The import input differs from the saved backup selection. Choose the original file again.','BACKUP_IMPORT_STAGE_REHASH_MISMATCH');
+    if(!(blob instanceof Blob)||blob.size!==stagedBackup.byteSize||await hash.sha256Bytes(blob,{onProgress:reportBackupProgress})!==stagedBackup.sha256)throw storageError('The import input differs from the saved backup selection. Choose the original file again.','BACKUP_IMPORT_STAGE_REHASH_MISMATCH');
     blob=stagedBackup.blob;
   }
   if(useStoreWorker())return requestStoreWorker('IMPORT_PACKAGE',[blob,{passphrase}]);
@@ -5594,11 +12554,16 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
   // as cold, equal its proof's (Tier 1.5). A miss of any of them takes the
   // cold path.
   const proofs=coldHistory?null:historyProofOperation();
-  const protectedTransport=await isEncryptedPackage(blob);if(protectedTransport)blob=await decryptPackage(blob,passphrase);
+  const protectedTransport=await isEncryptedPackage(blob)?await decryptPackage(blob,passphrase,reportBackupProgress):null;
+  if(protectedTransport)blob=protectedTransport.blob;
   if(typeof DecompressionStream!=='function')throw storageError('DecompressionStream is required for complete package import.','DECOMPRESSION_STREAM_REQUIRED');
   const observedHeads=new Map((await listProjectSummaries()).map(p=>[projectIdentity(p),Number(p.revision||0)]));
-  const {payload,fileContents,projectSourceBlob,packageMembers,rootMemberCounts}=await readPackageJson(blob,{capturePackageExtensions:true}),{packageSha256,...body}=payload;
-  if(await hash.sha256Chunks(packageJsonChunks(body,fileContents))!==packageSha256)throw Object.assign(new Error('Project package hash mismatch.'),{existingProjectsUnchanged:true});
+  const {payload,fileContents,projectSourceBlob,packageMembers,rootMemberCounts}=await readPackageJson(blob,{capturePackageExtensions:true,reportBackupProgress}),{packageSha256,...body}=payload;
+  if(protectedTransport&&hash.sha256Value(body.packageManifest)!==protectedTransport.manifestSha256)throw storageError('The decrypted backup does not match its protected manifest.','BACKUP_AUTHENTICATION_FAILED');
+  async function* verifiedPackageChunks(){
+    for await(const chunk of packageJsonChunks(body,fileContents)){yield chunk;reportBackupProgress?.();}
+  }
+  if(await hash.sha256Chunks(verifiedPackageChunks())!==packageSha256)throw Object.assign(new Error('Project package hash mismatch.'),{existingProjectsUnchanged:true});
   if(body.schema!=='closed-loop-project-package/1')throw Object.assign(new Error('Unsupported project package schema.'),{existingProjectsUnchanged:true});
   const schemaApi=globalThis.closedLoopWorkflowSchema,project=body.project,id=projectIdentity(project);
   if(project?.schema!=='closed-loop-project/3'||project?.workflow!=='mobile-closed-loop/30'||Number(project?.stageCount)!==30||Object.keys(project?.stages||{}).length!==30)throw Object.assign(new Error('Imported project identity or stage count is invalid.'),{existingProjectsUnchanged:true});
@@ -5610,18 +12575,18 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
   // Validation recalculates a disposable copy and preserves the source bytes.
   const packageArtifacts=Array.isArray(body.artifacts)?body.artifacts:[],artifactIds=packageArtifacts.map(a=>String(a?.artifactId||''));if(artifactIds.some(x=>!x)||new Set(artifactIds).size!==artifactIds.length)throw Object.assign(new Error('Package artifacts contain a missing or duplicate artifact identity.'),{existingProjectsUnchanged:true});
   const verifiedArtifacts=[],verifiedByteDigests=new WeakMap(),verifiedSources=new WeakMap();
-  for(const a of packageArtifacts){if(a.jobId!==undefined&&String(a.jobId)!==id)throw Object.assign(new Error(`Artifact ${a.artifactId} belongs to a different JOB_ID than the package project.`),{existingProjectsUnchanged:true});const source=fileContents.get(a),artifactBlob=source?await base64BlobToBlob(source.blob,a.mediaType):base64ToBlob(a.base64,a.mediaType);fileContents.delete(a);if(artifactBlob.size!==Number(a.byteSize))throw Object.assign(new Error(`Artifact ${a.artifactId} byte size mismatch.`),{existingProjectsUnchanged:true});const digest=await historyBlobSha256(artifactBlob,verifiedByteDigests);if(digest!==a.sha256)throw Object.assign(new Error(`Artifact ${a.artifactId} hash mismatch.`),{existingProjectsUnchanged:true});const {base64,...metadata}=a;verifiedArtifacts.push({...clone(metadata),jobId:id,blob:artifactBlob});}
+  for(const a of packageArtifacts){if(a.jobId!==undefined&&String(a.jobId)!==id)throw Object.assign(new Error(`Artifact ${a.artifactId} belongs to a different JOB_ID than the package project.`),{existingProjectsUnchanged:true});const source=fileContents.get(a),artifactBlob=source?await base64BlobToBlob(source.blob,a.mediaType,reportBackupProgress):base64ToBlob(a.base64,a.mediaType);fileContents.delete(a);if(artifactBlob.size!==Number(a.byteSize))throw Object.assign(new Error(`Artifact ${a.artifactId} byte size mismatch.`),{existingProjectsUnchanged:true});const digest=await hash.sha256Bytes(artifactBlob,{onProgress:reportBackupProgress});verifiedByteDigests.set(artifactBlob,digest);if(digest!==a.sha256)throw Object.assign(new Error(`Artifact ${a.artifactId} hash mismatch.`),{existingProjectsUnchanged:true});const {base64,...metadata}=a;verifiedArtifacts.push({...clone(metadata),jobId:id,blob:artifactBlob});}
   const manifest=body.packageManifest||{},manifestArtifacts=Array.isArray(manifest.artifacts)?manifest.artifacts:[],manifestIds=manifestArtifacts.map(a=>String(a?.artifactId||''));if(manifestIds.some(x=>!x)||new Set(manifestIds).size!==manifestIds.length)throw Object.assign(new Error('Package manifest contains a missing or duplicate artifact identity.'),{existingProjectsUnchanged:true});if(manifest.jobId!==id||Number(manifest.artifactCount)!==verifiedArtifacts.length||manifestArtifacts.length!==verifiedArtifacts.length||manifest.projectSha256!==projectSha256(project))throw Object.assign(new Error('Package manifest does not reconcile with the embedded project and artifacts.'),{existingProjectsUnchanged:true});
   const manifestById=new Map(manifestArtifacts.map(a=>[String(a.artifactId),a]));for(const a of verifiedArtifacts){const m=manifestById.get(String(a.artifactId));if(!m||m.sha256!==a.sha256||Number(m.byteSize)!==Number(a.byteSize)||m.filename!==a.filename||String(m.mediaType||'')!==String(a.mediaType||''))throw Object.assign(new Error(`Package manifest mismatch for artifact ${a.artifactId}.`),{existingProjectsUnchanged:true});}
   recoveryProjectionBounds.set(project,body.exportedAt);
   await hydrateLegacyRunPromptContexts(project,verifiedArtifacts.filter(a=>!a.archiveKind));
   try{withVerifiedRecoveryCustody(verifiedArtifacts,()=>assertRecoveryCompatibility(project));assertPackageArtifactCustody(project,verifiedArtifacts);}catch(error){throw Object.assign(error,{existingProjectsUnchanged:true});}
   if(verifiedArtifacts.some(a=>a.archiveKind&&!['RECOVERY_BYTES','RECOVERY_SNAPSHOT'].includes(a.archiveKind)))throw storageError('Unknown recovery archive member.','HISTORY_VERSION_MISMATCH');
-  const activeArtifacts=verifiedArtifacts.filter(a=>!a.archiveKind);await verifyOriginalSourceBindings(project,activeArtifacts,verifiedSources);const priorPhysical={},priorProject=await readProject(id,{[PHYSICAL_SOURCE_CAPTURE]:priorPhysical});
+  const activeArtifacts=verifiedArtifacts.filter(a=>!a.archiveKind);await verifyOriginalSourceBindings(project,activeArtifacts,verifiedSources,{[IMPORT_SOURCE_PREPARATION]:true});const priorPhysical={},priorProject=await readProject(id,{[PHYSICAL_SOURCE_CAPTURE]:priorPhysical});
   if(Number(priorProject?.revision||0)!==Number(observedHeads.get(id)||0))throw storageError('This project changed while the backup was being verified. Its newer work is preserved.','STALE_PROJECT_REVISION');
   let preparedPrior=null;
   // The prior's active checkpoint: proven, it is re-bound, not decoded again.
-  if(priorProject){try{preparedPrior=await prepareHistoryCommit(priorProject,priorProject,{[IMPORT_HISTORY_PROOFS]:proofs});}catch(error){
+  if(priorProject){try{preparedPrior=await prepareHistoryCommit(priorProject,priorProject,{baseState:await metaGet(historyKey(id)),[IMPORT_HISTORY_PROOFS]:proofs});}catch(error){
     if(!['PACKAGE_ARTIFACT_CUSTODY_MISMATCH','HISTORY_FILE_INTEGRITY_FAILED'].includes(error.code))throw error;
     // Restoring verified bytes must remain possible when the active file copy
     // is damaged. Use the already-retained matching complete version; never
@@ -5633,19 +12598,25 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
   const localState=preparedPrior?.state||await metaGet(historyKey(id)),retainedView=localState?await prepareCurrentViewRetention(id,localState):null,merged=clone(retainedView?.state||localState||{schema:HISTORY_SCHEMA,jobId:id,generation:0,activeId:null,activeProjectSha256:null,entries:[],sessions:{},files:{},compressedProjectBytes:0,retainedFileBytes:0,redo:[]}),importSnapshots=[],importFiles=[];let importedView=null,importedActive=null;
   if(body.recovery){
     const incoming=body.recovery;
-    if(incoming.schema!==HISTORY_SCHEMA||incoming.jobId!==id||!Array.isArray(incoming.entries)||!incoming.entries.some(e=>e.id===incoming.activeId)||new Set(incoming.entries.map(e=>e.id)).size!==incoming.entries.length)throw storageError('Backup History identity is invalid.','HISTORY_VERSION_MISMATCH');
+    const entriesById=new Map(Array.isArray(incoming.entries)?incoming.entries.map(entry=>[entry?.id,entry]):[]);
+    if(incoming.schema!==HISTORY_SCHEMA||incoming.jobId!==id||!Array.isArray(incoming.entries)||!entriesById.has(incoming.activeId)||entriesById.size!==incoming.entries.length)throw storageError('Backup History identity is invalid.','HISTORY_VERSION_MISMATCH');
     // A backup carries complete legacy entries only; the state form is local.
     if(incoming.entries.some(entry=>entry&&typeof entry==='object'&&Object.hasOwn(entry,'projectPartsSha256')))throw storageError('Backup History identity is invalid.','HISTORY_VERSION_MISMATCH');
-    validateRecoveryManifest(incoming);assertHistoryLimits(incoming);
+    validateRecoveryManifest(incoming);assertHistoryAccounting(incoming);
     if(incoming.compatibility&&!protectedTransport)throw storageError('History recovery backups require password protection.','BACKUP_PROTECTION_REQUIRED');
     const incomingObservations=[];
-    const archiveFiles=new Map(verifiedArtifacts.filter(a=>a.archiveKind==='RECOVERY_BYTES').map(a=>[a.sha256,a])),archiveSnapshots=new Map(),validatedRoots=new Map(incoming.entries.filter(entry=>entry.projectReference).map(entry=>[entry.projectReference.checkpointId,null])),verifiedParts=new Map(),validatedProjections=new Set();
-    for(const entry of incoming.entries){const archived=verifiedArtifacts.find(a=>a.archiveKind==='RECOVERY_SNAPSHOT'&&a.checkpointId===entry.id);if(archived)archiveSnapshots.set(entry.id,{...entry,blob:archived.blob});}
+    const archiveFiles=new Map(verifiedArtifacts.filter(a=>a.archiveKind==='RECOVERY_BYTES').map(a=>[a.sha256,a])),archiveSnapshots=new Map(),validatedRoots=new Map(incoming.entries.filter(entry=>entry.projectReference).map(entry=>[entry.projectReference.checkpointId,null])),verifiedParts=decodedHistoryPartCache(2),validatedProjections=new Set();
+    const archivedByCheckpoint=new Map(),mergedIndices=new Map(merged.entries.map((entry,index)=>[entry.id,index]));
+    for(const artifact of verifiedArtifacts){
+      if(artifact.archiveKind!=='RECOVERY_SNAPSHOT'||archivedByCheckpoint.has(artifact.checkpointId))continue;
+      const entry=entriesById.get(artifact.checkpointId);
+      if(entry){archivedByCheckpoint.set(entry.id,artifact);archiveSnapshots.set(entry.id,{...entry,blob:artifact.blob});}
+    }
     await verifyHistorySourceArchives(incoming,sha=>archiveFiles.get(sha),verifiedSources,verifiedByteDigests,checkpointId=>archiveSnapshots.get(checkpointId));
-    for(const [key,source]of Object.entries(incoming.sourceArchives||{})){const prior=merged.sourceArchives?.[key];if(prior&&hash.sha256Value(prior)!==hash.sha256Value(source))throw storageError('Original-source recovery metadata conflicts with retained evidence.','SOURCE_ARCHIVE_INTEGRITY_FAILED');merged.sourceArchives={...(merged.sourceArchives||{}),[key]:clone(source)};}
+    for(const [key,source]of Object.entries(incoming.sourceArchives||{})){const prior=merged.sourceArchives?.[key];if(prior&&hash.sha256Value(prior)!==hash.sha256Value(source))throw storageError('Original-source recovery metadata conflicts with retained evidence.','SOURCE_ARCHIVE_INTEGRITY_FAILED');(merged.sourceArchives??={})[key]=clone(source);}
     // Both representations were verified against the same exact source digest.
     // An existing local reference remains valid; all its snapshots are retained.
-    for(const [sha256,reference]of Object.entries(incoming.sourceArchiveReferences||{}))if(!merged.sourceArchiveReferences?.[sha256])merged.sourceArchiveReferences={...(merged.sourceArchiveReferences||{}),[sha256]:clone(reference)};
+    for(const [sha256,reference]of Object.entries(incoming.sourceArchiveReferences||{}))if(!merged.sourceArchiveReferences?.[sha256])(merged.sourceArchiveReferences??={})[sha256]=clone(reference);
     let previousRootId=null;const digestHolder={scope:null,attempted:false},provenRoots=new Map();importDigestHolders.set(verifiedParts,digestHolder);
     try{for(const entry of incoming.entries){
       const rootId=entry.projectReference?.checkpointId||entry.id;
@@ -5655,7 +12626,7 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
       if(previousRootId&&previousRootId!==rootId){const priorRoot=validatedRoots.get(previousRootId);if(priorRoot)delete priorRoot.project;provenRoots.delete(previousRootId);}
       if(previousRootId&&previousRootId!==rootId){if(digestHolder.scope)hash.disposeCanonicalDigestScope(digestHolder.scope);digestHolder.scope=null;digestHolder.attempted=false;}
       previousRootId=rootId;
-      const archived=verifiedArtifacts.find(a=>a.archiveKind==='RECOVERY_SNAPSHOT'&&a.checkpointId===entry.id);
+      const archived=archivedByCheckpoint.get(entry.id);
       if(!archived||archived.sha256!==entry.sha256||archived.byteSize!==entry.byteSize)throw storageError('A promised checkpoint is missing from the backup.','HISTORY_VERSION_UNAVAILABLE');
       const snapshot={...entry,blob:archived.blob};let decoded=null,proven=null;
       if(incoming.compatibility){
@@ -5685,13 +12656,14 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
       }
       if(decoded&&entry.id===incoming.activeId){importedActive=decoded;importedView=incoming.activeViewOverride||decoded.view;}
 
-      const existing=merged.entries.find(item=>item.id===entry.id);
+      const existing=merged.entries[mergedIndices.get(entry.id)];
       // The parts list's digest of the proof checks above stands in for this
       // cold check's own only under primitives and natives confirmed
       // unchanged in this turn (historyConflictPartsDigest).
       if(existing&&hash.sha256Value(historyStateForm(existing))!==hash.sha256Value(historyStateForm(entry,proofs?.partsDigests)))throw storageError('Backup History conflicts with a retained version.','IMMUTABLE_HISTORY_CONFLICT');
       if(entry.projectParts)proofs?.partsDigests.delete(entry.projectParts);
-      if(!existing){merged.entries.push(clone(entry));merged.compressedProjectBytes+=entry.byteSize;importSnapshots.push(snapshot);}
+      if(!existing){mergedIndices.set(entry.id,merged.entries.length);merged.entries.push(clone(entry));merged.compressedProjectBytes+=entry.byteSize;importSnapshots.push(snapshot);}
+      reportBackupProgress?.();
     }
     }finally{if(digestHolder.scope)hash.disposeCanonicalDigestScope(digestHolder.scope);importDigestHolders.delete(verifiedParts);}
     if(incoming.compatibility){
@@ -5700,22 +12672,22 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
      merged.compatibility={schema:globalThis.closedLoopWorkflowSchema.RECOVERY_COMPATIBILITY_CONTRACT.schema,observations:[...combined.values()]};
      // An observed version keeps the inline shape its descriptorSha256 binds;
      // the incoming entry equals the local state-form entry in state form.
-     for(const row of incomingObservations){const index=merged.entries.findIndex(item=>item.id===row.checkpointId);if(index>=0&&Object.hasOwn(merged.entries[index],'projectPartsSha256'))merged.entries[index]=clone(incoming.entries.find(item=>item.id===row.checkpointId));}
+     for(const row of incomingObservations){const index=mergedIndices.get(row.checkpointId);if(index!==undefined&&Object.hasOwn(merged.entries[index],'projectPartsSha256'))merged.entries[index]=clone(entriesById.get(row.checkpointId));}
     }
-    for(const entry of incoming.entries)if(entry.parentId&&!incoming.entries.some(parent=>parent.id===entry.parentId))throw storageError('Backup History has a missing parent checkpoint.','HISTORY_VERSION_MISMATCH');
+    for(const entry of incoming.entries)if(entry.parentId&&!entriesById.has(entry.parentId))throw storageError('Backup History has a missing parent checkpoint.','HISTORY_VERSION_MISMATCH');
     for(const [sha,info] of Object.entries(incoming.files)){
       const file=archiveFiles.get(sha);if(!file||file.byteSize!==info.byteSize)throw storageError('A retained file is missing from the backup.','HISTORY_FILE_INTEGRITY_FAILED');
       if(!merged.files[sha]){merged.files[sha]=clone(info);merged.retainedFileBytes+=info.byteSize;importFiles.push({sha256:sha,blob:file.blob});}
     }
     slimHistoryStateEntries(merged);
-    for(const [session,info] of Object.entries(incoming.sessions||{})){if(!incoming.entries.some(e=>e.id===info.checkpointId))throw storageError('Backup session start is unavailable.','HISTORY_VERSION_MISMATCH');if(merged.sessions[session]&&merged.sessions[session].checkpointId!==info.checkpointId)throw storageError('Backup session start conflicts with retained History.','IMMUTABLE_HISTORY_CONFLICT');merged.sessions[session]=clone(info);}
+    for(const [session,info] of Object.entries(incoming.sessions||{})){if(!entriesById.has(info.checkpointId))throw storageError('Backup session start is unavailable.','HISTORY_VERSION_MISMATCH');if(merged.sessions[session]&&merged.sessions[session].checkpointId!==info.checkpointId)throw storageError('Backup session start conflicts with retained History.','IMMUTABLE_HISTORY_CONFLICT');merged.sessions[session]=clone(info);}
     for(const [command,transfer] of Object.entries(incoming.transfers||{})){const prior=merged.transfers?.[command];if(prior&&prior.intentSha256!==transfer.intentSha256)throw storageError('Backup external-operation history conflicts with retained evidence.','EXTERNAL_OPERATION_CONFLICT');merged.transfers=merged.transfers||{};if(!prior||!['SUCCEEDED','FAILED'].includes(prior.result))merged.transfers[command]=clone(transfer);}
-    for(const [key,receipt] of Object.entries(incoming.commandReceipts||{})){const existing=merged.commandReceipts?.[key];if(existing&&hash.sha256Value(existing)!==hash.sha256Value(receipt))throw storageError('Backup command receipt conflicts with retained execution history.','IDEMPOTENCY_PAYLOAD_CONFLICT');merged.commandReceipts={...(merged.commandReceipts||{}),[key]:clone(receipt)};}
+    for(const [key,receipt] of Object.entries(incoming.commandReceipts||{})){const existing=merged.commandReceipts?.[key];if(existing&&hash.sha256Value(existing)!==hash.sha256Value(receipt))throw storageError('Backup command receipt conflicts with retained execution history.','IDEMPOTENCY_PAYLOAD_CONFLICT');Object.defineProperty(merged.commandReceipts??={},key,{value:clone(receipt),enumerable:true,configurable:true,writable:true});}
     merged.activeId=incoming.activeId;
   }else if(verifiedArtifacts.some(a=>a.archiveKind))throw storageError('Backup archive members have no governing History manifest.','HISTORY_VERSION_MISMATCH');
   let next=clone(project);next.revision=Math.max(Number(priorProject?.revision||0),Number(project.revision||0))+1;next.historyActivationId=crypto.randomUUID();delete next.projectSha256;
   if(!(projectSourceBlob instanceof Blob))throw storageError('The imported project source bytes are unavailable.','SOURCE_ARCHIVE_INTEGRITY_FAILED');
-  const packageSourceSha256=await hash.sha256Bytes(blob),extensionSources=await preparePackageExtensionSources(id,packageMembers,rootMemberCounts,packageSourceSha256,packageSha256);
+  const packageSourceSha256=await hash.sha256Bytes(blob,{onProgress:reportBackupProgress}),extensionSources=await preparePackageExtensionSources(id,packageMembers,rootMemberCounts,packageSourceSha256,packageSha256);
   // The package project's digests, computed once for the parsed payload of
   // its retained source, the recovery check, bindRestoredCandidates and an
   // incoming active version's work comparison in one synchronous span: one
@@ -5742,7 +12714,7 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
   const packagePayloadDigest=payload=>payload===project&&packageDigestPass()&&projectDigestCoversValue(project)?packageDigests.projectSha256:null;
   // The rest of retainProjectSource after its byte digest runs no await here:
   // this import's source rows are new and its source has no container.
-  const importSourceRows=[],projectSource={blob:projectSourceBlob,payload:project,sourceSha256:packageSourceSha256,sourceEncoding:'UTF-8',sourceLocation:{jsonPointer:'/project',containerEncoding:'gzip'},parserIdentity:'closed-loop-project-package-json-reader',parserVersion:'1'},projectSourceJobId=projectIdentity(next),projectSourceSha256=await hash.sha256Bytes(projectSourceBlob);
+  const importSourceRows=[],projectSource={blob:projectSourceBlob,payload:project,sourceSha256:packageSourceSha256,sourceEncoding:'UTF-8',sourceLocation:{jsonPointer:'/project',containerEncoding:'gzip'},parserIdentity:'closed-loop-project-package-json-reader',parserVersion:'1'},projectSourceJobId=projectIdentity(next),projectSourceSha256=await hash.sha256Bytes(projectSourceBlob,{onProgress:reportBackupProgress});
   const importSource=describeProjectSource(next,projectSource,importSourceRows,projectSourceIdentity(projectSourceJobId,projectSourceSha256,projectSource),null,{recordProject:false,payloadSha256:packagePayloadDigest});
   // Only the pass's value, which packageDigestPass re-confirms its natives for
   // at each call, is cached across the recovery check and bindRestoredCandidates.
@@ -5791,8 +12763,14 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
     // Equality is proved against the actual received bytes before sharing.
     // Different whitespace, escapes, number spelling, and unknown extension
     // bytes keep the original raw-archive path; parsing alone is insufficient.
-    const reconstructed=new Blob([...hash.canonicalChunks(sourceReferenceProject(importedActive.project,reference))]);
-    if(reconstructed.size===sourceRow.byteSize&&await hash.sha256Bytes(reconstructed)===sourceRow.sha256)sourceReference=reference;
+    const encoder=new TextEncoder();let reconstructedBytes=0;
+    function* reconstructedChunks(){
+      for(const text of hash.canonicalChunks(sourceReferenceProject(importedActive.project,reference))){
+        const bytes=encoder.encode(text);reconstructedBytes+=bytes.length;yield bytes;reportBackupProgress?.();
+      }
+    }
+    const reconstructedSha256=await hash.sha256Chunks(reconstructedChunks());
+    if(reconstructedBytes===sourceRow.byteSize&&reconstructedSha256===sourceRow.sha256)sourceReference=reference;
   }
   if(!prepared.state.files[sourceRow.sha256]&&!prepared.state.sourceArchiveReferences?.[sourceRow.sha256]){
     if(sourceReference)prepared.state.sourceArchiveReferences={...(prepared.state.sourceArchiveReferences||{}),[sourceRow.sha256]:sourceReference};
@@ -5803,12 +12781,12 @@ async function importPackage(blob,{operationId=null,passphrase=null,pendingBacku
     if(!prepared.state.files[source.sha256]){prepared.state.files[source.sha256]={byteSize:source.byteSize};prepared.state.retainedFileBytes+=source.byteSize;prepared.newFiles.push({sha256:source.sha256,blob:sourceBlob});}
     prepared.state.sourceArchives[hash.sha256Value(source)]=source;
   }
-  validateRecoveryManifest(prepared.state);assertHistoryLimits(prepared.state);
+  validateRecoveryManifest(prepared.state);assertHistoryAccounting(prepared.state);
   if(extensionSources.length)await verifyPackageExtensionArchives(prepared.state,async sha=>prepared.newFiles.find(file=>file.sha256===sha)||await metaGet(historyFileKey(id,sha)),verifiedByteDigests,packageSourceSha256+':'+packageSha256);
   // A validator, primitive or native a used proof relied on changed during
   // this import: its outcome is the cold import's, so redo it cold.
-  if(proofs&&!historyProofOperationCurrent(proofs))return importPackage(suppliedBlob,{operationId,passphrase,pendingBackupImport,[COLD_HISTORY_VERIFICATION]:true});
-  fault('before-import-transaction');const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),projects=tx.objectStore(PROJECTS),artifacts=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);
+  if(proofs&&!historyProofOperationCurrent(proofs))return importPackage(suppliedBlob,{operationId,passphrase,pendingBackupImport,[BACKUP_PROGRESS]:reportBackupProgress,[COLD_HISTORY_VERIFICATION]:true});
+  prepareHistoryPublication(prepared);fault('before-import-transaction');const tx=await openTransaction([PROJECTS,ARTIFACTS,META],'readwrite'),projects=tx.objectStore(PROJECTS),artifacts=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META);
   try{
     const prior=await projectRowWithOperations(tx,id,null,priorPhysical);if(Number(prior?.revision||0)!==Number(observedHeads.get(id)||0)||prior?.projectSha256!==priorProject?.projectSha256)throw storageError('Another tab changed this project during import.','STALE_PROJECT_REVISION');
     if(stagedBackup){const pending=await request(meta.get(backupImportStagingKey(stagedBackup.jobId)));if(!pending?.value||!sameBackupImportIdentity(pending.value,stagedBackup)||!(pending.value.blob instanceof Blob)||pending.value.blob.size!==stagedBackup.byteSize)throw staleBackupImportSelection();meta.delete(backupImportStagingKey(stagedBackup.jobId));}
@@ -6320,7 +13298,7 @@ function referencesStagedIdentity(value,identities){
 async function removeUnreferencedResponseStage(tx,{project,artifact,descriptor,receipt,expectedHistoryGeneration}){
  const ingestion=globalThis.closedLoopResponseIngestion;
  if(!project||!ingestion.stagedResponseCleanupStatus(project,descriptor).eligible)return false;
- const owner=String(artifact.jobId),meta=tx.objectStore(META),files=tx.objectStore(ARTIFACTS),current=await projectRowWithOperations(tx,owner),history=await request(meta.get(historyKey(owner)));
+ const owner=String(artifact.jobId),meta=tx.objectStore(META),files=tx.objectStore(ARTIFACTS),current=await projectRowWithOperations(tx,owner),history=await assertLegacyHistoryForJob(tx,owner);
  if(current?.projectSha256!==project.projectSha256||Number(history?.value?.generation||0)!==expectedHistoryGeneration)return false;
  const identities=new Set([artifact.artifactId,artifact.sha256,descriptor.stagingId]),receiptKey=responseStagingRecoveryKey(owner,artifact.artifactId),retiredKey=responseStagingRetiredKey(owner,descriptor.stagingId);
  // Absence is checked inside the deleting transaction. A current raw record,
@@ -6479,7 +13457,7 @@ async function stageResponseFile({jobId,stage,blob,rawFilename='response.json',m
   fault('during-artifact-blob-write');const tx=await openTransaction([ARTIFACTS,META],'readwrite'),artifacts=tx.objectStore(ARTIFACTS),meta=tx.objectStore(META),artifactId='RAW-'+stagingId;
   try{
     if(await request(artifacts.get(artifactId))||await request(meta.get(key)))throw storageError('Response staging identity is already in use.','RESPONSE_STAGE_IDENTITY_MISMATCH');
-    await storeArtifactRow(tx,{artifactId,jobId:owner,blob:record.blob,filename:originalName,mediaType:claimedType,byteSize,sha256,lineage:{stage:stageNumber,role:'RAW_RESPONSE_RECOVERY',stagedResponse:stagingIdentity},createdAt:record.createdAt});fault('during-response-staging-write');meta.put({key,value:await sharedByteRecord(tx,record),updatedAt:now()});await complete(tx);
+    artifacts.put(await sharedByteRecord(tx,{artifactId,jobId:owner,blob:record.blob,filename:originalName,mediaType:claimedType,byteSize,sha256,lineage:{stage:stageNumber,role:'RAW_RESPONSE_RECOVERY',stagedResponse:stagingIdentity},createdAt:record.createdAt},DEFER_RESPONSE_STAGING_BODY));fault('during-response-staging-write');meta.put({key,value:await sharedByteRecord(tx,record),updatedAt:now()});await complete(tx);
   }catch(error){try{tx.abort();}catch{}throw error;}
   const persistedArtifact=await getArtifact(artifactId);if(!persistedArtifact||persistedArtifact.jobId!==owner||persistedArtifact.byteSize!==byteSize||persistedArtifact.sha256!==sha256||persistedArtifact.blob?.size!==byteSize||await observedArtifactDigest(persistedArtifact)!==sha256)throw storageError('Staged response archive bytes failed read-back verification.','RESPONSE_STAGE_REHASH_MISMATCH');
   const stored=await metaGet(key);if(!stored?.blob)throw storageError('Staged response bytes were not persisted.','RESPONSE_STAGE_BYTES_MISSING');const verifyDigest=await hash.sha256Bytes(stored.blob);if(stored.blob.size!==byteSize||verifyDigest!==sha256){const tx=await openTransaction(META,'readwrite');tx.objectStore(META).delete(key);await complete(tx);throw storageError('Staged response bytes failed read-back verification.','RESPONSE_STAGE_REHASH_MISMATCH');}return {...stored,blob:undefined,storageKey:key};
@@ -6500,12 +13478,14 @@ function clearLegacy(storage=globalThis.localStorage){if(!storage)return;for(con
 
 const ready=(async()=>{hash.assertPinnedUnicodeHost();if(globalThis.indexedDB&&!STORE_WORKER){
  try{await migrateLegacy();globalThis.closedLoopLegacyMigrationError=null;}catch(error){globalThis.closedLoopLegacyMigrationError=String(error?.stack||error);console.error('Legacy migration failed without deleting the preserved legacy payload; application startup will continue.',error);}
- try{await recoverResponseStaging();globalThis.closedLoopStagingRecoveryError=null;}catch(error){globalThis.closedLoopStagingRecoveryError=String(error?.message||error);console.error('Response staging recovery could not finish. Preserved project and file data remain available.',error);}
+ try{await recoverResponseStaging();globalThis.closedLoopStagingRecoveryError=null;globalThis.closedLoopStagingRecoveryStoreFull=false;}catch(error){globalThis.closedLoopStagingRecoveryError=String(error?.message||error);globalThis.closedLoopStagingRecoveryStoreFull=isStoreFullError(error);console.error('Response staging recovery could not finish. Preserved project and file data remain available.',error);}
+ await replenishExportTickets();
  }return true;})();
-if(STORE_WORKER){let queue=Promise.resolve();globalThis.addEventListener('message',event=>{const message=event.data||{};queue=queue.then(async()=>{try{if(message.buildIdentity!==STORE_BUILD_ID||!message.operationId||!['WRITE_PROJECT','IMPORT_PACKAGE','SAVE_CHECKPOINT','EXPORT_PACKAGE','EXTRACT_INBOUND_ARCHIVE','COMMIT_NATIVE_PRODUCT_RESULTS'].includes(message.method)||ARCHIVE_PARSER_WORKER&&message.method!=='EXTRACT_INBOUND_ARCHIVE'||!Array.isArray(message.args))throw storageError('Invalid storage worker command or build identity.','INVALID_STORAGE_WORKER_REQUEST');message.args=unpackStorageWorkerValue(message.args,message.argumentStrings);await ready;globalThis.__closedLoopStorageFault=message.fault;
-  const result=message.method==='EXTRACT_INBOUND_ARCHIVE'?{archiveResult:await parseInboundArchive(message.args[0],message.args[1],message.args[2]?.intake===true?{intake:true}:{})}:message.method==='EXPORT_PACKAGE'?{packageBlob:await exportPackage(message.args[0],{...message.args[1],operationId:message.operationId})}:message.method==='SAVE_CHECKPOINT'?{checkpointId:await saveCheckpoint(message.args[0],{...message.args[1],operationId:message.operationId})}:{project:message.method==='COMMIT_NATIVE_PRODUCT_RESULTS'?await commitNativeProductResultsLocal(message.args[0],message.operationId):message.method==='WRITE_PROJECT'?await writeProject(message.args[0],{...message.args[1],operationId:message.operationId}):await importPackage(message.args[0],{...message.args[1],operationId:message.operationId})};
-  const packed=result.project?packStorageWorkerValue(result.project):null;globalThis.postMessage({operationId:message.operationId,buildIdentity:STORE_BUILD_ID,ok:true,...result,...(packed?{project:packed.value,...(packed.stringTable?{projectStrings:packed.stringTable}:{})}:{})});}catch(error){globalThis.postMessage({operationId:message.operationId,buildIdentity:STORE_BUILD_ID,ok:false,error:{code:error?.code||'STORAGE_OPERATION_FAILED',message:String(error?.message||error),...(error?.code==='MUTATION_CONFIRMATION_REQUIRED'&&error.impact?{impact:error.impact}:{}),...(Array.isArray(error?.issues)&&error.issues.every(issue=>typeof issue==='string')?{issues:[...error.issues]}:{}),...(typeof error?.existingProjectsUnchanged==='boolean'?{existingProjectsUnchanged:error.existingProjectsUnchanged}:{})}});}finally{delete globalThis.__closedLoopStorageFault;}}).catch(error=>{setTimeout(()=>{throw error;},0);});});}
-globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS,STORAGE_WORKER_TIMEOUT_MS,STORAGE_WORKER_HISTORY_TIMEOUT_MS,listQuarantinedProjects,exportQuarantinedProject,exportHistoryRecoveryEvidence,exportLegacyMigrationData,removeQuarantinedProject,ENCRYPTED_EXPORT_PROFILE,isEncryptedPackage,HISTORY_LIMITS,mutationImpact,rebaseHistoryView,assertRecoveryTransfer,historyList,listRecoverableProjects,readOriginalSourceArchive,readHistoryView,saveCheckpoint,beginHistorySession,restoreCheckpoint,persistPromptContextFiles,readPromptContextFile,archiveMigrationPayload,version:'closed-loop-project-store/2',DB_NAME,DB_VERSION,stores:Object.freeze({projects:PROJECTS,artifacts:ARTIFACTS,meta:META}),STORE_KEY,LEGACY_KEYS,clone,projectIdentity,projectSha256,validateProjectIntegrity,openDatabase,ready,readAll,readProject,refreshProjectProjection,listProjectSummaries,writeAll,writeProject,commitNativeProductResults,replaceProject,transact,removeProject,putArtifact,getArtifact,deleteArtifact,listArtifacts,artifactCustodyState,verifyProjectArtifacts,createExecutionPackage,prepareExecutionPackageReview,takeRetainedExecutionPackage,readAuthorizedHandoffMember,prepareCapabilityRequestReview,readAuthorizedCapabilityRequest,extractInboundArchive,exportPackage,importPackage,stageBackupImport,pendingBackupImportIdentity,readPendingBackupImport,recoverResponseStaging,listResponseStagingRecovery,stageResponseFile,readStagedResponseFile,removeStagedResponseFile,storageHealth,metaGet,metaPut,clearLegacy,createProject});
+if(STORE_WORKER){let queue=Promise.resolve();globalThis.addEventListener('message',event=>{const message=event.data||{};queue=queue.then(async()=>{let checkpointProgress=null;try{if(message.buildIdentity!==STORE_BUILD_ID||!message.operationId||!['WRITE_PROJECT','COPY_PROJECT','IMPORT_PACKAGE','SAVE_CHECKPOINT','EXPORT_PACKAGE','EXTRACT_INBOUND_ARCHIVE','COMMIT_NATIVE_PRODUCT_RESULTS'].includes(message.method)||ARCHIVE_PARSER_WORKER&&message.method!=='EXTRACT_INBOUND_ARCHIVE'||!Array.isArray(message.args))throw storageError('Invalid storage worker command or build identity.','INVALID_STORAGE_WORKER_REQUEST');message.args=unpackStorageWorkerValue(message.args,message.argumentStrings);await ready;globalThis.__closedLoopStorageFault=message.fault;if(message.method==='SAVE_CHECKPOINT')checkpointProgress=createCheckpointOperationProgress(message.operationId);
+  if(message.method==='EXPORT_PACKAGE'||message.method==='IMPORT_PACKAGE')checkpointProgress=createCheckpointOperationProgress(message.operationId,true);
+  const result=message.method==='EXTRACT_INBOUND_ARCHIVE'?{archiveResult:await parseInboundArchive(message.args[0],message.args[1],message.args[2]?.intake===true?{intake:true}:{})}:message.method==='EXPORT_PACKAGE'?await exportPackage(message.args[0],{...message.args[1],operationId:message.operationId,[BACKUP_PROGRESS]:checkpointProgress.advance}).then(packageBlob=>({packageBlob,exportRecorded:!unrecordedExports.has(packageBlob)})):message.method==='SAVE_CHECKPOINT'?{checkpointId:await saveCheckpoint(message.args[0],{...message.args[1],operationId:message.operationId,[CHECKPOINT_PROGRESS]:checkpointProgress})}:{project:message.method==='COMMIT_NATIVE_PRODUCT_RESULTS'?await commitNativeProductResultsLocal(message.args[0],message.operationId):message.method==='COPY_PROJECT'?await copyProjectWorkerCommand(message.args[0],message.operationId):message.method==='WRITE_PROJECT'?await writeProject(message.args[0],{...message.args[1],operationId:message.operationId}):await importPackage(message.args[0],{...message.args[1],operationId:message.operationId,[BACKUP_PROGRESS]:checkpointProgress.advance})};
+  checkpointProgress?.close();const packed=result.project?packStorageWorkerValue(result.project):null;globalThis.postMessage({operationId:message.operationId,buildIdentity:STORE_BUILD_ID,ok:true,...result,...(packed?{project:packed.value,...(packed.stringTable?{projectStrings:packed.stringTable}:{})}:{})});}catch(error){checkpointProgress?.close();globalThis.postMessage({operationId:message.operationId,buildIdentity:STORE_BUILD_ID,ok:false,error:{code:error?.code||'STORAGE_OPERATION_FAILED',message:String(error?.message||error),...(error?.code==='MUTATION_CONFIRMATION_REQUIRED'&&error.impact?{impact:error.impact}:{}),...(Array.isArray(error?.issues)&&error.issues.every(issue=>typeof issue==='string')?{issues:[...error.issues]}:{}),...(typeof error?.existingProjectsUnchanged==='boolean'?{existingProjectsUnchanged:error.existingProjectsUnchanged}:{})}});}finally{checkpointProgress?.close();delete globalThis.__closedLoopStorageFault;}}).catch(error=>{setTimeout(()=>{throw error;},0);});});}
+globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS,STORAGE_WORKER_TIMEOUT_MS,STORAGE_WORKER_HISTORY_TIMEOUT_MS,listQuarantinedProjects,exportQuarantinedProject,exportHistoryRecoveryEvidence,exportLegacyMigrationData,removeQuarantinedProject,ENCRYPTED_EXPORT_PROFILE,isEncryptedPackage,HISTORY_LIMITS,mutationImpact,rebaseHistoryView,assertRecoveryTransfer,historyList,readHistoryPage,streamHistoryEntryField,historyNavigationFacts,listRecoverableProjects,readOriginalSourceArchive,readHistoryView,saveCheckpoint,beginHistorySession,restoreCheckpoint,persistPromptContextFiles,readPromptContextFile,archiveMigrationPayload,version:'closed-loop-project-store/2',DB_NAME,DB_VERSION,stores:Object.freeze({projects:PROJECTS,artifacts:ARTIFACTS,meta:META}),STORE_KEY,LEGACY_KEYS,clone,projectIdentity,projectSha256,validateProjectIntegrity,openDatabase,ready,readAll,readProject,refreshProjectProjection,listProjectSummaries,writeAll,writeProject,commitNativeProductResults,replaceProject,transact,removeProject,putArtifact,getArtifact,streamArtifactBytes,deleteArtifact,listArtifacts,storedArtifactSummary,observedArtifactDigest,artifactCustodyState,verifyProjectArtifacts,createExecutionPackage,prepareExecutionPackageReview,takeRetainedExecutionPackage,readAuthorizedHandoffMember,prepareCapabilityRequestReview,readAuthorizedCapabilityRequest,extractInboundArchive,exportPackage,importPackage,stageBackupImport,pendingBackupImportIdentity,readPendingBackupImport,recoverResponseStaging,listResponseStagingRecovery,stageResponseFile,readStagedResponseFile,removeStagedResponseFile,storageHealth,metaGet,metaPut,clearLegacy,createProject,isStoreFullError,exportWasRecorded:blob=>!unrecordedExports.has(blob)});
 })();
 ;(()=>{
 'use strict';

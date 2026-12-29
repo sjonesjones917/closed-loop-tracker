@@ -1,13 +1,12 @@
 import {checkedVerifier} from './verify-conformance-regressions.mjs';
 import fs from 'node:fs';
-import crypto from 'node:crypto';
+import {verifyBytes} from './release/live.mjs';
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
 import {validateSite} from './verified-site.mjs';
 
 const base=process.env.PAGE_URL;
 if(!base)throw new Error('PAGE_URL is required');
-const canonicalOrigin='https://sjonesjones917.github.io';
+const canonicalOrigin='https://closed-loop-tracker.sjones-jones917.workers.dev';
 const canonicalBasePath='/closed-loop-tracker/';
 const deploymentUrl=new URL(base);
 if(deploymentUrl.origin!==canonicalOrigin)throw new Error(`Unexpected deployment origin: ${deploymentUrl.origin}`);
@@ -22,18 +21,7 @@ if(manifest.sourceCommit!==(process.env.GITHUB_SHA||'LOCAL_UNCOMMITTED')||String
 if(manifest.canonicalOrigin!==canonicalOrigin||manifest.canonicalHost!==deploymentUrl.host||manifest.canonicalBasePath!==canonicalBasePath)throw new Error('Built deployment manifest does not bind the canonical deployed origin.');
 if(manifest.noCrossOriginRedirect!==true||manifest.permittedRuntimeOrigin!=='SAME_ORIGIN_ONLY')throw new Error('Built deployment manifest does not close the runtime origin/redirect policy.');
 const deployed=[...manifest.runtimeResources.map(resource=>resource.path),'closed-loop-deployment-manifest.json'];
-const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
-for(const file of deployed){
-  const requestedUrl=new URL(`${file}?live=${Date.now()}-${Math.random()}`,deploymentUrl);
-  const response=await fetch(requestedUrl,{cache:'no-store'});
-  const finalUrl=new URL(response.url);
-  if(finalUrl.origin!==canonicalOrigin)throw new Error(`${file} redirected or resolved outside the canonical origin: ${finalUrl.origin}`);
-  if(finalUrl.pathname!==new URL(file,deploymentUrl).pathname)throw new Error(`${file} redirected or resolved to the wrong deployed path: ${finalUrl.pathname}`);
-  if(!response.ok)throw new Error(`${file} returned ${response.status}`);
-  const remote=Buffer.from(await response.arrayBuffer());
-  const local=fs.readFileSync(path.join(expectedDir,file));
-  if(!remote.equals(local))throw new Error(`${file} deployed bytes differ from verified source: local=${sha(local)} remote=${sha(remote)}`);
-}
+const proof=await verifyBytes({manifest,directory:expectedDir,base,env:process.env});
 
 const project=JSON.parse(fs.readFileSync(path.join(expectedDir,'TEST_PROJECT.json'),'utf8'));
 if(project.jobId!=='JOB-20260823144121'||project.title!=='Mobile Closed-Loop Agent Reliability Workbook')throw new Error('Retained project identity mismatch.');
@@ -57,7 +45,7 @@ console.log(JSON.stringify({
   liveSourceIdentity:true,
   canonicalOrigin,
   canonicalBasePath,
-  filesCompared:deployed.length,
+  ...proof,
   retainedJobId:project.jobId,
   currentStage:2,
   stage1:'COMPLETE',
@@ -67,8 +55,13 @@ console.log(JSON.stringify({
   testIrSchema:'closed-loop-test-spec/1',
   packageSchema:'closed-loop-verification-package/1',
   deploymentManifestSchema:manifest.schema,
-  deploymentManifestDigest:manifest.manifestDigest.digest,
+  verificationManifestDigest:manifest.manifestDigest.digest,
   buildIdentity:manifest.buildIdentity,
   deploymentResourceIdentityCoverage:1,
   oneApplication:true
 },null,2));
+
+if(process.env.GITHUB_OUTPUT && process.env.GITHUB_ACTIONS==='true'){
+  if(!/^[a-f0-9]{64}$/.test(proof.deploymentManifestDigest)||!/^[1-9]\d*$/.test(proof.deploymentRunId))throw new Error('Invalid verified identity');
+  fs.appendFileSync(process.env.GITHUB_OUTPUT,'manifest_digest='+proof.deploymentManifestDigest+'\ndeployment_run='+proof.deploymentRunId+'\n');
+}

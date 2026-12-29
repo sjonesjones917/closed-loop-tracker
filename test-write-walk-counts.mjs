@@ -14,7 +14,7 @@ import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 // private receipts and source copies compare by walking the current side only;
 // the operational write receipt, whose snapshot is copied again, walks both.
 export const WRITE_WALK_PINS=Object.freeze({
- canonicalWrite:Object.freeze({walks:26,copies:8,digestScopes:0}),
+ canonicalWrite:Object.freeze({walks:25,copies:7,digestScopes:0}),
  firstOperationalWrite:Object.freeze({walks:59,copies:12,digestScopes:0}),
  operationalWrite:Object.freeze({walks:57,copies:12,digestScopes:0})
 });
@@ -26,8 +26,8 @@ export const WRITE_WALK_PINS=Object.freeze({
 // copy and its walk), +4 walks and +1 copy per such write; checkpoint rows are
 // unchanged. This is ADDED work, not moved work: no checkpoint ever consumes
 // these roots, so the adapter realm never decodes them. Over this sequence the
-// worker realm makes 206 walks, 38 copies and 4 writeRootBytesVerified calls,
-// the adapter realm 194, 35 and 1. These pins count verifiedGraphNodes walks
+// worker realm makes 205 walks, 37 copies and 4 writeRootBytesVerified calls,
+// the adapter realm 193, 34 and 1. These pins count verifiedGraphNodes walks
 // and copies only; the first use's decode, digests and strict static check are
 // not in them. Measured (Node, this container, 2026-11-11): 2.27-2.49 s added
 // per such write on the s17 fixture (34 MB project: 12.4 s against 10.2-10.5 s
@@ -38,7 +38,7 @@ export const WRITE_WALK_PINS=Object.freeze({
 // 7.4 min more locally over the journey, at most 5.4 s per write. That cost is
 // flagged for owner review.
 export const WRITE_WALK_WORKER_PINS=Object.freeze({
- canonicalWrite:Object.freeze({walks:30,copies:9,digestScopes:0,rootBytesCalls:1}),
+ canonicalWrite:Object.freeze({walks:29,copies:8,digestScopes:0,rootBytesCalls:1}),
  firstOperationalWrite:Object.freeze({walks:63,copies:13,digestScopes:0,rootBytesCalls:1}),
  operationalWrite:Object.freeze({walks:61,copies:13,digestScopes:0,rootBytesCalls:1}),
  'viewCheckpoint:Project':Object.freeze({walks:28,copies:2,digestScopes:0,rootBytesCalls:1}),

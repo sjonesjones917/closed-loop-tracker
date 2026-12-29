@@ -36,20 +36,29 @@ const cases=[];
 // Choosing the already selected view does not leave it. Its current drafts and
 // pending review stay visible, while ordinary navigation still captures History.
 {
- const start=source.indexOf('async function navigateWithinVersion('),end=source.indexOf('function presentRestoredVersion(',start);
- assert(start>=0&&end>start,'NAVIGATION_OWNER_SOURCE_ORACLE');
+ const start=source.indexOf('async function navigateWithinVersion('),section=source.slice(start);
+ const end=section.search(/^(?:async )?function presentRestoredVersion\(/m);
+ assert(start>=0&&end>0,'NAVIGATION_OWNER_SOURCE_ORACLE');
  const r=createVerifierRuntime({});
+ createVerifierRuntime.loadScript(r,fs.readFileSync('hash.js','utf8'),{filename:'hash.js'});
  vm.runInContext(`
- let current={activeView:'Workflow',activeStage:30},draft='Exact unsaved performer observation',captures=0,renders=0,entries=0;
+ let current={job:{JOB_ID:'TEST'},revision:1,activeView:'Workflow',activeStage:30},draft='Exact unsaved performer observation',captures=0,arrivals=0,renders=0,entries=0;
  let handoffNavigationSequence=7,handoffReview={pending:true},replacementReview={pending:true};
  const views=['Overview','Workflow'],schema={STAGE_COUNT:30},historyState={activeId:'RETAINED-VIEW'};
- const captureCurrentView=async()=>{captures++;},captureView=()=>({drafts:{actor:{value:draft}}});
- const writeBrowserEntry=()=>{entries++;},render=()=>{renders++;draft='';},requestAnimationFrame=fn=>fn(),focusAfterAction=()=>{},$=()=>null,window={scrollTo(){}};
- ${source.slice(start,end)}
- globalThis.navigationDraftTest={navigate:navigateWithinVersion,state:()=>({draft,captures,renders,entries,handoffNavigationSequence,handoffReview,replacementReview,view:current.activeView,stage:current.activeStage})};`,r);
+ const captureView=()=>({drafts:{actor:{value:draft}},activeView:current.activeView,activeStage:current.activeStage});
+ const captureCurrentView=async({arrival}={})=>{
+  if(!arrival){captures++;return;}
+  arrivals++;Object.assign(arrival,{view:captureView(),checkpointId:'ARRIVAL'});
+ };
+ let pushed=null,savedViewSignature=null;
+ const displayedBrowserEntry=()=>({checkpointId:'RETAINED-VIEW'}),writeRetainedBrowserEntry=async(id,view)=>{entries++;pushed={id,view};return {entryId:'NEW-ENTRY'};};
+ const render=()=>{renders++;draft='';},requestAnimationFrame=fn=>fn(),focusAfterAction=()=>{},$=()=>null,window={scrollTo(){}};
+ ${section.slice(0,end)}
+ globalThis.navigationDraftTest={navigate:navigateWithinVersion,state:()=>({draft,captures,arrivals,pushed,renders,entries,handoffNavigationSequence,handoffReview,replacementReview,view:current.activeView,stage:current.activeStage})};`,r);
  const t=r.navigationDraftTest;await t.navigate({activeView:'Workflow',activeStage:30});const same=t.state();
  assert.equal(same.draft,'Exact unsaved performer observation','NOOP_NAVIGATION_DRAFT_ORACLE');assert.equal(same.captures,1);assert.equal(same.renders,0);assert.equal(same.entries,0);assert.equal(same.handoffNavigationSequence,7);assert(same.handoffReview?.pending&&same.replacementReview?.pending);
  await t.navigate({activeView:'Overview',activeStage:30});const changed=t.state();assert.equal(changed.captures,2);assert.equal(changed.renders,1);assert.equal(changed.entries,1);assert.equal(changed.view,'Overview');assert.equal(changed.handoffReview,null);assert.equal(changed.replacementReview,null);
+ assert.equal(same.arrivals,0);assert.equal(changed.arrivals,1);assert.equal(changed.pushed.id,'ARRIVAL');assert.equal(changed.pushed.view.activeView,'Overview');assert.equal(changed.pushed.view.drafts.actor.value,'');
  cases.push({caseId:'NOOP-NAVIGATION-PRESERVES-VISIBLE-DRAFT-AND-REVIEW',result:'PASS',ordinaryNavigationStillCapturesHistory:true});
 }
 if(process.argv.includes('--navigation-draft-only')){console.log(JSON.stringify({navigationDraftRetention:true,cases}));process.exit(0);}
@@ -558,9 +567,13 @@ for(const [actionType,primaryButton,stage]of [['SELECT_RESPONSE_JSON_FILE','Sele
  const activityNodes=new Map(['app','app-operation-status','operation-label','app-live-status','operation-error','storage-status','import-file','project-picker','import-project'].map(id=>['#'+id,{...node(id),value:'',hasAttribute(key){return key in this.attrs;},getBoundingClientRect(){return {top:0,bottom:24,left:0,right:180,width:180,height:24};}}]));
  const delivered=[],requests=[],pending=new Map();let sequence=0,selected;
  class Worker{
-  postMessage(message){requests.push(message);this.onmessage({data:{operationId:'UNRELATED',buildIdentity:message.buildIdentity,ok:true}});void r.store.importPackage(...message.args).then(project=>this.onmessage({data:{...message,ok:true,project}}),error=>this.onmessage({data:{...message,ok:false,error}}));}
+  postMessage(message){
+   requests.push(message);this.onmessage({data:{operationId:'UNRELATED',buildIdentity:message.buildIdentity,ok:true}});
+   this.onmessage({data:{operationId:message.operationId,buildIdentity:message.buildIdentity,backupProgress:{schema:'closed-loop-backup-progress/1',sequence:1}}});
+   void r.store.importPackage(...message.args).then(project=>this.onmessage({data:{...message,ok:true,project}}),error=>this.onmessage({data:{...message,ok:false,error}}));
+  }
  }
- const worker=new Worker();worker.onmessage=event=>{delivered.push(event.data);const request=pending.get(event.data.operationId);if(!request)return;pending.delete(event.data.operationId);event.data.ok?request.resolve(event.data.project):request.reject(event.data.error);};
+ const worker=new Worker();worker.onmessage=event=>{delivered.push(event.data);const request=pending.get(event.data.operationId);if(!request||Object.hasOwn(event.data,'backupProgress'))return;pending.delete(event.data.operationId);event.data.ok?request.resolve(event.data.project):request.reject(event.data.error);};
  class DataTransfer{constructor(){this.files=[];this.items={add:file=>{assert.ok(file instanceof File,'DELAYED_IMPORT_VALID_SELECTION_ORACLE: a browser file selection requires a File.');this.files.push(file);}};}}
  const facade={...r.store,importPackage:async(blob,options)=>{const staged=await r.store.readPendingBackupImport(p.job.JOB_ID);selected=staged?{...staged,filename:staged.rawFilename}:null;return new Promise((resolve,reject)=>{const operationId='IMPORT-'+(++sequence);pending.set(operationId,{resolve,reject});worker.postMessage({method:'IMPORT_PACKAGE',operationId,buildIdentity:'ACTIVITY-TEST',args:[blob,options]});});}};
  Object.assign(r.runtime,{File,DataTransfer,Worker,history:{state:null},document:{currentScript:null,querySelector:s=>activityNodes.get(s)||null,querySelectorAll:s=>s==='button,input,select,textarea'?[activityNodes.get('#import-file')]:[]},getComputedStyle:()=>({display:'block',visibility:'visible'}),requestAnimationFrame:fn=>setTimeout(fn,0),scrollX:0,scrollY:0,scrollTo(){},closedLoopProjectStore:facade,__activityProject:p});r.runtime.window=r.runtime;
@@ -572,7 +585,7 @@ for(const [actionType,primaryButton,stage]of [['SELECT_RESPONSE_JSON_FILE','Sele
   await vm.runInContext(setup,r.runtime);
   for(let i=0;i<200&&typeof r.runtime.__releaseActivityReply!=='function'&&!r.runtime.__activityDone;i++)await new Promise(resolve=>setTimeout(resolve,5));
   const observation={requests:requests.length,held:typeof r.runtime.__releaseActivityReply==='function',done:r.runtime.__activityDone,notice:activityNodes.get('#app-live-status').textContent};
-  if(requests.length)assert.ok(delivered.length===1&&delivered[0].operationId==='UNRELATED','DELAYED_IMPORT_CORRELATION_ORACLE: the delay must hold the selected import response and pass unrelated replies through.');
+  if(requests.length)assert.ok(delivered.length===2&&delivered[0].operationId==='UNRELATED'&&delivered[1].operationId===requests[0].operationId&&delivered[1].backupProgress?.sequence===1,'DELAYED_IMPORT_CORRELATION_ORACLE: the delay must hold the selected successful import response and pass unrelated replies and import progress through.');
   assert.ok(observation.requests===1&&observation.held&&!observation.done,'DELAYED_IMPORT_VALID_SELECTION_ORACLE: the browser loading case must reach one valid pending import through its actual file binding: '+JSON.stringify(observation));
   assert.ok(selected&&selected.filename&&selected.byteSize===r.runtime.__activityPackage.size,'DELAYED_IMPORT_VALID_SELECTION_ORACLE: the selected backup must retain its filename and exact bytes.');
   assert.equal(selected.sha256,await r.runtime.closedLoopHash.sha256Bytes(r.runtime.__activityPackage));
@@ -594,7 +607,7 @@ for(const [actionType,primaryButton,stage]of [['SELECT_RESPONSE_JSON_FILE','Sele
   assert.equal(activityNodes.get('#import-file').value,'','Completed import must clear the selected control.');
   assert.match(activityNodes.get('#app-live-status').textContent,/project package imported and reloaded/,'Import must explicitly report completion.');
   assert.equal(await r.store.pendingBackupImportIdentity(p.job.JOB_ID),null,'DELAYED_IMPORT_PENDING_CONSUMED_ORACLE');
-  assert.equal(delivered.filter(message=>message.operationId===requests[0].operationId).length,1,'DELAYED_IMPORT_RELEASE_ORACLE: a held import response must be delivered exactly once.');
+  assert.equal(delivered.filter(message=>message.operationId===requests[0].operationId&&message.ok===true).length,1,'DELAYED_IMPORT_RELEASE_ORACLE: a held import response must be delivered exactly once.');
   cases.push({caseId:'UI-DELAYED-IMPORT-BROWSER-SELECTION',result:'PASS',actualBrowser:false,requests:requests.length,selectedFilename:selected.filename,selectedByteSize:selected.byteSize,selectedSha256:selected.sha256,importReplies:1,unrelatedReplies:1,lateLayoutShiftRejected:true});
  }finally{r.runtime.__restoreActivityWorker?.();r.runtime.__releaseActivityReply?.();if(r.runtime.__activityImport)await r.runtime.__activityImport;}
 }

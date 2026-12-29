@@ -155,14 +155,8 @@ const RESTRICTED_CHECK='try{observedCustody(()=>assertRecoveryCompatibility(valu
 const FIRST_USE_OVERLAY_CARRY='    if(carried&&writeDerivationReproduced(derivation,saved.artifacts))mintHistoryPairProof(';
 const SOURCE_BINDINGS_CHECKED='assertPackageArtifactCustody(body.project,artifacts);await verifyOriginalSourceBindings(body.project,artifacts,verifiedSources);';
 const PAIR_SOURCE_BINDINGS_CHECKED='assertPackageArtifactCustody(decoded.project,artifacts);await verifyOriginalSourceBindings(decoded.project,artifacts);';
-// The measured watchdog (project-store.js HISTORY_WATCHDOG_MEASUREMENT),
-// re-derived here from its stated arithmetic at the declared History limits.
-export const HISTORY_WATCHDOG_PIN=Object.freeze({coldMsPerSnapshotMiB:3638,coldMsPerVersion:103,coldMsPerRestoredMiB:8834,transportMsPerFileMiB:129,hostedSlowdown:2,maxCompressedProjectMiB:512,maxCheckpoints:2048,maxRestoredProjectMiB:32768,maxRetainedFileMiB:1024});
-export const HISTORY_WATCHDOG_MS=Math.ceil(HISTORY_WATCHDOG_PIN.hostedSlowdown*(HISTORY_WATCHDOG_PIN.coldMsPerSnapshotMiB*HISTORY_WATCHDOG_PIN.maxCompressedProjectMiB+HISTORY_WATCHDOG_PIN.coldMsPerVersion*HISTORY_WATCHDOG_PIN.maxCheckpoints+HISTORY_WATCHDOG_PIN.coldMsPerRestoredMiB*HISTORY_WATCHDOG_PIN.maxRestoredProjectMiB+HISTORY_WATCHDOG_PIN.transportMsPerFileMiB*HISTORY_WATCHDOG_PIN.maxRetainedFileMiB));
-// The fully cold import rates measured on the production worker path for the
-// shapes the bound must cover (ms per declared restored MiB, and per version
-// for blank-project versions); the pinned rates cover each of them.
-export const HISTORY_WATCHDOG_MEASURED_SHAPES=Object.freeze({restoredMiB:Object.freeze({'real-store-v2':122,'long-strings':135,'text-records':417,'integers':1116,'closing-integers':1099,'small-objects':1646,'zeros':3026,'empty-arrays':5770,'empty-objects':8834}),perVersion:Object.freeze({'blank-project-versions':103,'view-references':7})});
+// Ten minutes without a completed unit of work triggers durable receipt recovery.
+export const HISTORY_WATCHDOG_MS=600000;
 const replaceOnce=(source,before,after,label)=>{assert.equal(source.split(before).length,2,'HISTORY_PROOF_ANCHOR_ORACLE '+label);return source.replace(before,after);};
 // The first of these anchors that the source holds, exactly once.
 const insertBeforeFirst=(source,anchors,insert,label)=>{const anchor=anchors.find(text=>source.includes(text));assert.ok(anchor,'HISTORY_PROOF_ANCHOR_ORACLE '+label);return replaceOnce(source,anchor,insert+anchor,label);};
@@ -200,8 +194,8 @@ export const HISTORY_PROOF_FAULTS=Object.freeze({
  'unproven-root-checkpoint-reference':fault(['export'],'HISTORY_PROOF_MINT_ORACLE',[['    if(HISTORY_ROOT_PROOFS)await proveCommittedReferences(jobId,prepared);\n    return checkpointId;','    return checkpointId;']]),
  'unproven-write-reference':fault(['export'],'HISTORY_PROOF_MINT_ORACLE',[['      if(HISTORY_ROOT_PROOFS)await proveCommittedReferences(projectIdentity(next),prepared.options.preparedHistory);\n','']]),
  // Mid-operation rechecks.
- 'drop-export-recheck':fault(['mid-operation'],'HISTORY_PROOF_MID_OPERATION_ORACLE',[['    if(proofs&&!historyProofOperationCurrent(proofs))return exportPackage(jobId,{passphrase,historyRecovery,operationId,[COLD_HISTORY_VERIFICATION]:true});','']]),
- 'drop-import-recheck':fault(['mid-operation'],'HISTORY_PROOF_MID_OPERATION_ORACLE',[['  if(proofs&&!historyProofOperationCurrent(proofs))return importPackage(suppliedBlob,{operationId,passphrase,pendingBackupImport,[COLD_HISTORY_VERIFICATION]:true});','']]),
+ 'drop-export-recheck':fault(['mid-operation'],'HISTORY_PROOF_MID_OPERATION_ORACLE',[['    if(proofs&&!historyProofOperationCurrent(proofs))return exportPackage(jobId,{passphrase,historyRecovery,operationId,requireReceipt,[BACKUP_PROGRESS]:reportBackupProgress,[COLD_HISTORY_VERIFICATION]:true});','']]),
+ 'drop-import-recheck':fault(['mid-operation'],'HISTORY_PROOF_MID_OPERATION_ORACLE',[['  if(proofs&&!historyProofOperationCurrent(proofs))return importPackage(suppliedBlob,{operationId,passphrase,pendingBackupImport,[BACKUP_PROGRESS]:reportBackupProgress,[COLD_HISTORY_VERIFICATION]:true});','']]),
  // Import Tier 2.
  'import-skip-facts-match':fault(['import'],'HISTORY_PROOF_IMPORT_EQUIVALENCE_ORACLE',[['if(!proof?.viewChecked||!historyProofInputsCurrent(proof)||!historyProofFactsMatch(proof,jobId,entry,operation)||','if(!proof?.viewChecked||!historyProofInputsCurrent(proof)||']]),
  'import-skip-artifact-rehash':fault(['import'],'HISTORY_PROOF_IMPORT_EQUIVALENCE_ORACLE',[['    for(let index=0;index<proof.artifactBytes.length;index+=2){const file=await readFile(','    for(let index=0;false;index+=2){const file=await readFile(']]),
@@ -525,7 +519,27 @@ async function smallFixture(b){
  for(const scrollY of [1,2])await store.saveCheckpoint(jobId,{expectedProjectRevision:p.revision,expectedStateSha256:p.projectSha256,view:page.copy({activeStage:1,activeView:'Workflow',drafts:{},scrollX:0,scrollY}),label:'Saved view'});
  return {jobId,project:p,initial};
 }
-const historyOf=(rows,jobId)=>rows.get('meta').get('recovery:'+jobId).value;
+const logicalHistory=(b,jobId)=>b.store.metaGet('recovery:'+jobId);
+function isPrivateHistoryPage(key,jobId){
+ const suffix=String(jobId).length+':'+jobId+':';
+ return key.startsWith('historyEntries:v1:'+suffix)||key.startsWith('historyIndex:v1:'+suffix);
+}
+// These faults target independently inconsistent fields of a legacy manifest.
+// Materialize its supported inline carrier without changing a descriptor,
+// snapshot, file, project, or the proof ledger from the real paged fixture.
+async function useLegacyFaultManifest(b,jobId){
+ const meta=b.rows.get('meta'),key='recovery:'+jobId,row=meta.get(key);
+ if(!row.historyPages)return;
+ const state=await logicalHistory(b,jobId),{historyPages,...legacy}=row;
+ for(const key of meta.keys())if(isPrivateHistoryPage(key,jobId))meta.delete(key);
+ meta.set(key,{...legacy,value:state});
+ assert.deepEqual(b.page.copy(await logicalHistory(b,jobId)),b.page.copy(state),'HISTORY_PROOF_FIXTURE_ORACLE: equivalent legacy fault manifest');
+}
+function historyOf(rows,jobId){
+ const row=rows.get('meta').get('recovery:'+jobId);
+ assert.ok(!row.historyPages&&Array.isArray(row.value.entries),'HISTORY_PROOF_FIXTURE_ORACLE: physical fault targets require an inline manifest');
+ return row.value;
+}
 const snapshotRow=(rows,jobId,id)=>rows.get('meta').get('recovery:'+jobId+':snapshot:'+id);
 const fileRow=(rows,jobId,sha256)=>rows.get('meta').get('recovery:'+jobId+':bytes:'+sha256);
 function corrupt(blob){return new Blob([new Uint8Array(blob.size).fill(0x58)],{type:blob.type});}
@@ -644,7 +658,7 @@ async function exportSection(context){
  for(const origin of faultMode?['write-checkpoint-flow']:['write-checkpoint-flow','after-export']){
   const b=browser(source),{jobId}=await fixture(b);
   if(origin==='after-export'){const first=await exportOutcome(b.store,jobId);assert.equal(first.ok,true,'HISTORY_PROOF_FIXTURE_ORACLE: the first export succeeds');}
-  const entries=historyOf(b.rows,jobId).entries,ledger=b.ledger();
+  const entries=(await logicalHistory(b,jobId)).entries,ledger=b.ledger();
   assert.equal(ledger.filter(proof=>proof.kind==='root').length,entries.filter(entry=>!entry.projectReference).length,'HISTORY_PROOF_MINT_ORACLE '+origin+': every root is proven, including the root superseded without a checkpoint');
   assert.equal(ledger.length,entries.length,'HISTORY_PROOF_MINT_ORACLE '+origin+': every version is proven, view references at their checkpoint commit');
   assertReferencesRooted(ledger,origin);
@@ -655,6 +669,7 @@ async function exportSection(context){
   assert.equal(hits.exportHits,entries.length,'HISTORY_PROOF_HIT_ORACLE '+origin+': every proven entry is a hit');
   assert.equal(hits.decodes,0,'HISTORY_PROOF_HIT_ORACLE '+origin+': no snapshot is decoded');
   emit('HISTORY-PROOF-HAPPY-'+origin,{entries:entries.length,proofs:ledger.length,exportHits:hits.exportHits,coldRoots:hits.coldRoots,decodes:hits.decodes,bytesEqualCold:true});
+  await useLegacyFaultManifest(b,jobId);
   for(const row of exportFaultCases(jobId)){
    const result=await compareExportFault(b,jobId,row,production);
    assert.deepEqual(result.proof,result.reference,'HISTORY_PROOF_EQUIVALENCE_ORACLE '+origin+' '+row[0]+': a proof-holding worker must export exactly as a fresh cold runtime');
@@ -688,16 +703,19 @@ const activationWork=(b,project)=>{const activation=new Set(b.page.runtime.close
 // An import outcome: the refusal, or the imported work and the retained
 // versions it holds (new versions are counted: their identities are random).
 async function importOutcome(b,blob,jobId,ids){
- try{const project=await b.store.importPackage(blob),state=historyOf(b.rows,jobId);return {ok:true,revision:project.revision,work:activationWork(b,project),activeId:ids.includes(state.activeId)?state.activeId:'NEW-VERSION',versions:state.entries.length,retained:Array.from(state.entries,entry=>JSON.stringify(entry)).filter(text=>ids.some(id=>text.startsWith('{"id":'+JSON.stringify(id)+','))),stored:storedOutcome(b,jobId,ids)};}
- catch(error){return {...failure(error),stored:storedOutcome(b,jobId,ids)};}
+ let project,error;
+ try{project=await b.store.importPackage(blob);}catch(refused){error=refused;}
+ const state=await logicalHistory(b,jobId),stored=storedOutcome(b,jobId,ids,state);
+ if(error)return {...failure(error),stored};
+ return {ok:true,revision:project.revision,work:activationWork(b,project),activeId:ids.includes(state.activeId)?state.activeId:'NEW-VERSION',versions:state.entries.length,retained:Array.from(state.entries,entry=>JSON.stringify(entry)).filter(text=>ids.some(id=>text.startsWith('{"id":'+JSON.stringify(id)+','))),stored};
 }
 // The stored state an import leaves: every project, artifact and metadata row
 // (byte rows by key, size and record), with the values a fresh activation
 // draws at random (its activation id, the activated project digest, a new
 // version's id, time and snapshot bytes) replaced by their role, and the
 // activated project checked against its own stored digest.
-function storedOutcome(b,jobId,ids){
- const rows=b.rows,meta=rows.get('meta'),row=rows.get('projects').get(jobId),project=row?.project,state=meta.get('recovery:'+jobId)?.value;
+function storedOutcome(b,jobId,ids,state){
+ const rows=b.rows,meta=rows.get('meta'),row=rows.get('projects').get(jobId),project=row?.project;
  const activation=project?.historyActivationId??null,activated=row?.projectSha256??null,created=new Map((state?.entries||[]).filter(entry=>!ids.includes(entry.id)).map((entry,index)=>[entry.id,'NEW-VERSION-'+index]));
  const fresh=(state?.entries||[]).filter(entry=>created.has(entry.id));
  const replacer=(key,value)=>{
@@ -708,7 +726,11 @@ function storedOutcome(b,jobId,ids){
  };
  const normal=value=>value===undefined?null:JSON.parse(JSON.stringify(value,replacer));
  const history=state?normal({...state,compressedProjectBytes:state.compressedProjectBytes-fresh.reduce((total,entry)=>total+entry.byteSize,0),entries:state.entries.map(entry=>created.has(entry.id)?{id:entry.id,parentId:entry.parentId,label:entry.label,stage:entry.stage,workSha256:entry.workSha256,viewSha256:entry.viewSha256,artifactManifestSha256:entry.artifactManifestSha256,projectReference:entry.projectReference||null}:entry)}):null;
- const metaRows=[...meta.keys()].sort().filter(key=>key!=='recovery:'+jobId&&![...created.keys()].some(id=>key.endsWith(':snapshot:'+id))).map(key=>[key,normal(meta.get(key)?.value)]);
+ // Once import mints random checkpoint IDs, the authenticated index hashes
+ // and page groupings necessarily differ. metaGet above verifies and expands
+ // their exact logical contents. Refusals also compare the physical pages
+ // verbatim, and both paths still compare every preexisting snapshot and file.
+ const metaRows=[...meta.keys()].sort().filter(key=>key!=='recovery:'+jobId&&(!created.size||!isPrivateHistoryPage(key,jobId))&&![...created.keys()].some(id=>key.endsWith(':snapshot:'+id))).map(key=>[key,normal(meta.get(key)?.value)]);
  const artifacts=[...rows.get('artifacts').keys()].sort().map(key=>[key,normal(rows.get('artifacts').get(key))]);
  const projects=[...rows.get('projects').keys()].sort().map(key=>[key,normal(rows.get('projects').get(key))]);
  return {history,meta:metaRows,artifacts,projects,activatedDigestConsistent:row?row.projectSha256===b.store.projectSha256(b.page.copy(project)):null};
@@ -879,7 +901,7 @@ async function nestedSection(context){
  assert.equal(refused.ok,false,'HISTORY_PROOF_NESTED_ORACLE: the proof-holding export refuses the incompatible retained checkpoint');
  assert.equal(refused.code,'PROJECT_INTEGRITY_FAILED','HISTORY_PROOF_NESTED_ORACLE');assert.ok(refused.issues.some(issue=>/Application projection receipt is invalid|CURRENT_STAGE/.test(issue)),'HISTORY_PROOF_NESTED_ORACLE: issues carried from the worker');
  assert.deepEqual(refused,cold,'HISTORY_PROOF_NESTED_ORACLE: identical to the cold export');
- const entry=historyOf(b.rows,jobId).entries.find(row=>row.id===incompatible);
+ const entry=(await logicalHistory(b,jobId)).entries.find(row=>row.id===incompatible);
  assert.ok(entry&&!b.ledger().some(proof=>proof.snapshotSha256===entry.sha256),'HISTORY_PROOF_REFUSED_NEVER_MINTS_ORACLE: the incompatible root has no proof');
  emit('HISTORY-PROOF-NESTED-INCOMPATIBLE',{code:refused.code,issueCount:refused.issues.length,minted:false});
 }
@@ -895,7 +917,7 @@ async function permissiveWriterSection(context){
  b.worker().realm.runtime.__permissiveWriter=true;
  const next=b.store.clone(p);next.job.JOB_TITLE=retainedText('permissive');p=await b.store.writeProject(next,{expectedProjectRevision:p.revision});
  b.worker().realm.runtime.__permissiveWriter=false;
- const root=historyOf(b.rows,jobId).entries.find(entry=>entry.id===historyOf(b.rows,jobId).activeId);
+ const state=await logicalHistory(b,jobId),root=state.entries.find(entry=>entry.id===state.activeId);
  let checkpoint=null;try{await b.store.saveCheckpoint(jobId,{expectedProjectRevision:p.revision,view:b.page.copy({activeStage:1,activeView:'Records',drafts:{},scrollX:0,scrollY:7})});checkpoint='SAVED';}catch(error){checkpoint=error.code;}
  const refused=await exportOutcome(b.store,jobId),cold=await exportOutcome(coldCopy(b.rows,production).store,jobId);
  assert.equal(b.ledger().some(proof=>proof.snapshotSha256===root.sha256),false,'HISTORY_PROOF_PERMISSIVE_WRITER_ORACLE: a certificate the cold check refuses never mints');
@@ -1037,12 +1059,7 @@ async function watchdogSection(context){
  const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
  {
   const {r,delays,timers,workers,reply}=page();
-  assert.equal(r.store.STORAGE_WORKER_HISTORY_TIMEOUT_MS,HISTORY_WATCHDOG_MS,'HISTORY_PROOF_WATCHDOG_PIN_ORACLE: the exported bound equals its stated arithmetic');
-  assert.ok(Number.isFinite(HISTORY_WATCHDOG_MS)&&HISTORY_WATCHDOG_MS>r.store.STORAGE_WORKER_TIMEOUT_MS,'HISTORY_PROOF_WATCHDOG_PIN_ORACLE: finite and above the command watchdog');
-  // setTimeout fires at once for a delay above 2^31-1 ms.
-  assert.ok(HISTORY_WATCHDOG_MS<=2147483647,'HISTORY_PROOF_WATCHDOG_PIN_ORACLE: within the timer range');
-  assert.deepEqual([HISTORY_WATCHDOG_PIN.maxCompressedProjectMiB*1048576,HISTORY_WATCHDOG_PIN.maxCheckpoints,HISTORY_WATCHDOG_PIN.maxRestoredProjectMiB*1048576,HISTORY_WATCHDOG_PIN.maxRetainedFileMiB*1048576],[r.store.HISTORY_LIMITS.maxCompressedProjectBytes,r.store.HISTORY_LIMITS.maxCheckpoints,r.store.HISTORY_LIMITS.maxRestoredProjectBytes,r.store.HISTORY_LIMITS.maxRetainedFileBytes],'HISTORY_PROOF_WATCHDOG_PIN_ORACLE: the bound is taken at the declared limits');
-  assert.ok(Object.values(HISTORY_WATCHDOG_MEASURED_SHAPES.restoredMiB).every(rate=>rate<=HISTORY_WATCHDOG_PIN.coldMsPerRestoredMiB)&&Object.values(HISTORY_WATCHDOG_MEASURED_SHAPES.perVersion).every(rate=>rate<=HISTORY_WATCHDOG_PIN.coldMsPerVersion),'HISTORY_PROOF_WATCHDOG_SHAPES_ORACLE: the pinned rates cover every measured shape');
+  assert.equal(r.store.STORAGE_WORKER_HISTORY_TIMEOUT_MS,HISTORY_WATCHDOG_MS,'HISTORY_PROOF_WATCHDOG_PIN_ORACLE: a silent backup has a finite inactivity window');
   const exported=r.store.exportPackage('JOB-WATCHDOG',{});await tick();
   const written=r.store.writeProject({job:{JOB_ID:'JOB-WATCHDOG'}});await tick();
   const imported=r.store.importPackage(new Blob(['{}']));await tick();
@@ -1112,7 +1129,7 @@ async function pairDescriptorSection(context){
  assert.equal(w.runtime.__historyProofLedger.roots().some(proof=>proof.snapshotSha256===crafted.shaB),false,'HISTORY_PROOF_REFUSED_WITHDRAWN_ORACLE: a version its own artifact checks refused keeps no proof');
  w.runtime.__historyCounts=counts();const retry=await outcome(w.store.importPackage(crafted.blob));
  assert.deepEqual(retry,fresh,'HISTORY_PROOF_PAIR_DESCRIPTOR_ORACLE: a same-session retry refuses as a fresh worker does');
- assert.equal(historyOf(w.rows,jobId).entries.some(entry=>entry.id===crafted.idB),false,'HISTORY_PROOF_PAIR_DESCRIPTOR_ORACLE: the refused version is not committed');
+ assert.equal((await logicalHistory(w,jobId)).entries.some(entry=>entry.id===crafted.idB),false,'HISTORY_PROOF_PAIR_DESCRIPTOR_ORACLE: the refused version is not committed');
  // (b) B already retained locally (written by a permissive importer mutant),
  // proven by an export (which runs no artifact checks), then a same-session
  // import of that export: B's proof must not borrow A's pair.
@@ -1142,7 +1159,7 @@ async function mintingSection(context){
  b.onWorker=realm=>{install(realm.runtime);};b.loseWorker();
  const proven=await exportOutcome(b.store,jobId),cold=coldCopy(b.rows,tolerant),undo=install(cold.runtime);let reference;try{reference=await exportOutcome(cold.store,jobId);}finally{undo();}
  assert.equal(proven.ok,true,'HISTORY_PROOF_LEGACY_TOLERANCE_FIXTURE_ORACLE: the tolerated root exports');assert.deepEqual(proven,reference,'HISTORY_PROOF_LEGACY_TOLERANCE_ORACLE: identical to the cold export');
- const state=historyOf(b.rows,jobId),ledger=b.ledger(),unproven=state.entries.filter(entry=>!entry.projectReference&&!ledger.some(proof=>proof.snapshotSha256===entry.sha256)),toleratedRoot=unproven[0];
+ const state=await logicalHistory(b,jobId),ledger=b.ledger(),unproven=state.entries.filter(entry=>!entry.projectReference&&!ledger.some(proof=>proof.snapshotSha256===entry.sha256)),toleratedRoot=unproven[0];
  assert.equal(unproven.length,1,'HISTORY_PROOF_LEGACY_TOLERANCE_ORACLE: exactly the root accepted only through the legacy job-pointer tolerance stays unproven');
  assert.ok(state.entries.some(entry=>entry.projectReference?.checkpointId===toleratedRoot.id),'HISTORY_PROOF_LEGACY_TOLERANCE_FIXTURE_ORACLE: the tolerated root has view references');
  assertReferencesRooted(b.ledger(),'tolerated root');
@@ -1184,7 +1201,7 @@ async function realmsSection(context){
  // its proof against that root.
  b.loseWorker();
  const id=await b.store.saveCheckpoint(jobId,{expectedProjectRevision:initial.revision,expectedStateSha256:initial.projectSha256,view:b.page.copy({activeStage:1,activeView:'Records',drafts:{},scrollX:0,scrollY:77}),label:'Saved view'});
- const state=historyOf(b.rows,jobId),saved=state.entries.find(entry=>entry.id===id),reloaded=b.ledger();
+ const state=await logicalHistory(b,jobId),saved=state.entries.find(entry=>entry.id===id),reloaded=b.ledger();
  assert.ok(saved?.projectReference,'HISTORY_PROOF_REALM_FIXTURE_ORACLE: the view checkpoint is a reference');
  assert.ok(reloaded.some(proof=>proof.kind==='root'&&proof.snapshotSha256===saved.projectReference.snapshotSha256),'HISTORY_PROOF_MINT_ORACLE reload: the first checkpoint after a reload proves its root');
  assert.ok(reloaded.some(proof=>proof.kind==='reference'&&proof.snapshotSha256===saved.sha256),'HISTORY_PROOF_MINT_ORACLE reload: a view reference committed without a write certificate gains its proof');
@@ -1328,7 +1345,7 @@ async function retainedCheckpointSection(context){
  assert.equal(unpaired.sameCounts.retainedHits,0,'HISTORY_PROOF_RETAINED_PAIR_ORACLE: a checkpoint without a pair was re-bound');
  emit('HISTORY-PROOF-RETAINED-WITHOUT-PAIR',{refused:!unpaired.same.ok,code:unpaired.same.code??null,retainedHits:unpaired.sameCounts.retainedHits});
  // Local faults after the proofs exist, in the state before that later write.
- resetTo(holding);
+ resetTo(holding);await useLegacyFaultManifest(b,jobId);const legacyHolding=hold();
  const state=rows=>historyOf(rows,jobId),active=rows=>state(rows).entries.find(entry=>entry.id===state(rows).activeId);
  const root=rows=>{const entry=active(rows);return entry.projectReference?state(rows).entries.find(row=>row.id===entry.projectReference.checkpointId):entry;};
  const rootRecord=rows=>snapshotRow(rows,jobId,root(rows).id).value;
@@ -1359,7 +1376,7 @@ async function retainedCheckpointSection(context){
  };
  assert.deepEqual(Object.keys(faults),[...RETAINED_FAULT_CASES]);
  for(const [label,fault] of Object.entries(faults)){
-  const result=await compare(label,holding,{fault});
+  const result=await compare(label,legacyHolding,{fault});
   emit('HISTORY-PROOF-RETAINED-FAULT-'+label,{refused:!result.same.ok,code:result.same.code??null,retainedHits:result.sameCounts.retainedHits});
  }
  // The checkpoint's History file damaged after the preparation's artifact-row
@@ -1371,7 +1388,7 @@ async function retainedCheckpointSection(context){
  assert.deepEqual(Object.keys(lateFaults),[...RETAINED_LATE_FAULT_CASES]);
  for(const [label,damage] of Object.entries(lateFaults)){
   let damaged=0;
-  const result=await compare('late-'+label,holding,{at:{point:'retained-start',change:(runtime,rows)=>{damage(rows);damaged++;return null;}}});
+  const result=await compare('late-'+label,legacyHolding,{at:{point:'retained-start',change:(runtime,rows)=>{damage(rows);damaged++;return null;}}});
   assert.equal(damaged,2,'HISTORY_PROOF_RETAINED_FIXTURE_ORACLE late-'+label+': the file is damaged at the retained-checkpoint read of both workers');
   assert.equal(result.sameCounts.retainedHits,0,'HISTORY_PROOF_RETAINED_FILE_ORACLE late-'+label+': a checkpoint file damaged before the re-binding re-read it was re-bound');
   assert.equal(result.same.code,'HISTORY_FILE_INTEGRITY_FAILED','HISTORY_PROOF_RETAINED_FILE_ORACLE late-'+label+': a checkpoint file damaged before the re-binding re-read it was accepted');
@@ -2289,7 +2306,7 @@ const strictPairKeys=runtime=>new Set(ownLedger(runtime).pairList().filter(pair=
 // fields and the projection's activation-time observation.
 async function observedImportOutcome(b,jobId,exportedIds,run){
  try{
-  const project=await run(),state=historyOf(b.rows,jobId),work=JSON.parse(activationWork(b,project)),projection=work.projectData?.applicationProjection;
+  const project=await run(),state=await logicalHistory(b,jobId),work=JSON.parse(activationWork(b,project)),projection=work.projectData?.applicationProjection;
   if(projection){delete projection.observedAt;if(projection.receipt){delete projection.receipt.canonicalInputSha256;delete projection.receipt.outputSha256;}}
   for(const stage of Object.values(work.stages||{}))if(stage?.gate)delete stage.gate.checkedAt;
   return plain({ok:true,revision:project.revision,work:JSON.stringify(work),activeId:exportedIds.includes(state.activeId)?state.activeId:'NEW-VERSION',history:state.entries.map(entry=>exportedIds.includes(entry.id)?JSON.stringify(entry):'NEW:'+entry.label)});
@@ -2584,7 +2601,7 @@ async function observedCustodySection(context){
  const receiptPreserved=isDeepStrictEqual(plain(imported.projectData.applicationProjection),plain(exportedProject.projectData.applicationProjection))&&isDeepStrictEqual(gateTimes(plain(imported)),gateTimes(exportedProject));
  assert.ok(receiptPreserved,'HISTORY_PROOF_OBSERVED_IMPORT_PROJECTION_ORACLE: the imported revision keeps the backup\'s projection, its observation instant and every gate checkedAt');
  const activated=await b.store.refreshProjectProjection(jobId,{expectedProjectRevision:imported.revision,expectedStateSha256:imported.projectSha256});
- const activationWrote=activated.revision!==imported.revision||activated.projectSha256!==imported.projectSha256,readinessRefreshed=historyOf(b.rows,jobId).entries.filter(entry=>entry.label==='Readiness refreshed').length;
+ const activationWrote=activated.revision!==imported.revision||activated.projectSha256!==imported.projectSha256,readinessRefreshed=(await logicalHistory(b,jobId)).entries.filter(entry=>entry.label==='Readiness refreshed').length;
  assert.ok(!activationWrote&&readinessRefreshed===0,'HISTORY_PROOF_OBSERVED_IMPORT_PROJECTION_ORACLE: the page\'s activation of the imported revision writes nothing ('+JSON.stringify({activationWrote,readinessRefreshed})+')');
  const activeRoot=recovery.entries.find(entry=>entry.id===recovery.activeId)?.projectReference?.checkpointId||recovery.activeId;
  assert.ok(happy.counts.importHits===recovery.entries.length-1&&!happy.counts.importHitIds.includes(recovery.activeId),'HISTORY_PROOF_OBSERVED_TIER2_ORACLE: every version but the active one is served at Tier 2 ('+happy.counts.importHits+' of '+recovery.entries.length+')');

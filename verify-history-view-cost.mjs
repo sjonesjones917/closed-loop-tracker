@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {performance} from 'node:perf_hooks';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
+import {verifyMetadataPrefixInventory} from './test-metadata-prefix-inventory.mjs';
+const metadataPrefixInventory=await verifyMetadataPrefixInventory();
 let storeSource=fs.readFileSync('project-store.js','utf8');if(process.argv.includes('--fault=repeat-verified-project-hash')){const anchor='if(verifiedRead)digests.set(verifiedRead.project,verifiedRead.digest);';assert(storeSource.includes(anchor));storeSource=storeSource.replace(anchor,'');}
 // Test-only access to the selected physical codec, not a new persistence API.
 // Remove the observation global before exercising any storage action.
@@ -45,4 +47,4 @@ assert.equal(hashPasses,0,'HISTORY_HASH_PASS_ORACLE: an already verified immutab
 const restored=await store.restoreCheckpoint(p.job.JOB_ID,id,{expectedProjectRevision:p.revision});assert.deepEqual(restored.project.projectData,p.projectData);assert.equal(restored.view.drafts.note.value,'Unaccepted view draft');
 // The optimization cannot trust a caller-supplied digest or conceal corruption.
 await corruptStoredRawText(r,physicalFixture,p.job.JOB_ID);await assert.rejects(()=>store.saveCheckpoint(p.job.JOB_ID),error=>error.code==='PROJECT_HASH_MISMATCH');
-console.log(JSON.stringify({synthetic:true,actualBrowser:false,environment:'Node production persistence with lifecycle transaction adapter and hash-pass instrumentation',workload:{records,charactersPerRecord,rawCharacters:records*charactersPerRecord},viewCheckpoint:{projectHashPasses:hashPasses,elapsedMs},cases:[{name:'A verified read prepares an immutable view checkpoint without a duplicate whole-project hash and restores exact project data',result:'PASS'},{name:'Stored-data corruption still rejects checkpoint creation instead of trusting a cached or caller-supplied digest',result:'PASS'}]},null,2));
+console.log(JSON.stringify({metadataPrefixInventory,synthetic:true,actualBrowser:false,environment:'Node production persistence with lifecycle transaction adapter and hash-pass instrumentation',workload:{records,charactersPerRecord,rawCharacters:records*charactersPerRecord},viewCheckpoint:{projectHashPasses:hashPasses,elapsedMs},cases:[{name:'A verified read prepares an immutable view checkpoint without a duplicate whole-project hash and restores exact project data',result:'PASS'},{name:'Stored-data corruption still rejects checkpoint creation instead of trusting a cached or caller-supplied digest',result:'PASS'}]},null,2));

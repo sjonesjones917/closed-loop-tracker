@@ -1,3 +1,4 @@
+import {retainedRootObserverSources} from './test-retained-root-native.mjs';
 import {decodeNormativeManifest} from './normative-manifest-storage.mjs';
 import {createInsertionBaseSemanticReadScope} from './approved-source-continuation.mjs';
 // Repository verification evidence. This module is never shipped to the app.
@@ -204,7 +205,7 @@ export function evidenceFingerprint(cwd=process.cwd()){
   const governed=[...atomicRefs.map(ref=>ref.path),...(governance.contextApplicabilityReview?[governance.contextApplicabilityReview.path]:[]),...fullCoverageReviewPaths,...(independentSourceReview?[independentSourceReview.sourceReviewPath,independentSourceReview.reconciliationPath]:[]),...amendmentEvidencePaths(governance),...[...Object.values(verificationCatalog),...Object.values(browserVerificationCatalog)].flatMap(suite=>suite.sourceInputs||[])];
   const sourceRoot=fs.realpathSync(cwd)+path.sep;
   for(const name of governed){
-    requireEvidence(typeof name==='string'&&((atomicPaths.has(name)&&isAtomicEvidencePath(name))||/^(?:(?:verification|specification)\/[^/\\]+\.(?:json(?:\.gz)?|md)|[\w-]+\.m?js|test-backup-extension-native\.html|test-retained-root-native\.html|test-human-combined-(?:native|cold|ui-seed)\.html|verification-assertion-bindings\.json|TEST_PROJECT\.json)$/.test(name))&&path.posix.normalize(name)===name,'declared governance or verifier input must be an exact first-party verification path');
+    requireEvidence(typeof name==='string'&&((atomicPaths.has(name)&&isAtomicEvidencePath(name))||/^(?:(?:verification|specification)\/[^/\\]+\.(?:json(?:\.gz)?|md)|[\w-]+\.m?js|test-backup-extension-native\.html|test-retained-root-native\.html|test-human-combined-(?:native|cold|ui-seed)\.html|verification-assertion-bindings\.json|TEST_PROJECT\.json|\.github\/workflows\/pages\.yml|index\.html|source-preparation-derivation-inputs\.json)$/.test(name))&&path.posix.normalize(name)===name,'declared governance or verifier input must be an exact first-party verification path');
     requireEvidence(fs.realpathSync(path.join(cwd,name)).startsWith(sourceRoot),'declared governance or verifier input is outside the first-party source root');
   }
   const inputs=[...new Set([...tracked,...governed,...fs.readdirSync(cwd).filter(name=>!name.startsWith('.')&&/\.(?:m?js|html|css)$/.test(name)),...['verification-assertion-bindings.json','verification-negative-populations.json'].filter(name=>fs.existsSync(path.join(cwd,name)))])];
@@ -287,18 +288,24 @@ export function createExecutionReceipt(suite,result,{cwd=process.cwd(),fingerpri
 // built-resource browserExecution carrier or claiming execution of app-core.
 export function assertManifestRecoverySourceInputs(report,fingerprint,{buildIdentity}={}){
  requireEvidence(completeManifestCurrentWorkRecovery(report),'native manifest current-work recovery report incomplete or failed');
- const inputs=fingerprint?.inputSha256,names=["workbook.js","hash.js","workflow-schema.js","test-runtime.js","workflow-engine.js","prompt-engine.js","response-ingestion.js","project-store.js","app-core.js"],testNames=["verify-browser-recovery.mjs","operator-browser-driver.mjs","test-manifest-current-work-recovery-browser.mjs","test-zip.mjs","test-browser-handoff-authorization.mjs","verification/manifest-stage01-legacy-writer-20261011.json.gz"];
+ const inputs=fingerprint?.inputSha256,names=["workbook.js","hash.js","byte-page-codec.js","byte-page-codec-v2.js","logical-node-reader.js","history-catalog-reader.js","logical-node-writer.js","json-source-preparation.js","source-scratch-store.js","workflow-schema.js","test-runtime.js","workflow-engine.js","prompt-engine.js","response-ingestion.js","project-store.js","app-core.js"],testNames=["verify-browser-recovery.mjs","operator-browser-driver.mjs","test-manifest-current-work-recovery-browser.mjs","test-zip.mjs","test-browser-handoff-authorization.mjs","verification/manifest-stage01-legacy-writer-20261011.json.gz"];
  for(const name of names)requireEvidence(report.sourceHashes[name]===inputs?.[name],'native manifest recovery current runtime source differs from fingerprint: '+name);
  for(const name of testNames)requireEvidence(report.testHashes[name]===inputs?.[name],'native manifest recovery owning test source differs from fingerprint: '+name);
  requireEvidence(report.browserDeclaredBuildIdentity===buildIdentity,'native manifest recovery differs from actual browser build identity');
  return report;
 }
 export function assertRetainedRootNativeSourceInputs(report,fingerprint){
- const inputs=fingerprint?.inputSha256,names=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
+ const inputs=fingerprint?.inputSha256,names=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
  const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
  requireEvidence(plain(report?.sourceFiles)&&isDeepStrictEqual(Object.keys(report.sourceFiles).sort(),[...names].sort()),'native retained-root original source population mismatch');
  for(const name of names)requireEvidence(hash(inputs?.[name])&&report.sourceFiles[name]?.sha256===inputs[name]&&report.sourceFiles[name]?.executed===(name!=='app-core.js'),'native retained-root original source differs from fingerprint: '+name);
  requireEvidence(hash(inputs?.['test-retained-root-native.mjs']),'native retained-root owning module missing from fingerprint');
+ const {originals,served,observerAnchors}=retainedRootObserverSources();
+ requireEvidence(isDeepStrictEqual(report.observerAnchors,observerAnchors),'native retained-root observer hooks differ from the source instrumentation');
+ for(const [name,bytes] of originals){
+  const row=report.sourceFiles[name];
+  requireEvidence(row.bytes===bytes.length&&row.sha256===sha(bytes)&&row.observedRuntimeSha256===sha(served.get(name)),'native retained-root instrumented source differs from its owning file: '+name);
+ }
  requireEvidence(report.fixture?.name==='test-retained-root-native.html'&&hash(inputs?.['test-retained-root-native.html'])&&report.fixture.sha256===inputs['test-retained-root-native.html'],'native retained-root fixture differs from fingerprint');
  return report;
 }

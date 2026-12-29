@@ -160,8 +160,9 @@ assert.doesNotMatch(ingestion,/normalizeSmartJsonDelimiters|SMART_JSON_DELIMITER
 
 const scripts=[...html.matchAll(/<script\s+defer\s+src="([^"]+)"\s*><\/script>/g)].map(match=>match[1].split('?')[0]);
 assert.deepEqual(scripts,[
-  'workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js',
-  'prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'
+  'workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js',
+  'logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js',
+  'workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'
 ],'runtime scripts must use the controlling dependency order');
 const scriptTokens=[...html.matchAll(/<script\s+defer\s+src="([^"]+)"\s*><\/script>/g)].map(match=>new URLSearchParams(match[1].split('?')[1]||'').get('v'));
 assert(scriptTokens.length===scripts.length&&scriptTokens.every(Boolean),'every runtime script must declare its build identity');

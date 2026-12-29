@@ -1,3 +1,4 @@
+import {retainedRootObserverSources} from './test-retained-root-native.mjs';
 import {verifyAmendmentEvidencePaths} from './test-amendment-evidence-paths.mjs';
 import {isAtomicEvidencePath} from './review-specification-coverage.mjs';
 import {independentHumanCombinedUiFixture} from './test-human-combined-ui-evidence.mjs';
@@ -12,14 +13,34 @@ import {observationsFromReports,assertRetainedRootNativeSourceInputs,evidenceFin
 // Independent report-shape controls only: no native execution, eligible receipt,
 // real operator, worker, large-project or release-acceptance claim.
 const modes=['three-view-saves-and-public-cold','same-label-root','same-label-part','changed-project-row','changed-journal','changed-history-generation','candidate-after-await','primitive-after-await','encoder-after-await','definition-after-await','prepared-state-after-validator','new-file-after-await','artifact-same-label','artifact-metadata','artifact-reference','hash-reject','timeout','late-hash-after-timeout','abort','write-failure','root-mutation-during-preparation','source-mutation-during-preparation','primitive-mutation-during-preparation'];
-const names=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
+const names=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
 const main={browserVerified:true,horizontalOverflow:false,controlsWithinViewport:true,buttonSizing:true,touchTargetFloor:44,minimumUiTextPx:14,all30StagesReachable:true,reloadPersistence:true,runtimeErrors:0};
 const digest=text=>createHash('sha256').update(text).digest('hex');
-const fixture=()=>({
- status:'PASS',checks:modes.map(mode=>mode==='three-view-saves-and-public-cold'?{mode,readings:['Project','Workflow','Records'].map(activeView=>({activeView,id:'independent-'+activeView,counts:{restore:activeView==='Project'?1:0,digest:activeView==='Project'?1:0,static:activeView==='Project'?1:0,derived:activeView==='Project'?1:0,bytes:1,actualHashes:5,owner:1,publish:1}}))}:{mode,error:{code:mode==='definition-after-await'?'PROJECT_INTEGRITY_FAILED':'HISTORY_VERSION_MISMATCH',name:'Error',message:'Independent refusal fixture'},...(mode.endsWith('-during-preparation')?{}:{cleanup:{gates:0,ready:0,terminal:true,running:false}}),noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true}),
- sourceFiles:Object.fromEntries(names.map(name=>[name,{bytes:1,sha256:digest('independent original '+name),observedRuntimeSha256:digest((['hash.js','project-store.js'].includes(name)?'independent observed ':'independent original ')+name),executed:name!=='app-core.js'}])),
- fixture:{name:'test-retained-root-native.html',bytes:1,sha256:digest('independent fixture')},observerAnchors:Array.from({length:15},(_,index)=>'independent anchor '+index),requiredObserverAnchorsAllMatchedOnce:true,existingBrowserReused:true,isolatedTargetAndOrigin:true
-});
+function fixture(){
+ const {originals,served,observerAnchors}=retainedRootObserverSources();
+ const readings=['Project','Workflow','Records'].map(activeView=>{
+  const cold=Number(activeView==='Project');
+  return {activeView,id:'independent-'+activeView,counts:{restore:cold,digest:cold,static:cold,derived:cold,bytes:1,actualHashes:5,owner:1,publish:1}};
+ });
+ const checks=modes.map(mode=>{
+  if(mode==='three-view-saves-and-public-cold')return {mode,readings};
+  const idle=mode==='timeout'||mode==='late-hash-after-timeout';
+  const code=idle?'HISTORY_TRANSACTION_TIMEOUT':mode==='definition-after-await'?'PROJECT_INTEGRITY_FAILED':'HISTORY_VERSION_MISMATCH';
+  const refusal={mode,error:{code,name:'Error',message:'Independent refusal fixture'},noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true};
+  if(idle)refusal.verificationIdleFaultMs=20;
+  if(!mode.endsWith('-during-preparation'))refusal.cleanup={gates:0,ready:0,phase:'TERMINAL',settled:true,byteLeaseOpen:false,timerActive:false,abortRequested:true};
+  return refusal;
+ });
+ const sourceFiles=Object.fromEntries(names.map(name=>{
+  const original=originals.get(name),bytes=original??('independent original '+name);
+  return [name,{bytes:original?.length??1,sha256:digest(bytes),observedRuntimeSha256:digest(served.get(name)??bytes),executed:name!=='app-core.js'}];
+ }));
+ return {
+  status:'PASS',deadlinePolicy:'completed-work-idle-with-native-terminal-confirmation',checks,sourceFiles,observerAnchors,
+  fixture:{name:'test-retained-root-native.html',bytes:1,sha256:digest('independent fixture')},
+  requiredObserverAnchorsAllMatchedOnce:true,existingBrowserReused:true,isolatedTargetAndOrigin:true
+ };
+}
 export function verifyRetainedRootNativeEvidenceConsumers({directory}={}){
  assert.equal(verifyAmendmentEvidencePaths().amendmentEvidencePaths,'PASS');
  assert.equal(typeof directory,'string','NATIVE_EVIDENCE_PRIVATE_DIRECTORY_ORACLE');
@@ -63,7 +84,13 @@ export function verifyRetainedRootNativeEvidenceConsumers({directory}={}){
  reject('missing-abort-error-name',value=>delete value.checks.find(row=>row.mode==='abort').error.name);
  reject('wrong-current-validator-refusal',value=>value.checks.find(row=>row.mode==='definition-after-await').error.code='UNRELATED_ERROR');
  reject('wrong-preparation-refusal',value=>value.checks.at(-1).error.code='UNRELATED_ERROR');
- for(const [field,changed]of [['gates',1],['ready',1],['terminal',false],['running',true]])reject('uncleared-owner-'+field,value=>value.checks[1].cleanup[field]=changed);
+ for(const [field,changed]of [['gates',1],['ready',1],['phase','VERIFYING'],['settled',false],['byteLeaseOpen',true],['timerActive',true],['abortRequested',false]])reject('uncleared-owner-'+field,value=>value.checks[1].cleanup[field]=changed);
+ reject('obsolete-terminal-cleanup',value=>{value.checks[1].cleanup={gates:0,ready:0,terminal:true,running:false};});
+ reject('wrong-deadline-policy',value=>value.deadlinePolicy='fixed-wall-time');
+ for(const mode of ['timeout','late-hash-after-timeout']){
+  reject('wrong-idle-bound-'+mode,value=>value.checks.find(row=>row.mode===mode).verificationIdleFaultMs=200);
+  reject('wrong-timeout-cause-'+mode,value=>value.checks.find(row=>row.mode===mode).error.code='UNRELATED_ERROR');
+ }
  reject('missing-owner-cleanup',value=>delete value.checks[1].cleanup);
  reject('missing-view',value=>value.checks[0].readings.pop());
  reject('duplicate-view',value=>value.checks[0].readings[2]=structuredClone(value.checks[0].readings[1]));
@@ -75,6 +102,8 @@ export function verifyRetainedRootNativeEvidenceConsumers({directory}={}){
  reject('counter-coercion',value=>value.checks[0].readings[1].counts.bytes='1');
  reject('missing-observer-anchor',value=>value.observerAnchors.pop());
  reject('duplicate-observer-anchor',value=>value.observerAnchors[1]=value.observerAnchors[0]);
+ reject('misrouted-store-and-hash-hooks',value=>value.observerAnchors.reverse());
+ reject('unowned-terminal-hook',value=>value.observerAnchors[11]='stopGates(error);if(active())reject(error);');
  reject('unmatched-observer',value=>value.requiredObserverAnchorsAllMatchedOnce=false);
  reject('shared-target-origin',value=>value.isolatedTargetAndOrigin=false);
  reject('new-browser-process-claim',value=>value.existingBrowserReused=false);
@@ -87,7 +116,7 @@ export function verifyRetainedRootNativeEvidenceConsumers({directory}={}){
  reject('unexpected-schema-instrumentation',value=>value.sourceFiles['workflow-schema.js'].observedRuntimeSha256=digest('unowned schema instrumentation'));
  reject('wrong-fixture-name',value=>value.fixture.name='other.html');
  reject('missing-fixture-sha',value=>delete value.fixture.sha256);
- const fingerprint={inputSha256:Object.fromEntries(names.map(name=>[name,digest('independent original '+name)]))};
+ const fingerprint={inputSha256:Object.fromEntries(names.map(name=>[name,good.sourceFiles[name].sha256]))};
  fingerprint.inputSha256['test-retained-root-native.mjs']=digest('independent module');fingerprint.inputSha256['test-retained-root-native.html']=digest('independent fixture');
  assert.equal(assertRetainedRootNativeSourceInputs(good,fingerprint),good);cases.push({caseId:'exact-original-source-fingerprint-control',result:'PASS'});
  for(const name of names)for(const kind of ['missing','wrong'])detect('fingerprint-'+kind+'-'+name,()=>{
@@ -99,6 +128,11 @@ export function verifyRetainedRootNativeEvidenceConsumers({directory}={}){
  detect('source-binding-missing-source',()=>{const changed=structuredClone(good);delete changed.sourceFiles['app-core.js'];assert.throws(()=>assertRetainedRootNativeSourceInputs(changed,fingerprint),/source population mismatch/);});
  detect('source-binding-extra-source',()=>{const changed=structuredClone(good);changed.sourceFiles['other.js']={};assert.throws(()=>assertRetainedRootNativeSourceInputs(changed,fingerprint),/source population mismatch/);});
  detect('source-binding-app-not-executed',()=>{const changed=structuredClone(good);changed.sourceFiles['app-core.js'].executed=true;assert.throws(()=>assertRetainedRootNativeSourceInputs(changed,fingerprint),/original source differs from fingerprint/);});
+ detect('crossed-instrumented-byte-hashes',()=>{
+  const changed=structuredClone(good),store=changed.sourceFiles['project-store.js'],hash=changed.sourceFiles['hash.js'];
+  [store.observedRuntimeSha256,hash.observedRuntimeSha256]=[hash.observedRuntimeSha256,store.observedRuntimeSha256];
+  assert.throws(()=>assertRetainedRootNativeSourceInputs(changed,fingerprint),/instrumented source differs from its owning file/);
+ });
  // Execute the actual declared-path loop, omitting unrelated Git/hash work.
  // This preserves its real normalization, realpath and symlink checks.
  const source=evidenceFingerprint.toString(),start=source.indexOf('  const sourceRoot='),end=source.indexOf('  const inputs=',start);

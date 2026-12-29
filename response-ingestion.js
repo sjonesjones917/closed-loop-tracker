@@ -21,7 +21,17 @@ const ANSWER_TYPES=schema.HUMAN_INPUT_ANSWER_TYPES;
 const RESPONSE_SCOPE_KEYS=Object.freeze(['projectRevision',...new Set(Object.values(schema.STAGE_OPERATION_SCOPE_MATRIX).flatMap(contract=>contract.requiredDimensions))]);
 
 const clone=workflow.clone;
-function cloneProject(project){const copied=typeof structuredClone==='function'?structuredClone(project):clone(project);globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(project,copied);return copied;}
+const acceptancePromptOwner=globalThis.closedLoopPromptEngine;
+const acceptanceNativeClone=typeof globalThis.structuredClone==='function'&&
+  /^function structuredClone\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(globalThis.structuredClone))?globalThis.structuredClone:null;
+const applyNativeClone=Reflect.apply;
+function cloneProject(project,owned=null){
+ const copier=globalThis.structuredClone,copied=typeof copier==='function'?applyNativeClone(copier,globalThis,[project]):clone(project);
+ const promptOwner=globalThis.closedLoopPromptEngine;
+ promptOwner?.copyRetainedPromptContextFiles?.(project,copied);
+ if(owned)owned.native=Boolean(acceptanceNativeClone)&&copier===acceptanceNativeClone&&promptOwner===acceptancePromptOwner&&globalThis.closedLoopPromptEngine===promptOwner;
+ return copied;
+}
 const now=workflow.now;
 const safe=workflow.safe;
 const upper=workflow.upper;
@@ -1236,27 +1246,38 @@ function parsePreservedResponse(rawRecord,promptRecord){
  if(!rawRecord||hash.rawResponseSha256(rawRecord.completeRawResponse)!==rawRecord.sha256)throw new Error('Raw response bytes changed.');
  return remapBlindAliases(strictParse(rawRecord.completeRawResponse,{limits:schema.responseResourceLimitsForPrompt(promptRecord),responseContract:true}),promptRecord).envelope;
 }
-function assertProposalPlan(project,proposal,promptRecord,rawRecord){
+function assertProposalPlan(project,proposal,promptRecord,rawRecord,ownedPlan){
   let envelope;
   try{envelope=parsePreservedResponse(rawRecord,promptRecord);}
   catch(error){throw Object.assign(new Error('The candidate response no longer matches its preserved response file.'),{code:'PROPOSAL_RESPONSE_MISMATCH',cause:error});}
-  if(hash.canonicalEnvelopeSha256(envelope)!==hash.canonicalEnvelopeSha256(proposal.envelope))throw Object.assign(new Error('The candidate envelope changed after its response file was validated.'),{code:'PROPOSAL_RESPONSE_MISMATCH'});
+  // Both independently sourced values still pass through the original digest
+  // owner. For large responses an exact, native-guarded digest scope can
+  // recognize a complete match with the parser- or planner-owned preimage.
+  const sameDigest=(basis,left,right,digest)=>{
+    if(!ownedPlan||rawRecord.completeRawResponse.length<1048576)return digest(left)===digest(right);
+    const scope=hash.createCanonicalDigestScope(basis);
+    if(!scope)return digest(left)===digest(right);
+    try{return hash.withCanonicalDigestScope(scope,()=>digest(left)===digest(right));}
+    finally{hash.disposeCanonicalDigestScope(scope);}
+  };
+  if(!sameDigest(envelope,envelope,proposal.envelope,hash.canonicalEnvelopeSha256))throw Object.assign(new Error('The candidate envelope changed after its response file was validated.'),{code:'PROPOSAL_RESPONSE_MISMATCH'});
   const expected=planProposal(project,envelope,{rawRecord,promptRecord,validationRecord:findValidation(project,proposal.validationId)||{validationId:proposal.validationId},expectedProjectRevision:proposal.preconditions.projectRevision,allocationPlan:proposal});
   // Planning timestamps and hash wrappers are regenerated. Compare every field,
   // relationship, provenance mapping and application-derived value underneath.
   const records=value=>Object.fromEntries(Object.entries(value||{}).map(([family,items])=>[family,items.map(record=>{const result={...record};for(const key of ['createdAt','updatedAt','sha256','recordSha256','contentSha256'])delete result[key];return result;})]));
   const content=plan=>({stage:plan.stage,responseType:plan.responseType,scope:plan.scope,stageData:plan.proposedStageData,records:records(plan.canonicalRecords),evidence:records({evidence:plan.evidence}).evidence,changes:plan.changes,identities:plan.tempToCanonical,applicationAllocations:plan.applicationAllocations||{},humanAuthorityCandidates:plan.humanAuthorityCandidates,humanInputRequests:plan.humanInputRequests,unresolved:plan.unresolved,warnings:plan.warnings,attachments:plan.attachments});
-  if(hash.sha256Value(content(proposal))!==hash.sha256Value(content(expected)))throw Object.assign(new Error('The proposed changes no longer reproduce the validated response. Validate the retained response again before acceptance.'),{code:'PROPOSAL_PLAN_MISMATCH'});
+  const preparedContent=content(proposal),expectedContent=content(expected);
+  if(!sameDigest(expectedContent,preparedContent,expectedContent,hash.sha256Value))throw Object.assign(new Error('The proposed changes no longer reproduce the validated response. Validate the retained response again before acceptance.'),{code:'PROPOSAL_PLAN_MISMATCH'});
 }
 
-function ensureProposalCurrent(project,proposal){
+function ensureProposalCurrent(project,proposal,ownedPlan=false){
   if(!proposal)throw new Error('Response proposal does not exist.');if(proposalAccepted(proposal))return {idempotent:true};if(['REJECTED','CORRECTION_REQUESTED'].includes(proposal.status)){const error=new Error(`Response proposal is ${proposal.status} and cannot be accepted.`);error.code='PROPOSAL_NOT_ACCEPTABLE';error.rejectedResponse=safe(project.projectData.rejectedResponses).find(x=>x.proposalId===proposal.proposalId)||null;throw error;}if(proposal.status!=='PENDING_OPERATOR_REVIEW')throw new Error(`Response proposal is ${proposal.status}, not pending review.`);
   const canonical=canonicalEnvelopeState(proposal.envelope,{digest:false});if(!canonical.valid)throw Object.assign(new Error('The retained proposal response is not canonical JSON; revalidate its preserved raw response before acceptance.'),{code:'STALE_PROPOSAL',issues:[canonical.issue]});
   const latest=safe(project.projectData.generatedPrompts).find(record=>(record.instructionId||record.promptId)===proposal.promptId&&!record.invalidatedBy);if(!latest)throw new Error('The exact controlling generated instruction no longer exists or was superseded.');const p=proposal.preconditions||{};const restored=restoredCandidateBinding(project,{proposal});const current={projectRevision:restored?restored.sourceRevision:Number(project.revision||0),promptEngineVersion:currentPromptEngineVersion(proposal.stage,proposal.envelope?.operation||latest.operation),instructionId:latest.instructionId||latest.promptId,bodySha256:latest.bodySha256||latest.sha256,contractSha256:latest.contractSha256,contextSignature:latest.contextSignature,scopeSha256:hash.sha256Value(proposal.envelope.scope||{}),referencedRecordHashes:referencedRecordHashes(project,proposal.envelope)};if(!restored&&Number.isSafeInteger(p.projectRevision)&&p.projectRevision!==current.projectRevision){const reservation=operationReservationForPrompt(project,latest);if(reservation&&workflow.reservationRevisionKeptByActivation(project,reservation,p.projectRevision)&&Number(workflow.recordValue(reservation,'RESERVATION_REVISION'))===p.projectRevision)current.projectRevision=p.projectRevision;}
   for(const key of ['projectRevision','promptEngineVersion','instructionId','bodySha256','contractSha256','contextSignature','scopeSha256'])if(JSON.stringify(p[key])!==JSON.stringify(current[key])){const e=new Error(`The response proposal is stale: ${key} changed.`);e.code='STALE_PROPOSAL';throw e;}if(hash.sha256Value(p.referencedRecordHashes||{})!==hash.sha256Value(current.referencedRecordHashes||{})){const e=new Error('The response proposal is stale because a referenced record changed.');e.code='STALE_PROPOSAL';throw e;}
   // Revalidate the private commit candidate. The validator already excludes
   // this raw response by ID; duplicating the entire project is unnecessary.
-  const raw=findRaw(project,proposal.rawResponseId);const validation=validateEnvelope(project,proposal.envelope,{stage:proposal.stage,promptRecord:latest,rawSha256:raw?.sha256||hash.rawResponseSha256(JSON.stringify(proposal.envelope)),rawResponseId:proposal.rawResponseId,files:raw?.files||[]});if(!validation.valid){const e=new Error(`Proposal precommit revalidation failed: ${validation.issues.map(x=>x.code).join(', ')}.`);e.code='STALE_PROPOSAL';e.issues=validation.issues;throw e;}assertProposalPlan(project,proposal,latest,raw);return {idempotent:false};
+  const raw=findRaw(project,proposal.rawResponseId);const validation=validateEnvelope(project,proposal.envelope,{stage:proposal.stage,promptRecord:latest,rawSha256:raw?.sha256||hash.rawResponseSha256(JSON.stringify(proposal.envelope)),rawResponseId:proposal.rawResponseId,files:raw?.files||[]});if(!validation.valid){const e=new Error(`Proposal precommit revalidation failed: ${validation.issues.map(x=>x.code).join(', ')}.`);e.code='STALE_PROPOSAL';e.issues=validation.issues;throw e;}assertProposalPlan(project,proposal,latest,raw,ownedPlan);return {idempotent:false};
 }
 
 function commitEvidence(project,proposal){const ids=[];for(const evidence of safe(proposal.evidence)){if(project.projectData.evidenceRecords.some(record=>workflow.recordId(record,'evidenceRecords')===evidence.id))throw new Error(`Evidence ID collision: ${evidence.id}.`);project.projectData.evidenceRecords.push(clone(evidence));ids.push(evidence.id);}return ids;}
@@ -1359,8 +1380,9 @@ function existingHumanAuthorityAnswer(project,proposal,candidate){
 
 function commit(project,proposalId,{operator='HUMAN_OPERATOR',reviewNote='Accepted after operator review.',humanAuthorityConfirmations=null,replacementConfirmation=null}={}){
   // Keep rollback isolation without materializing a project-sized JSON string.
-  const next=cloneProject(project);workflow.ensureShape(next);const proposal=findProposal(next,proposalId);if(!proposal)throw new Error('Response proposal does not exist.');if(proposalAccepted(proposal)){const existing=safe(next.projectData.responseDispositions).find(d=>d.proposalId===proposalId);return {project:next,acceptedChange:existing?.acceptedChangeId?safe(next.projectData.acceptedChanges).find(c=>c.changeId===existing.acceptedChangeId):null,disposition:existing,manifest:existing?.manifestId?safe(next.projectData.extractionManifests).find(m=>m.manifestId===existing.manifestId):null,receipt:findReceipt(next,proposal.receiptId),idempotent:true};}
-  ensureProposalCurrent(next,proposal);const impact=assertAcceptanceConfirmation(next,proposalId,replacementConfirmation);const validation=findValidation(next,proposal.validationId);if(!validation?.valid)throw new Error('Only a fully valid response proposal can be committed.');const stage=Number(proposal.stage),stamp=now(),receipt=findReceipt(next,proposal.receiptId),raw=findRaw(next,proposal.rawResponseId);
+  const owned={native:false},next=cloneProject(project,owned);workflow.ensureShape(next);const proposal=findProposal(next,proposalId);if(!proposal)throw new Error('Response proposal does not exist.');if(proposalAccepted(proposal)){const existing=safe(next.projectData.responseDispositions).find(d=>d.proposalId===proposalId);return {project:next,acceptedChange:existing?.acceptedChangeId?safe(next.projectData.acceptedChanges).find(c=>c.changeId===existing.acceptedChangeId):null,disposition:existing,manifest:existing?.manifestId?safe(next.projectData.extractionManifests).find(m=>m.manifestId===existing.manifestId):null,receipt:findReceipt(next,proposal.receiptId),idempotent:true};}
+  ensureProposalCurrent(next,proposal,owned.native);
+  const impact=assertAcceptanceConfirmation(next,proposalId,replacementConfirmation);const validation=findValidation(next,proposal.validationId);if(!validation?.valid)throw new Error('Only a fully valid response proposal can be committed.');const stage=Number(proposal.stage),stamp=now(),receipt=findReceipt(next,proposal.receiptId),raw=findRaw(next,proposal.rawResponseId);
   if(stage===21&&safe(raw?.files).some(file=>file.attachmentSlotId))workflow.assertOperationScope(next,stage,proposal.envelope.operation,proposal.envelope.scope);
   // Promote verified returned-byte metadata only inside the accepted transaction.
   promoteVerifiedReturnedArtifacts(next,{stage,rawRecord:raw,scope:proposal.envelope?.scope||{}});

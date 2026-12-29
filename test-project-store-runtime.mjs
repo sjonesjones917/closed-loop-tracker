@@ -5,6 +5,13 @@ import vm from 'node:vm';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 const returnedFileUiSources=new WeakMap();
 
+// Explicit platform substitute for the production string-prefix key query.
+// Other IndexedDB key domains are outside these bounded string ranges.
+export const syntheticStringKeyRange=Object.freeze({bound(lower,upper,lowerOpen=false,upperOpen=false){
+ if(typeof lower!=='string'||typeof upper!=='string'||lower>upper||lower===upper&&(lowerOpen||upperOpen))throw new TypeError('Synthetic string range required.');
+ return Object.freeze({lower,upper,lowerOpen:Boolean(lowerOpen),upperOpen:Boolean(upperOpen),includes(key){return typeof key==='string'&&(lowerOpen?key>lower:key>=lower)&&(upperOpen?key<upper:key<=upper);}});
+}});
+
 // Broadcast delivery is separate from the transaction/worker reply. Tests may
 // hold that queue to exercise either ordering without timers or guessed delays.
 export function storageBroadcastNetwork(){
@@ -27,20 +34,20 @@ export function projectStoreRuntime({fault=null,sourceOverrides={},environment={
  // Keep empty stores present too, so an otherwise read-only transaction
  // cannot appear to mutate state merely by materializing an empty adapter map.
  const rows=new Map([['projects',new Map()],['artifacts',new Map()],['meta',new Map()]]);
- const runtime=createVerifierRuntime.withNativeGlobal({Blob,Uint8Array,ArrayBuffer,TextEncoder,TextDecoder,ReadableStream,CompressionStream,DecompressionStream,Response,crypto:globalThis.crypto,btoa,atob,setTimeout,clearTimeout,queueMicrotask,console,Event:class Event{},dispatchEvent(){},...environment});
+ const runtime=createVerifierRuntime.withNativeGlobal({Blob,Uint8Array,ArrayBuffer,TextEncoder,TextDecoder,ReadableStream,CompressionStream,DecompressionStream,Response,IDBKeyRange:syntheticStringKeyRange,crypto:globalThis.crypto,btoa,atob,setTimeout,clearTimeout,queueMicrotask,console,Event:class Event{},dispatchEvent(){},...environment});
  const parse=vm.runInContext('(text)=>JSON.parse(text)',runtime);
  // Preserve undefined properties and shared references just as structured clone
  // does. JSON cloning would hide invalid durable-view fields in these tests.
- const copy=value=>{const seen=new Map();const visit=item=>{if(item===null||typeof item!=='object'||item instanceof Blob)return item;if(seen.has(item))return seen.get(item);const result=parse(Array.isArray(item)?'[]':'{}');seen.set(item,result);for(const key of Object.keys(item))Object.defineProperty(result,key,{value:visit(item[key]),enumerable:true,writable:true,configurable:true});return result;};return visit(value);};
+ const copy=value=>{const seen=new Map();const visit=item=>{if(item===null||typeof item!=='object'||item instanceof Blob)return item;if(seen.has(item))return seen.get(item);if(item instanceof ArrayBuffer){const result=item.slice(0);seen.set(item,result);return result;}if(ArrayBuffer.isView(item)){const buffer=visit(item.buffer),result=item instanceof DataView?new DataView(buffer,item.byteOffset,item.byteLength):new item.constructor(buffer,item.byteOffset,item.length);seen.set(item,result);return result;}const result=parse(Array.isArray(item)?'[]':'{}');seen.set(item,result);for(const key of Object.keys(item))Object.defineProperty(result,key,{value:visit(item[key]),enumerable:true,writable:true,configurable:true});return result;};return visit(value);};
  runtime.structuredClone=copy;
  // Stored values are copied on put and every public read. Snapshot only Map
  // membership here; copying every unrequested project/History body at open
  // duplicates those boundary copies. Direct row tampering is test-only setup.
  runtime.openStorageTransaction=async(names,mode)=>{
   const selected=Array.isArray(names)?names:[names],pending=new Map(selected.map(name=>[name,new Map(rows.get(name)||[])]));let aborted=false;
-  return {objectStore:name=>({get:key=>({result:copy(pending.get(name).get(key))}),getAllKeys:()=>({result:[...pending.get(name).keys()]}),getAll:()=>({result:[...pending.get(name).values()].map(copy)}),index:index=>({getAll:key=>({result:[...pending.get(name).values()].filter(row=>String(row[index])===String(key)).map(copy)}),openKeyCursor:()=>{const keys=[...pending.get(name).values()].map(row=>row[index]).filter(Boolean),request={};let i=0;const advance=()=>{request.result=i<keys.length?{key:keys[i++],continue:()=>queueMicrotask(advance)}:null;request.onsuccess?.();};queueMicrotask(advance);return request;}}),count:()=>({result:pending.get(name).size}),put:row=>pending.get(name).set(name==='projects'?row.jobId:name==='artifacts'?row.artifactId:row.key,copy(row)),delete:key=>pending.get(name).delete(key)}),commit(){if(aborted)throw new Error('Transaction aborted.');if(mode==='readwrite')for(const [name,data] of pending)rows.set(name,data);},abort(){aborted=true;}};
+  return {objectStore:name=>({get:key=>({result:copy(pending.get(name).get(key))}),getAllKeys:range=>({result:range===undefined?[...pending.get(name).keys()]:[...pending.get(name).keys()].filter(key=>range.includes(key)).sort()}),getAll:()=>({result:[...pending.get(name).values()].map(copy)}),index:index=>({getAll:key=>({result:[...pending.get(name).values()].filter(row=>String(row[index])===String(key)).map(copy)}),openKeyCursor:()=>{const keys=[...pending.get(name).values()].map(row=>row[index]).filter(Boolean),request={};let i=0;const advance=()=>{request.result=i<keys.length?{key:keys[i++],continue:()=>queueMicrotask(advance)}:null;request.onsuccess?.();};queueMicrotask(advance);return request;}}),count:()=>({result:pending.get(name).size}),put:row=>pending.get(name).set(name==='projects'?row.jobId:name==='artifacts'?row.artifactId:row.key,copy(row)),delete:key=>pending.get(name).delete(key)}),commit(){if(aborted)throw new Error('Transaction aborted.');if(mode==='readwrite')for(const [name,data] of pending)rows.set(name,data);},abort(){aborted=true;}};
  };
- for(const file of ['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js']){
+ for(const file of ['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js']){
   let source=sourceOverrides[file]??fs.readFileSync(file,'utf8');
   if(typeof source!=='string')throw new TypeError('A runtime source override must contain exact source text: '+file);
   // Explicit adapter-only mode keeps real Test IR workers without claiming storage-worker RPC.
@@ -60,6 +67,31 @@ export function projectStoreRuntime({fault=null,sourceOverrides={},environment={
   vm.runInContext(uiSource.slice(first,last),runtime,{filename:'app-core.js:persistence-ui-dependencies'});
  }
  const result={runtime,rows,copy,store:runtime.closedLoopProjectStore,engine:runtime.closedLoopWorkflowEngine,core:runtime.closedLoopCore,ingestion:runtime.closedLoopResponseIngestion,prompts:runtime.closedLoopPromptEngine};returnedFileUiSources.set(result,uiSource);return result;
+}
+
+// Abort the next adapter transaction that has actually written the target
+// project. Reads, preparation, unrelated commits and a subsequent retry run normally.
+export function rejectNextProjectCommitForQuota(runtime,jobId){
+ const open=runtime.openStorageTransaction;
+ runtime.openStorageTransaction=async(names,mode)=>{
+  const tx=await open(names,mode);
+  if(mode!=='readwrite'||!(Array.isArray(names)?names:[names]).includes('projects'))return tx;
+  const objectStore=tx.objectStore.bind(tx),commit=tx.commit.bind(tx);let wroteProject=false;
+  tx.objectStore=name=>{
+   const store=objectStore(name);
+   if(name==='projects'){
+    const put=store.put.bind(store);
+    store.put=row=>{const result=put(row);if(row.jobId===jobId)wroteProject=true;return result;};
+   }
+   return store;
+  };
+  tx.commit=()=>{
+   if(!wroteProject)return commit();
+   runtime.openStorageTransaction=open;tx.abort();
+   throw new DOMException('Project storage quota exceeded.','QuotaExceededError');
+  };
+  return tx;
+ };
 }
 
 // UI-only initial state plus the actual scope matcher. These are not sharing
@@ -169,11 +201,11 @@ export async function bindArtifactFixture(artifacts,runtime=globalThis){
 // store owner. Native IndexedDB event/transaction proof remains separate.
 export function adaptProjectStoreSource(source){
  source=source.replace(/const request=req=>[^\n]+/,'const request=req=>Promise.resolve(req.result);').replace(/const complete=tx=>[^\n]+/,'const complete=async tx=>tx.commit();').replace(/async function openTransaction\([\s\S]*?\n}\n/,'async function openTransaction(stores,mode="readonly"){return openStorageTransaction(stores,mode);}\n');
- if(source.includes('function checkpointTransactionOwner(tx,jobId){')){
-   // Adapter-only completion bridge; native lifetime is owned and verified by
-   // the separate native production-store control, not this synchronous Map.
-   const first=source.indexOf('function checkpointTransactionOwner(tx,jobId){'),last=source.indexOf('async function commitRootCheckpoint(',first);
-   source=source.slice(0,first)+`function checkpointTransactionOwner(tx,jobId){let resolve,reject,failure=null;const completion=new Promise((yes,no)=>{resolve=yes;reject=no;});completion.catch(()=>{});return {external:promise=>Promise.resolve(promise),completion,finish(){tx.commit();resolve();},abort(error){failure=failure||error;tx.abort();reject(failure);return failure;}};}\n`+source.slice(last);
-  }
+ if(source.includes('function checkpointTransactionOwner(tx,jobId')){
+   // Explicit Map-only semantic bridge. The separate component/native owner
+   // checks timing, progress, request-event continuation and terminal outcomes.
+   const first=source.indexOf('function checkpointTransactionOwner(tx,jobId'),last=source.indexOf('async function commitRootCheckpoint(',first);
+   source=source.slice(0,first)+`function checkpointTransactionOwner(tx,jobId,operationProgress=null){let resolve,reject,primary;const completion=new Promise((yes,no)=>{resolve=yes;reject=no;});completion.catch(()=>{});return {external:promise=>Promise.resolve(promise),hashBytes:blob=>hash.sha256Bytes(blob),completion,finish(){tx.commit();resolve();},abort(error){if(primary===undefined)primary={error};tx.abort();reject(primary.error);return primary.error;},selectedFailure(){return primary?.error;}};}\n`+source.slice(last);
+ }
  return source;
 }

@@ -1,3 +1,4 @@
+import {retainedRootObserverSources} from './test-retained-root-native.mjs';
 import {isAtomicEvidencePath} from './review-specification-coverage.mjs';
 import {independentHumanCombinedUiFixture} from './test-human-combined-ui-evidence.mjs';
 import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import {createHash} from 'node:crypto';
@@ -21,7 +22,20 @@ export function verifyHumanCombinedNativeEvidenceConsumers({directory}={}){
  // Scope only this synthetic consumer; the restored release catalogue still requires append-only native evidence.
  const withOwnedChecks=run=>{try{catalog.checks=checks;return run();}finally{catalog.checks=fullChecks;}};
  const retainedModes=['three-view-saves-and-public-cold','same-label-root','same-label-part','changed-project-row','changed-journal','changed-history-generation','candidate-after-await','primitive-after-await','encoder-after-await','definition-after-await','prepared-state-after-validator','new-file-after-await','artifact-same-label','artifact-metadata','artifact-reference','hash-reject','timeout','late-hash-after-timeout','abort','write-failure','root-mutation-during-preparation','source-mutation-during-preparation','primitive-mutation-during-preparation'];
- const retained={status:'PASS',checks:retainedModes.map(mode=>mode===retainedModes[0]?{mode,readings:['Project','Workflow','Records'].map(activeView=>({activeView,id:'literal-'+activeView,counts:{restore:activeView==='Project'?1:0,digest:activeView==='Project'?1:0,static:activeView==='Project'?1:0,derived:activeView==='Project'?1:0,bytes:1,actualHashes:5,owner:1,publish:1}}))}:{mode,error:{code:mode==='definition-after-await'?'PROJECT_INTEGRITY_FAILED':'HISTORY_VERSION_MISMATCH',name:'Error',message:'Literal refusal'},...(mode.endsWith('-during-preparation')?{}:{cleanup:{gates:0,ready:0,terminal:true,running:false}}),noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true}),sourceFiles:Object.fromEntries(HUMAN_COMBINED_RUNTIME_SOURCES.map(name=>[name,{bytes:1,sha256:digest('old original '+name),observedRuntimeSha256:digest((['hash.js','project-store.js'].includes(name)?'old observed ':'old original ')+name),executed:name!=='app-core.js'}])),fixture:{name:'test-retained-root-native.html',bytes:1,sha256:digest('old fixture')},observerAnchors:Array.from({length:15},(_,i)=>'old observer '+i),requiredObserverAnchorsAllMatchedOnce:true,existingBrowserReused:true,isolatedTargetAndOrigin:true};
+ const retained={status:'PASS',deadlinePolicy:'completed-work-idle-with-native-terminal-confirmation',checks:retainedModes.map(mode=>{
+  if(mode===retainedModes[0])return {mode,readings:['Project','Workflow','Records'].map(activeView=>{
+   const cold=Number(activeView==='Project');
+   return {activeView,id:'literal-'+activeView,counts:{restore:cold,digest:cold,static:cold,derived:cold,bytes:1,actualHashes:5,owner:1,publish:1}};
+  })};
+  const idle=mode==='timeout'||mode==='late-hash-after-timeout';
+  const code=idle?'HISTORY_TRANSACTION_TIMEOUT':mode==='definition-after-await'?'PROJECT_INTEGRITY_FAILED':'HISTORY_VERSION_MISMATCH';
+  const refusal={mode,error:{code,name:'Error',message:'Literal refusal'},noCheckpointReturned:true,noProofPublished:true,exactStatePreserved:true};
+  if(idle)refusal.verificationIdleFaultMs=20;
+  if(!mode.endsWith('-during-preparation'))refusal.cleanup={gates:0,ready:0,phase:'TERMINAL',settled:true,byteLeaseOpen:false,timerActive:false,abortRequested:true};
+  return refusal;
+ }),sourceFiles:Object.fromEntries(HUMAN_COMBINED_RUNTIME_SOURCES.map(name=>[name,{bytes:1,sha256:digest('old original '+name),observedRuntimeSha256:digest((['hash.js','project-store.js'].includes(name)?'old observed ':'old original ')+name),executed:name!=='app-core.js'}])),
+ fixture:{name:'test-retained-root-native.html',bytes:1,sha256:digest('old fixture')},observerAnchors:retainedRootObserverSources().observerAnchors,
+ requiredObserverAnchorsAllMatchedOnce:true,existingBrowserReused:true,isolatedTargetAndOrigin:true};
  const observe=(human=good,reports=[{retainedRootNative:retained},main,{humanCombinedNative:human}],scope='LOCAL')=>withOwnedChecks(()=>observationsFromReports('verify-browser.mjs',[...reports,{humanCombinedUi:independentHumanCombinedUiFixture()}],{scope}));
  const humanPass=value=>observe(value).find(row=>row.checkId==='browser.LOCAL.verify-browser.human-combined-native')?.passed;
  const detect=(id,fn)=>{fn();cases.push({caseId:id,result:'DETECTED'});},pass=id=>cases.push({caseId:id,result:'PASS'});

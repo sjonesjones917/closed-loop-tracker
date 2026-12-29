@@ -1,3 +1,5 @@
+import {verifyCooperativeDigestWork} from './test-cooperative-digest-work.mjs';
+import {verifyCooperativeDigestPipeline} from './test-cooperative-digest-pipeline.mjs';
 import {verifyCompleteRecordCarrierShapes} from './test-complete-record-carrier-shapes.mjs';
 import {verifyCanonicalPrefixSuppliers} from './test-canonical-prefix-supplier.mjs';
 import {verifyDigestScopeNativeFallback} from './test-digest-scope-native-fallback.mjs';
@@ -520,7 +522,7 @@ assert(retry.id===idA.id&&retry.exactRetry===true,'Exact canonical ID retry must
 const collision=h.allocateCanonicalIdWithCollisionCheck(idInput,{exists:id=>id===idA.id?{different:true}:false});
 assert(collision.id!==idA.id&&collision.collisionCounter===1,'Collision handling must increment collisionCounter inside the allocation contract.');
 
-const runtimeFiles=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','test-worker.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'].filter(file=>file!=='test-worker.js');
+const runtimeFiles=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','test-worker.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'].filter(file=>file!=='test-worker.js');
 const html=fs.readFileSync('index.html','utf8');
 const scriptSources=[...html.matchAll(/<script\s+defer\s+src="([^"]+)"\s*><\/script>/g)].map(match=>match[1]);
 assert(scriptSources.length===runtimeFiles.length,`Expected ${runtimeFiles.length} direct deferred runtime scripts; found ${scriptSources.length}.`);
@@ -542,6 +544,8 @@ assert(/function\s+artifactControlMarkup\s*\(\s*n\s*,\s*locked\s*\)\s*\{\s*if\s*
 assert(!/function\s+artifactControlMarkup\s*\(\s*n\s*,\s*locked\s*\)\s*\{[\s\S]{0,500}?if\s*\(\s*n\s*===\s*4\s*\)\s*return\s*['"]{2}\s*;/.test(appCore),'Stage 04 visual controls must not be hidden as a substitute for canonical intent reuse.');
 
 const canonicalPrefixSuppliers=await verifyCanonicalPrefixSuppliers();
+const cooperativeDigestWork=await verifyCooperativeDigestWork();
+const cooperativeDigestPipeline=verifyCooperativeDigestPipeline();
 const completeRecordCarrierShapes=verifyCompleteRecordCarrierShapes();
 const sourceFamilyRecordHashDistinction=verifySourceFamilyRecordHashDistinction();
 const canonicalUtf8ByteObservation=await verifyCanonicalUtf8ByteObservation();
@@ -552,5 +556,5 @@ const importDigestScopes=verifyCanonicalDigestScopeControls();
 const digestScopeNativeFallback=verifyDigestScopeNativeFallback();
 const repeatedTextReuse=verifyRepeatedTextReuse();
 const registeredWholeSubjectViews=verifyRegisteredWholeSubjectViews(undefined,{kinds:[...exactNumberContext.closedLoopHash.hashPreimageRegistry.values()]});
-console.log(JSON.stringify({completeRecordCarrierShapes,canonicalArrayImplementationObjects,canonicalPrefixSuppliers,sourceFamilyRecordHashDistinction,canonicalUtf8ByteObservation,recordHashDistinction,importDigestScopes,digestScopeNativeFallback,repeatedTextReuse,registeredWholeSubjectViews,verificationObservations,sha256Vectors:true,canonicalOrdering:true,integerLikeKeyOrdering:true,unicodeScalarOrdering:true,safeIntegerBoundaries:true,ambiguousValuesRejected:24,registeredHashPreimageFailureClosed:true,registeredSetSemantics:true,contentRecordPreimagesRegistered:true,unknownContentHashKindRejected:true,canonicalRecordPreimageRegistered:true,closedLoopIdStable:true,closedLoopIdCollisionChecked:true,sharedBuildIdentity,runtimeScriptCount:runtimeFiles.length,workerSharesBuildIdentity:true,stage04RepeatAttachmentControlAbsent:true}));
+console.log(JSON.stringify({cooperativeDigestWork,cooperativeDigestPipeline,completeRecordCarrierShapes,canonicalArrayImplementationObjects,canonicalPrefixSuppliers,sourceFamilyRecordHashDistinction,canonicalUtf8ByteObservation,recordHashDistinction,importDigestScopes,digestScopeNativeFallback,repeatedTextReuse,registeredWholeSubjectViews,verificationObservations,sha256Vectors:true,canonicalOrdering:true,integerLikeKeyOrdering:true,unicodeScalarOrdering:true,safeIntegerBoundaries:true,ambiguousValuesRejected:24,registeredHashPreimageFailureClosed:true,registeredSetSemantics:true,contentRecordPreimagesRegistered:true,unknownContentHashKindRejected:true,canonicalRecordPreimageRegistered:true,closedLoopIdStable:true,closedLoopIdCollisionChecked:true,sharedBuildIdentity,runtimeScriptCount:runtimeFiles.length,workerSharesBuildIdentity:true,stage04RepeatAttachmentControlAbsent:true}));
 await import('./verify-stage02-primitives.mjs');

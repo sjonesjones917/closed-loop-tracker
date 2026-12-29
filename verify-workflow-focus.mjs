@@ -275,7 +275,15 @@ for(const variant of ['forward-clipped-next-action','retry-under-progress-banner
  const target=element(banner?'banner-covered-retry':'next-required-action',rect);if(!banner){target.tagName='DIV';nodes.set('#next-required-action',target);}
  target.scrollIntoView=options=>{const distance=rect.bottom>c.innerHeight?rect.bottom-c.innerHeight:Math.min(0,rect.top);calls.push({type:'scroll',id:target.id,options});rect.top-=distance;rect.bottom-=distance;c.window.scrollY+=distance;};
  c.window.scrollBy=options=>{calls.push({type:'residual-scroll',id:target.id,options});rect.top-=options.top;rect.bottom-=options.top;c.window.scrollY+=options.top;};
- const store={async saveCheckpoint(jobId,{view}){saves.push({jobId,scrollY:view.scrollY});calls.push({type:'checkpoint',scrollY:view.scrollY});return 'FINAL-CAPTURE-CHECKPOINT-'+saves.length;},async historyList(jobId){return {jobId,entries:[],sessions:{},redo:[],undoId:null,activeId:'FINAL-CAPTURE-CHECKPOINT-'+saves.length};},async listRecoverableProjects(){return [];},async pendingBackupImportIdentity(){return null;}};
+ const store={
+  async saveCheckpoint(jobId,{view}){saves.push({jobId,scrollY:view.scrollY});calls.push({type:'checkpoint',scrollY:view.scrollY});return 'FINAL-CAPTURE-CHECKPOINT-'+saves.length;},
+  async readHistoryPage(jobId,{selectedId=null}={}){
+   const generation=0,activeId='FINAL-CAPTURE-CHECKPOINT-'+saves.length,selectionId=selectedId??activeId;
+   const overview={schema:'closed-loop-recovery/1',jobId,generation,total:0,activeId,activeProjectSha256:null,activeRevision:0,activeViewOverride:null,activeEntry:null,undoId:null,redoId:null,sessionStartId:null};
+   return {jobId,generation,total:0,offset:0,limit:100,entries:[],overview,selectedId:selectionId,selected:null,selectionMissing:selectionId!==null,cursor:{schema:'closed-loop-history-page/1',jobId,generation,entryCount:0,offset:0,limit:100},newer:null,older:null,readCost:'LEGACY_COMPLETE_HISTORY_ROW',integrityReceipt:false};
+  },
+  async listRecoverableProjects(){return [];},async pendingBackupImportIdentity(){return null;}
+ };
  const project={job:{JOB_ID:'FOCUS-FINAL-CAPTURE-'+variant},revision:5,projectSha256:'FINAL-CAPTURE-PROJECT',historyActivationId:null,activeView:'Workflow',activeStage:9};
  c.history={state:null};const leave=c.ui.viewCapture.enter({project,store});let release=()=>{},actionDone=true;
  try{

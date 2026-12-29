@@ -8,7 +8,7 @@ import {downloadSyntheticHandoff} from './test-browser-handoff-authorization.mjs
 
 const LEGACY_SHA='e55c61ddd5cd32109668d8df05f66fefe492968beeeda844acaadedd85a8e926';
 const FIXTURE='verification/manifest-stage01-legacy-writer-20261011.json.gz';
-const RUNTIME=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
+const RUNTIME=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js'];
 const TEST_INPUTS=['verify-browser-recovery.mjs','operator-browser-driver.mjs','test-manifest-current-work-recovery-browser.mjs','test-zip.mjs','test-browser-handoff-authorization.mjs',FIXTURE];
 export const RECOVERY_CHECK_IDS=Object.freeze(['current-work-recovery.manifest.prepare-retains-original','current-work-recovery.manifest.unaccepted-review-cold-preservation','current-work-recovery.manifest.confirmed-native-cold-pair']);
 export const RECOVERY_OBJECTIVE='Produce the requested complete filing from the supplied description.';
@@ -49,7 +49,7 @@ export function assertCurrentRecoveryMapping(project,change,artifactId){
 }
 
 const RECOVERY_PHASES=['HISTORICAL_FIXTURE','CURRENT_RECOVERY','CURRENT_UNACCEPTED_COLD','CURRENT_COLD_COMMIT'];
-const STORE_RUNTIME=['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'];
+const STORE_RUNTIME=['workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js'];
 export function assertRecoveryResources(report,{sourceHashes,phases=RECOVERY_PHASES}){
  const rows=report.servedResources,overrides=report.overrideResponses;
  assert.ok(Array.isArray(rows)&&Array.isArray(overrides),'RECOVERY_CONTEXT_RESOURCE_ARRAYS');
@@ -61,7 +61,7 @@ export function assertRecoveryResources(report,{sourceHashes,phases=RECOVERY_PHA
   const cohort=rows.filter(row=>row.phase===phase),workerRows=cohort.filter(row=>row.executionContext==='STORE_WORKER');
   const targets=report.workerTargets.filter(row=>row.phase===phase),observations=report.sourcePhases.filter(row=>row.phase===phase);assert.equal(observations.length,1,'RECOVERY_PHASE_OBSERVATION');const observation=observations[0];assert.equal(observation.sealedAfterOperations,true);assert.equal(observation.attachmentObservation,'CDP_TARGET_AUTO_ATTACH_ACTIVE');
   assert.ok(targets.length<=1,'RECOVERY_WORKER_TARGET_POPULATION');if(phase!=='CURRENT_COLD_COMMIT')assert.equal(targets.length,1,'RECOVERY_REQUIRED_WRITE_WORKER '+phase);
-  assert.equal(observation.workerExecutionState,targets.length?'EXECUTED':'NOT_EXECUTED');assert.deepEqual(observation.workerSessionIds,targets.map(row=>row.sessionId));assert.equal(cohort.length,9+targets.length*8,'RECOVERY_PHASE_RESOURCE_POPULATION '+phase);assert.equal(workerRows.length,targets.length*8,'RECOVERY_WORKER_SCRIPT_POPULATION');
+  assert.equal(observation.workerExecutionState,targets.length?'EXECUTED':'NOT_EXECUTED');assert.deepEqual(observation.workerSessionIds,targets.map(row=>row.sessionId));assert.equal(cohort.length,RUNTIME.length+targets.length*STORE_RUNTIME.length,'RECOVERY_PHASE_RESOURCE_POPULATION '+phase);assert.equal(workerRows.length,targets.length*STORE_RUNTIME.length,'RECOVERY_WORKER_SCRIPT_POPULATION');
   let workerUrl,context;const firstWorker=workerRows[0];
   if(targets.length){const target=targets[0];assert.equal(target.type,'worker');assert.ok(target.targetId&&target.sessionId);assert.ok(['ATTACHED','ATTACHED,DETACHED'].includes(target.lifecycle.join(',')));assert.equal(new Set(workerRows.map(row=>row.sessionId)).size,1,'RECOVERY_WORKER_SESSION '+phase);assert.equal(new Set(workerRows.map(row=>row.workerTargetUrl)).size,1,'RECOVERY_WORKER_TARGET '+phase);assert.equal(firstWorker.sessionId,target.sessionId);assert.equal(firstWorker.workerTargetUrl,target.url);workerUrl=new URL(target.url);context=workerUrl.searchParams.get('storeContext');assert.ok(context);assert.ok(!workers.has(context),'RECOVERY_COLD_WORKER_CONTEXT_REUSED');workers.add(context);}
   for(const [executionContext,names]of [['PAGE',RUNTIME],['STORE_WORKER',targets.length?STORE_RUNTIME:[]]])for(const filename of names){

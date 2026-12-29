@@ -4,20 +4,15 @@ import {createHash} from 'node:crypto';
 import {gunzipSync} from 'node:zlib';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
 
-// Fast mechanism regression for the actual all-stage operator failure. This
-// deliberately scales ONLY the disposable VM's compressed-history byte budget.
-// It is not a production-capacity or browser-journey acceptance claim.
+// Measure the bytes used by twelve view-only saves over a fixed project.
 const source=fs.readFileSync(process.env.HISTORY_SOURCE||'project-store.js','utf8');
 const capacity=2*1024*1024,views=12;
-const anchor='maxCompressedProjectBytes:512*1024*1024';
-assert.equal(source.split(anchor).length-1,1,'The declared production history capacity changed unexpectedly.');
-const boundedSource=source.replace(anchor,`maxCompressedProjectBytes:${capacity}`);
 const observations=[],faultMode=process.argv.find(value=>value.startsWith('--fault='))?.slice(8);
 if(faultMode&&faultMode!=='duplicate-project-body')throw new Error('Unknown implementation fault: '+faultMode);
 const sourceSha256=createHash('sha256').update(source).digest('hex');
 const emit=(name,result,details={})=>{const row={caseId:name,result,...details};observations.push(row);console.error(JSON.stringify(row));};
 const makeRuntime=(additionalFault=null)=>{
- let text=boundedSource;
+ let text=source;
  if(faultMode==='duplicate-project-body'){
   // The fault duplicates the full canonical body, bypassing both supported
   // encodings that now share its contents across retained checkpoints.
@@ -35,7 +30,7 @@ project.job.EXACT_USER_OBJECTIVE_VERBATIM=text;
 engine.ensureShape(project);engine.recalculate(project);
 project=await store.writeProject(project,{expectedProjectRevision:0});
 const initial=await store.historyList(project.job.JOB_ID),startId=initial.activeId,expected=copy(project.projectData),saved=[];
-emit('HISTORY-SHARING-BASELINE','OBSERVED',{sourceSha256,implementationFault:faultMode||null,basis:'Synthetic Stage 01 human text and saved draft views through production persistence, Node transaction adapter; not a browser or production-byte-capacity claim.',declaredProductionCapacity:512*1024*1024,disposableCapacity:capacity,initialCompressedBytes:initial.compressedProjectBytes,initialCheckpoints:initial.entries.length,humanTextBytes:Buffer.byteLength(text),viewsToPreserve:views});
+emit('HISTORY-SHARING-BASELINE','OBSERVED',{sourceSha256,implementationFault:faultMode||null,basis:'Synthetic Stage 01 human text and saved draft views through production persistence, Node transaction adapter; not a browser or production-byte-capacity claim.',fixtureByteBudget:capacity,initialCompressedBytes:initial.compressedProjectBytes,initialCheckpoints:initial.entries.length,humanTextBytes:Buffer.byteLength(text),viewsToPreserve:views});
 try{
  for(let index=0;index<views;index++){
   const view=copy({activeView:'Workflow',activeStage:1,scrollX:0,scrollY:index,drafts:{'#job-objective':{value:'Unaccepted draft '+index}}});
@@ -45,7 +40,7 @@ try{
  }
  const history=await store.historyList(project.job.JOB_ID);
  assert.equal(history.entries.length,initial.entries.length+views,'Every promised view remains addressable.');
- assert.ok(history.compressedProjectBytes<=capacity);
+ assert.ok(history.compressedProjectBytes<=capacity,'HISTORY_STORAGE_AMPLIFICATION_ORACLE: view-only saves duplicated retained project data');
  assert.deepEqual((await store.readProject(project.job.JOB_ID)).projectData,expected);
  emit('HISTORY-SHARING-PROGRESSION','PASS',{completedViews:saved.length,checkpoints:history.entries.length,compressedProjectBytes:history.compressedProjectBytes});
  for(const point of saved){assert.deepEqual(await store.readHistoryView(project.job.JOB_ID,point.id),point.view);}

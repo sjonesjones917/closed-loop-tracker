@@ -6,7 +6,7 @@ import {validateBrowserExecution,loadBrowserExpectedSite,waitForBrowserExecution
 
 // Explicit synthetic admission controls. These test receipt rejection, not a
 // browser, physical device, deployed site, or the application assertions.
-const names=['index.html','workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js','TEST_PROJECT.json','.nojekyll'];
+const names=['index.html','workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js','TEST_PROJECT.json','.nojekyll'];
 const sourceCommit='1'.repeat(40),suite='synthetic-browser-receipt-control.mjs',digest='2'.repeat(64),buildIdentity='build-sha256-'+digest;
 const manifest={sourceCommit,canonicalOrigin:'https://sjonesjones917.github.io',canonicalBasePath:'/closed-loop-tracker/',manifestDigest:{digest},buildIdentity,runtimeResources:names.map((path,index)=>({path,byteSize:index,digest,buildIdentity}))};
 function fixture(scope='LOCAL'){

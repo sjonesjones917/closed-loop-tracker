@@ -1,3 +1,11 @@
+import {verifyCheckpointProgressPipeline} from './test-checkpoint-progress-pipeline.mjs';
+import {verifyHistoryPublicationPipeline} from './test-history-publication-pipeline.mjs';
+import {verifyPrivateHistoryReadersPipeline} from './test-private-history-readers-pipeline.mjs';
+import {verifyHistoryCachePipeline} from './test-history-cache-pipeline.mjs';
+import {verifyBytePagePipeline} from './test-byte-page-pipeline.mjs';
+import {verifyBackupBufferPipeline} from './test-backup-buffer-pipeline.mjs';
+import {verifyHistoryPagingPipeline} from './test-history-paging-pipeline.mjs';
+import {verifyCooperativeDigestPipeline} from './test-cooperative-digest-pipeline.mjs';
 import {verifyStage10ExactHashing} from './test-stage10-exact-hashing.mjs';
 import {verificationCatalog} from './verification-evidence-catalog.mjs';
 import {verifyBrowserExtraMixedRecovery} from './test-browser-extra-mixed-recovery.mjs';
@@ -11,6 +19,15 @@ import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {verifyUiAcceptanceContract,verifyUiAcceptancePresentation} from './test-ui-acceptance-contract.mjs';
 import {verifyExpectedVarianceContract} from './test-expected-variance-contract.mjs';
 import {verifySpecifiedJobFieldRegistry,verifySpecifiedJobFieldMutants,verifySpecifiedCarrierFieldRegistry,verifySpecifiedCarrierFieldMutants,verifyConditionalDeferredManifestCarrier,verifyRecoverySourceReferenceCarrier,verifyBackupImportStagingCarrier,verifyResponseStagingRecoveryCarriers,verifyJobPointerTargets,verifyMobileAcceptanceSessionCarriers,verifyMobileAcceptanceSessionMergeContract,verifyArtifactByteReferenceCarrier} from './test-specification-field-registry.mjs';
+
+verifyHistoryCachePipeline();
+verifyBytePagePipeline();
+verifyBackupBufferPipeline();
+verifyHistoryPagingPipeline();
+verifyCheckpointProgressPipeline();
+verifyHistoryPublicationPipeline();
+verifyPrivateHistoryReadersPipeline();
+verifyCooperativeDigestPipeline();
 
 function loadSchema(source=fs.readFileSync('workflow-schema.js','utf8'),onContext=null){
   const context={console,TextEncoder,TextDecoder,crypto:webcrypto,dispatchEvent(){},Event:function Event(type){this.type=type}};

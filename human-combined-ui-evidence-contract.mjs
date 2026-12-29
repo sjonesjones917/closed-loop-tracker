@@ -1,7 +1,7 @@
 // Scoped Stage01 UI report predicates. No external human/all-stage/full-clause proof.
 export const HUMAN_UI_MODES=['EXACT','CORRECTION','REUSED'];
 export const HUMAN_UI_IDS=['human-combined-ui.exact-pair','human-combined-ui.correction-replacement','human-combined-ui.current-raw-reuse'];
-export const HUMAN_UI_RUNTIME_SOURCES=['index.html','workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js'];
+export const HUMAN_UI_RUNTIME_SOURCES=['index.html','workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js'];
 export const HUMAN_UI_TEST_SOURCES=['test-human-combined-ui.mjs','test-human-combined-ui-seed.html','test-human-combined-ui-seed.js','human-fixture.js','operator-browser-driver.mjs','human-combined-ui-evidence-contract.mjs'];
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),positive=x=>Number.isSafeInteger(x)&&x>0;
 const exact=(a,b)=>Array.isArray(a)&&a.length===b.length&&new Set(a).size===a.length&&b.every(x=>a.includes(x));
@@ -28,8 +28,8 @@ export const HUMAN_UI_CONSUMER_CASE_IDS=[
  ...['actualAppCore','actualDom','nativeIndexedDB','storageWorkerEnabled','freshDocumentPublicRead','rawByteEquality'].map(field=>'missing-boundary-'+field),
  ...['realHuman','realExternalAgent','deployedBrowser','wholeClausePASS','currentGlobalReceiptPASS','releasePASS'].map(field=>'false-proof-'+field),
  'malformed-legacy-emitted-observations','wrong-served-fixture','valid-independent-source-fingerprint',
- ...['index.html','workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js'].map(name=>'wrong-runtime-'+name),
+ ...['index.html','workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js'].map(name=>'wrong-runtime-'+name),
  ...['test-human-combined-ui.mjs','test-human-combined-ui-seed.html','test-human-combined-ui-seed.js','human-fixture.js','operator-browser-driver.mjs','human-combined-ui-evidence-contract.mjs'].flatMap(name=>['missing','wrong'].map(kind=>kind+'-test-'+name)),
  'exact-new-html-path','new-html-traversal-rejected','scope-qualified-selector-LOCAL','scope-qualified-selector-DEPLOYED','missing-ui-marker','duplicate-ui-marker','actual-receipt-additive-ui-identity-branch','actual-receipt-stale-ui-seed'
 ];
-export function completeHumanCombinedUiConsumers(r){return r?.status==='PASS'&&r.synthetic===true&&r.actualBrowser===false&&r.eligibleReceiptCreated===false&&r.caseCount===77&&Array.isArray(r.cases)&&exact(r.cases.map(row=>row?.caseId),HUMAN_UI_CONSUMER_CASE_IDS)&&r.cases.every(row=>row.result==='PASS'||row.result==='DETECTED');}
+export function completeHumanCombinedUiConsumers(r){return r?.status==='PASS'&&r.synthetic===true&&r.actualBrowser===false&&r.eligibleReceiptCreated===false&&r.caseCount===84&&Array.isArray(r.cases)&&exact(r.cases.map(row=>row?.caseId),HUMAN_UI_CONSUMER_CASE_IDS)&&r.cases.every(row=>row.result==='PASS'||row.result==='DETECTED');}

@@ -18,6 +18,10 @@ async function fixture({sourceOverrides={}}={}){
  const app=sourceOverrides['app-core.js']??fs.readFileSync('app-core.js','utf8'),start=app.indexOf('async function saveJob('),end=app.indexOf('\n',start);assert.ok(start>=0&&end>start);
  vm.runInContext(app.slice(start,end)+'\nglobalThis.saveHumanJobFixture=saveJob;',r.runtime,{filename:'app-core.js:actual-saveJob'});await r.runtime.saveHumanJobFixture();
  assert.deepEqual(JSON.parse(JSON.stringify(Object.fromEntries(fields.map(f=>[f,p.job[f]])))),HUMAN_JOB_CONTROL_VALUES,'HUMAN_JOB_AUTHORITY_SETUP_ORACLE');
+ const savedRevision=p.revision;
+ r.runtime.clone=()=>{throw new Error('Saving unchanged Job fields cloned the selected project');};
+ try{await r.runtime.saveHumanJobFixture();}finally{r.runtime.clone=r.copy;}
+ assert.equal(p.revision,savedRevision,'Unchanged Job fields caused a project write');
  const next=r.copy(p),issued=r.prompts.reserveAndBuildPromptRecord(next,1,{operation:'COMPLETE'},{owningTabInstance:'SYNTHETIC-JOB-AUTHORITY'}).prompt;
  p=await r.store.writeProject(next,{expectedProjectRevision:p.revision,expectedStateSha256:p.projectSha256});let prompt=p.projectData.generatedPrompts.find(x=>x.instructionId===issued.instructionId);({project:p,prompt}=await authorizeSyntheticHandoff(r,{project:p,prompt}));return {r,p,prompt};
 }
@@ -77,9 +81,9 @@ export async function verifyHumanAnswerLaterContext(){
   t.reportResponseFailure=(message,error)=>{const before=t.responseActionFailure;t.humanAnswerActualReporter(message,error);if(t.responseActionFailure&&t.responseActionFailure!==before)failures.push(error);};
   return {failures,announcements,focus,renders};
  };
- const noReviewFailure=(r,ui)=>{
+ const noReviewFailure=(r,ui,expectedAnnouncements=[])=>{
   assert.equal(r.runtime.responseActionFailure,null,'HUMAN_ANSWER_CORRECTION_REVIEW_NO_RESPONSE_FAILURE_ORACLE');
-  assert.equal(ui.failures.length,0);assert.equal(ui.announcements.length,0);
+  assert.equal(ui.failures.length,0);assert.deepEqual(ui.announcements,expectedAnnouncements,'HUMAN_ANSWER_REVIEW_ANNOUNCEMENT_ORACLE');
   assert.equal(r.runtime.operatorActionInFlight.failed,false);assert.equal(ui.focus.includes('RETRY'),false);
  };
  const coldRead=async(source,jobId)=>{
@@ -175,7 +179,7 @@ export async function verifyHumanAnswerLaterContext(){
   assert.equal(beforeReviewConfirmation.p.job.CURRENT_INPUT_VERSION,originalVersion);
   assert.equal(beforeReviewConfirmation.p.projectData.humanInputAnswers.length,0);
   assert.equal(beforeReviewConfirmation.r.ingestion.findProposal(beforeReviewConfirmation.p,correction.proposalId).status,'PENDING_OPERATOR_REVIEW');
-  noReviewFailure(correction.r,correctionUi);
+  noReviewFailure(correction.r,correctionUi,['Review replacement. Choose Accept replacement or Keep current progress.']);
   await correction.r.runtime.confirm();
  }else assert.equal(failures.length,0);
  assert.deepEqual(failures.map(error=>error.code),correctionReviewDiagnosticCodes,'HUMAN_ANSWER_CORRECTION_CONFIRM_NO_NEW_FAILURE_ORACLE');

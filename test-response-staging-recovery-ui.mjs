@@ -9,8 +9,12 @@ const plain=value=>JSON.parse(JSON.stringify(value));
 function fixture(source,{rows=[],error=null,missingAPI=false,startupError=null,deferred=null}={}){
  const host={innerHTML:'',insertAdjacentHTML(position,html){assert.equal(position,'afterbegin');this.innerHTML=html+this.innerHTML;}},summary={textContent:''},undo={hidden:true},bindings=[];
  const nodes=new Map([['#project-history',host],['#history-control > summary',summary],['#history-undo',undo]]);
- const storedHistory={jobId:'SYNTHETIC-RECOVERY-A',entries:[{id:'SAVED-VERSION',label:'Saved project',createdAt:'2026-10-06T00:00:00Z'}],activeId:'SAVED-VERSION',sessions:{},redo:[],undoId:'PREVIOUS-SAVED-VERSION'};
- const reads=[],store={HISTORY_LIMITS:{maxCheckpoints:2048},historyList:async jobId=>{reads.push(['history',jobId]);return structuredClone(storedHistory);},listRecoverableProjects:async()=>[],listQuarantinedProjects:async()=>[],pendingBackupImportIdentity:async()=>null};
+ // Supplied page/overview metadata matches the current History read API; this
+ // presentation fixture does not exercise storage or page traversal.
+ const savedEntry={id:'SAVED-VERSION',label:'Saved project',createdAt:'2026-10-06T00:00:00Z',stage:1,projectSha256:'1'.repeat(64),workSha256:'2'.repeat(64),viewSha256:'3'.repeat(64),sessionStart:false,unavailable:false};
+ const entries=[savedEntry,{...savedEntry,id:'PREVIOUS-SAVED-VERSION',label:'Previous saved project',createdAt:'2026-10-05T00:00:00Z'}];
+ const storedHistory={schema:'closed-loop-recovery/1',jobId:'SYNTHETIC-RECOVERY-A',generation:2,total:entries.length,activeId:savedEntry.id,activeProjectSha256:savedEntry.projectSha256,activeRevision:1,activeViewOverride:null,activeEntry:savedEntry,undoId:'PREVIOUS-SAVED-VERSION',redoId:null,sessionStartId:null};
+ const reads=[],store={HISTORY_LIMITS:{maxCheckpoints:2048},readHistoryPage:async(jobId,{selectedId=null}={})=>{reads.push(['history',jobId]);const selectionId=selectedId??storedHistory.activeId,selected=entries.find(entry=>entry.id===selectionId)||null;return structuredClone({jobId,generation:storedHistory.generation,total:entries.length,offset:0,limit:100,entries,overview:storedHistory,selectedId:selectionId,selected,selectionMissing:selectionId!==null&&!selected,cursor:{schema:'closed-loop-history-page/1',jobId,generation:storedHistory.generation,entryCount:entries.length,offset:0,limit:100},newer:null,older:null,readCost:'LEGACY_COMPLETE_HISTORY_ROW',integrityReceipt:false});},listRecoverableProjects:async()=>[],listQuarantinedProjects:async()=>[],pendingBackupImportIdentity:async()=>null};
  if(!missingAPI)store.listResponseStagingRecovery=async jobId=>{reads.push(['recovery',jobId]);if(deferred)return await deferred;if(error)throw error;return rows;};
  const runtime=createVerifierRuntime({document:{currentScript:null,querySelector:key=>{if(!nodes.has(key))nodes.set(key,{disabled:false,hidden:true,dataset:{},setAttribute(){},removeAttribute(){},getAttribute(){return null;},classList:{contains(){return false;},add(){},remove(){}}});return nodes.get(key);},querySelectorAll:()=>[]},__recoveryStore:store,__recoveryBindings:bindings,closedLoopStagingRecoveryError:startupError});
  const end=source.indexOf('globalThis.closedLoopAppReady=false;');assert(end>0,'RESPONSE_RECOVERY_UI_SOURCE_BOUNDARY_ORACLE');
@@ -92,11 +96,24 @@ export async function verifyResponseStagingRecoveryUI({appSource=fs.readFileSync
   assert.equal(f.host.innerHTML,'Existing current project B history','RESPONSE_RECOVERY_STALE_PROJECT_ORACLE');assert.equal(f.ui.state().jobId,'SYNTHETIC-RECOVERY-B');assert.deepEqual(plain(f.ui.state().rows),before.rows,'RESPONSE_RECOVERY_STALE_PROJECT_ORACLE');assert.equal(f.bindings.length,0);assert.equal(f.ui.state().history,before.history);
   cases.push({caseId:'UI-RESPONSE-RECOVERY-STALE-PROJECT',result:'PASS',lateMetadataCannotReplaceCurrentProject:true});
  }
+ // A recovery write refused by a full browser says why, in plain words (Q-01).
+ {
+  const f=fixture(appSource,{startupError:'QuotaExceededError'}),O='RESPONSE_RECOVERY_STORE_FULL_ORACLE: ';
+  try{
+   f.runtime.closedLoopStagingRecoveryStoreFull=true;await f.ui.refresh();usable(f);
+   assert(f.host.innerHTML.includes('File recovery could not finish. Existing project and file data have been preserved. Reload to retry recovery before staging files again.'),O+'the existing recovery sentence changed');
+   assert(f.host.innerHTML.includes('This happened because this browser has no room left to save. Your project and files are safe as they were. Export your project now, then make room on this device and reload this page.'),O+'the reason is not given');
+   assert.equal(f.summary.textContent,'History · Recovery needed',O+'the History heading changed while the notice is not shown');
+   f.runtime.closedLoopStoreFull={name:'Error',code:'22',message:'QuotaExceededError',exportUnrecorded:false};f.ui.paint();
+   assert.equal(f.summary.textContent,'History · Recovery needed · No room left to save',O+'the History heading does not name the full browser');
+  }finally{f.runtime.closedLoopStagingRecoveryStoreFull=undefined;f.runtime.closedLoopStoreFull=undefined;}
+  cases.push({caseId:'UI-RESPONSE-RECOVERY-STORE-FULL',result:'PASS',reasonGiven:true,historyHeadingNamesFullBrowser:true});
+ }
  return {schema:'closed-loop-response-staging-recovery-ui-check/1',passed:true,synthetic:true,actualBrowser:false,boundary:'Actual app refresh, recovery markup and History renderer with supplied metadata/read failures and DOM stand-ins; storage and browser recovery verified by their owners.',sourceSha256:{'app-core.js':createHash('sha256').update(appSource).digest('hex'),'test-response-staging-recovery-ui.mjs':createHash('sha256').update(fs.readFileSync(import.meta.filename)).digest('hex')},cases};
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
  let appSource=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8');const fault=process.argv.find(arg=>arg.startsWith('--fault='))?.slice('--fault='.length);
- const faults={'all-files-as-response':["const raw=row.kind==='RAW_RESPONSE',returned=row.kind==='RETURNED_FILE';","const raw=true,returned=row.kind==='RETURNED_FILE';"],'repeat-stale-response':["const stale=raw&&[","const stale=false&&["],'missing-diagnostics':['function responseStagingRecoveryMarkup(){','function responseStagingRecoveryMarkup(){return "";'],'stale-project':['if(current.job.JOB_ID!==jobId)return;[historyState,recoveryProjects,quarantinedProjects,responseStagingRecovery]','[historyState,recoveryProjects,quarantinedProjects,responseStagingRecovery]']};
+ const faults={'all-files-as-response':["const raw=row.kind==='RAW_RESPONSE',returned=row.kind==='RETURNED_FILE';","const raw=true,returned=row.kind==='RETURNED_FILE';"],'repeat-stale-response':["const stale=raw&&[","const stale=false&&["],'missing-diagnostics':['function responseStagingRecoveryMarkup(){','function responseStagingRecoveryMarkup(){return "";'],'stale-project':['if(current.job.JOB_ID!==jobId||historyState?.jobId===jobId&&historyState.generation>page.generation)return;','if(historyState?.jobId===jobId&&historyState.generation>page.generation)return;']};
  if(fault){const [before,after]=faults[fault]||[];assert(before&&appSource.split(before).length===2,'RESPONSE_RECOVERY_UI_FAULT_ANCHOR_ORACLE');appSource=appSource.replace(before,after);}
  console.log(JSON.stringify(await verifyResponseStagingRecoveryUI({appSource}),null,2));
 }

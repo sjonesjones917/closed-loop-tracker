@@ -44,10 +44,15 @@ const PRIOR_OPERATION_REGISTRIES=Object.freeze([
 // an operation registry that build accepted (operationRegistries), no operation it declares changed meaning since that
 // build (changedOperations) and, for the batch 1/2 build, every binding is an artifact read through LOAD_ARTIFACT.
 // Nothing here comes from project data; any other build identity is refused as before. A release adds the build it
-// replaces here. Batch 1/2 is aac97bb6; batch 3 is 63806b68 (the same tree as 21a72521).
+// replaces here. Batch 1/2 is aac97bb6; batch 3 is 63806b68 (the same tree as 21a72521); the Cloudflare build is 77392ef0 (the same runtime bytes as 53718870).
 const PREVIOUSLY_LIVE_BUILDS=Object.freeze([
+  // The December Cloudflare build and the saved December site accepted the current and both prior registries.
+  // Their operation contracts and worker bytes are unchanged. Prior registry restrictions still apply at validation.
+  Object.freeze({runtimeBuildIdentity:'build-sha256-d96967ce87da973a3360e8f7815ff451783fbbf96e1ad73aa3cf7053eb87531e',operationRegistries:Object.freeze(['790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',PRIOR_OPERATION_REGISTRY_SHA256,'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d']),changedOperations:Object.freeze([]),artifactBindingsOnly:false}),
+  Object.freeze({runtimeBuildIdentity:'build-sha256-a39693f0fe8839fc2573fa73dcfce4a185fe9711084d06a00f59698bf8c934a4',operationRegistries:Object.freeze(['790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',PRIOR_OPERATION_REGISTRY_SHA256,'aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d']),changedOperations:Object.freeze([]),artifactBindingsOnly:false}),
   Object.freeze({runtimeBuildIdentity:'build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',operationRegistries:Object.freeze(['aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',PRIOR_OPERATION_REGISTRY_SHA256]),changedOperations:PRIOR_OPERATION_REGISTRIES[1].excludedOperations,artifactBindingsOnly:true}),
-  Object.freeze({runtimeBuildIdentity:'build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',operationRegistries:Object.freeze(['790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',PRIOR_OPERATION_REGISTRY_SHA256]),changedOperations:Object.freeze([]),artifactBindingsOnly:false})
+  Object.freeze({runtimeBuildIdentity:'build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',operationRegistries:Object.freeze(['790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',PRIOR_OPERATION_REGISTRY_SHA256]),changedOperations:Object.freeze([]),artifactBindingsOnly:false}),
+  Object.freeze({runtimeBuildIdentity:'build-sha256-1b398b33e3df3e053f75442d5681324f3c12b6d6664727b3f1c321d942a64112',operationRegistries:Object.freeze(['790b16417512c3f5d0e2e696089a6964596830e1cbbf45a2231273d5044abb89',PRIOR_OPERATION_REGISTRY_SHA256]),changedOperations:Object.freeze([]),artifactBindingsOnly:false})
 ]);
 
 /* Centralized implementation limits. These are support-contract limits, not claims

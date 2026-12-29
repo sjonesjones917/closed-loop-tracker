@@ -1,0 +1,106 @@
+Owner publishing amendment, decided 2026-11-23 (US Central time)
+
+Amendment ID: OWNER-PUBLISHING-20261123-1
+Repository: sjonesjones917/closed-loop-tracker
+
+1. Authority
+
+The owner of this application is the sole authority over the controlling
+specification. This record transcribes the owner's decision, given to the
+implementation agent in conversation on 2026-11-23 (US Central time). The
+conversation remains the controlling source if this transcription is
+ambiguous. No message identifier was captured; none is asserted here.
+
+Sections 3 to 8 were drafted by the implementation agent to carry out the
+decision. The owner has not reviewed this wording. Where the owner's words in
+section 2 and this wording differ, the owner's words control.
+
+2. The owner's words, verbatim
+
+"I give you the ok. As long as you tell me regularly what I've spent on ubicloud. Use cloudflare for publishing."
+
+The last sentence, "Use cloudflare for publishing.", is the decision recorded
+here. The first two sentences concern the use of rented machines and are not
+a change to the specification.
+
+3. The question this answered
+
+Summary, not a verbatim quotation: where the application is published while
+the owner's GitHub account is suspended and its GitHub Pages site cannot be
+served.
+
+4. The specification this amends
+
+Path: specification/closed-loop-reliability-controlling-implementation-specification.txt
+SHA-256: 3e1efd11b7f2b10995fe48f325d3639016ecbcbed78dd918046cc1131f831be9
+Byte length: 369901. Physical lines: 5851.
+
+The specification text has not been physically edited, for the reason given in
+section 4 of specification/owner-acceptance-amendment-20261113.txt. The change
+is made by this dated amendment recorded beside the text. The text, its
+manifest, the normative-requirement register and their governance verifiers
+stay exactly as they are, and nothing is deleted.
+
+5. What changes
+
+5.1 The canonical deployment origin becomes:
+https://closed-loop-tracker.sjones-jones917.workers.dev
+5.2 The canonical deployment host becomes:
+closed-loop-tracker.sjones-jones917.workers.dev
+5.3 The production deployment environment becomes Cloudflare Workers static
+assets, identified in the deployment manifest as:
+cloudflare-workers-static-assets
+5.4 The canonical deployment base path is unchanged:
+/closed-loop-tracker/
+
+The application is therefore published at
+https://closed-loop-tracker.sjones-jones917.workers.dev/closed-loop-tracker/
+
+The previous values were the origin https://sjonesjones917.github.io, the host
+sjonesjones917.github.io and the environment github-pages (the GitHub Pages
+production environment). Note the hyphen in sjones-jones917 in the new host;
+the old host has none.
+
+6. Where the old values are stated
+
+Line SHA-256 values are of the line's bytes without its line feed.
+
+6.1 Line 11 (line SHA-256
+77209210035bbf8d2f850b79759a60168860eb4b049dc448debfeed20053535b):
+"Canonical deployment origin: https://sjonesjones917.github.io"
+Effect: the canonical deployment origin is the value of 5.1.
+
+6.2 Line 12 (line SHA-256
+dbbec8a6850e35f8d61f13bdb4d82b90ef84c9bcba03b6e3fd2ff7c139673001):
+"Canonical deployment base path: /closed-loop-tracker/"
+Effect: none. This line stays true as written.
+
+6.3 Line 5187 (line SHA-256
+7ebf58c20811d0a029ea2b5fb9ce82da185ef716a02660c38b3defb208809c1e), these
+parts only: the canonical origin, the host, and "the GitHub Pages production
+environment".
+Effect: the deployment manifest binds the origin of 5.1, the host of 5.2 and
+the environment of 5.3. The rest of line 5187 is unchanged: the base path,
+the no-cross-origin-redirect policy, the permitted same-origin
+runtime-resource set and every rejection it lists stay as written. Its
+sentence "Identical bytes served from another origin do not satisfy the
+authorized deployment identity" stays, and now protects the origin of 5.1:
+bytes served from https://sjonesjones917.github.io or any other origin do not
+satisfy the authorized deployment identity.
+
+7. What is not changed
+
+No behavioural test, regression obligation, negative case, limit, timeout,
+refusal or other acceptance condition is dropped, weakened or skipped by this
+amendment. The deployed-byte check, the origin and base-path verification, the
+local and deployed browser proofs, the physical iPhone Safari acceptance, the
+proof order and the release-tag condition remain as written, and are now
+carried out against the origin of 5.1. The application's runtime files are not
+changed by this amendment. If a condition proves unreachable at the new host,
+it is reported to the owner; it is not removed under this amendment.
+
+8. What this record does not claim
+
+It is not evidence that the application works, is deployed at the new origin,
+or has been accepted on a device. It is not an independent review. It records
+a decision only.

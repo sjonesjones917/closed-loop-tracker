@@ -91,6 +91,7 @@ const canonicalNativeArraySource=canonicalReflectApply(canonicalFunctionToString
 // a replaced method (JSON.stringify, Object.keys, Array.isArray, ...) is
 // dispatched exactly as before. A later rebinding of one of these global names
 // is not followed here; the digest-scope native baseline still reports it.
+const canonicalArrayLengthObservation=Symbol('canonical array length observation');
 const canonicalChunks=((Object,JSON,Number,String,Array)=>{
 function canonicalDataArrayPrototype(value){
   const prototype=Object.getPrototypeOf(value);
@@ -102,6 +103,7 @@ function canonicalDataArrayPrototype(value){
   return !!owner&&owner.value===prototype&&owner.writable===false&&owner.configurable===false&&canonicalReflectApply(canonicalFunctionToString,constructor.value,[])===canonicalNativeArraySource;
 }
 function* canonicalChunks(value){
+  const observed=arguments[1]===canonicalArrayLengthObservation?arguments[2]:null;
   // Frames retain only structural ancestry. Diagnostic paths are materialized
   // on refusal; successful canonical bytes never depend on a path string.
   // Child edges snapshot the original selected local before any later mutation
@@ -127,7 +129,10 @@ function* canonicalChunks(value){
       if(end===input.length){pending+='"';stack.pop();spareFrame=frame;}
     }else if(frame.kind==='colon'){pending+=':';stack.pop();spareFrame=frame;}
     else if(frame.kind==='array'){
-      if(frame.index===input.length){pending+=']';seen.delete(input);stack.pop();spareFrame=frame;}
+      if(frame.index===input.length){
+        if(observed&&frame.parent?.parent===root&&frame.parent.edge===observed.owner&&frame.edge===observed.field)observed.different=frame.index!==observed.length;
+        pending+=']';seen.delete(input);stack.pop();spareFrame=frame;
+      }
       else{
         const index=frame.index++,descriptor=Object.getOwnPropertyDescriptor(input,String(index));
         if(!descriptor||!Object.prototype.hasOwnProperty.call(descriptor,'value'))throw new TypeError(`Cannot canonically hash accessor property at ${diagnosticPath()}[${index}].`);
@@ -372,11 +377,23 @@ function createSha256(){
   return {update,updateText,digest};
 }
 function sha256Text(text){const digest=createSha256();digest.updateText(text);return digest.digest();}
-function sha256ValueCold(value){const digest=createSha256();let pending='';for(const chunk of canonicalChunks(value)){if(pending.length+chunk.length>16384){digest.updateText(pending);pending='';}pending+=chunk;}if(pending)digest.updateText(pending);return digest.digest();}
+function sha256ValueCold(value,observed=null){
+ const digest=createSha256(),chunks=observed?canonicalChunks(value,canonicalArrayLengthObservation,observed):canonicalChunks(value);
+ let pending='';
+ for(const chunk of chunks){
+  if(observed?.different)continue;
+  if(pending.length+chunk.length>16384){digest.updateText(pending);pending='';}
+  pending+=chunk;
+ }
+ if(observed?.different)return null;
+ if(pending)digest.updateText(pending);
+ return digest.digest();
+}
 // Private import computation scope. Every caller still supplies the complete
 // current preimage; this stores no validation, authority or activation result.
 const digestScopeData=new WeakMap();
-let activeDigestScope=null;
+let activeDigestScope=null,activeDigestRoots=null;
+const digestRootHas=WeakSet.prototype.has;
 const memoOwnKeys=Reflect.ownKeys,memoDescriptor=Object.getOwnPropertyDescriptor,
  memoPrototype=Object.getPrototypeOf,memoSame=Object.is,memoApply=Reflect.apply,memoWeakGet=WeakMap.prototype.get,memoHasOwn=Object.hasOwn,
  memoIsArray=Array.isArray,memoKeys=Object.keys,memoSort=Array.prototype.sort,memoMapGet=Map.prototype.get;
@@ -480,7 +497,8 @@ function memoValueEquals(expected,current,preparedGraph=null){
  return true;
 }
 function createCanonicalDigestScope(root){
- // Only the store import owner uses this with parser-owned ordinary JSON.
+ // Imports and response admission use parser-owned ordinary JSON. A native
+ // write can also enroll its own structured-cloned, synchronous documents.
  // Arbitrary JS objects/Proxies are not an admitted external input boundary.
  if(!digestScopePrimitivesCurrent())return null;
  const graph=memoGraph(root,50000,536870912);if(!graph)return null;
@@ -490,17 +508,17 @@ function createCanonicalDigestScope(root){
  }
  const scope=Object.freeze({});digestScopeData.set(scope,{snapshot,index,hits:0,misses:0,bypasses:0,entries:0,nodes:graph.nodes.size,edges:graph.edgeCount,stringCodeUnits:graph.units,disposed:false});return scope;
 }
-function withCanonicalDigestScope(scope,callback){
- const data=memoApply(memoWeakGet,digestScopeData,[scope]),previous=activeDigestScope;
- activeDigestScope=data&&!data.disposed?scope:null;
- try{const result=callback();if(result&&typeof result.then==='function')throw new TypeError('Digest scopes require synchronous computation.');return result;}finally{activeDigestScope=previous;}
+function withCanonicalDigestScope(scope,callback,roots=null){
+ const data=memoApply(memoWeakGet,digestScopeData,[scope]),previous=activeDigestScope,previousRoots=activeDigestRoots;
+ activeDigestScope=data&&!data.disposed?scope:null;activeDigestRoots=roots;
+ try{const result=callback();if(result&&typeof result.then==='function')throw new TypeError('Digest scopes require synchronous computation.');return result;}finally{activeDigestScope=previous;activeDigestRoots=previousRoots;}
 }
 function canonicalDigestScopeMatches(scope,value){const data=memoApply(memoWeakGet,digestScopeData,[scope]);return !!data&&!data.disposed&&digestScopePrimitivesCurrent()&&memoValueEquals(data.snapshot,value);}
 function canonicalDigestScopeStats(scope){const data=memoApply(memoWeakGet,digestScopeData,[scope]);return data?{hits:data.hits,misses:data.misses,bypasses:data.bypasses,entries:data.entries,nodes:data.nodes,edges:data.edges,stringCodeUnits:data.stringCodeUnits,disposed:data.disposed}:null;}
 function disposeCanonicalDigestScope(scope){const data=memoApply(memoWeakGet,digestScopeData,[scope]);if(data){data.disposed=true;data.snapshot=null;data.index.clear();}}
 function scopedSha256Value(value){
  const data=memoApply(memoWeakGet,digestScopeData,[activeDigestScope]);
- if(!data||data.disposed)return sha256ValueCold(value);
+ if(!data||data.disposed||activeDigestRoots&&!memoApply(digestRootHas,activeDigestRoots,[value]))return sha256ValueCold(value);
  // The scope indexes only objects; primitive values always use the cold path.
  if(value===null||typeof value!=='object'){data.bypasses++;return sha256ValueCold(value);}
  // A value with no indexed candidate always takes the cold path, so the
@@ -518,12 +536,25 @@ function scopedSha256Value(value){
 }
 
 function sha256Value(value){return scopedSha256Value(value);}
-// Cooperative digests yield after about 48 ms of work: each nested
-// setTimeout(0) waits at least 4 ms, and a shorter slice left much of a long
-// digest's wall time idle. One slice stays under the 50 ms long-task bound.
+// Return null only after the canonical encoder emitted a differently sized
+// array at the requested root member's field. Later input still passes the
+// entire canonical grammar, including rejection of malformed Unicode.
+function sha256ValueUnlessArrayLengthDiffers(value,owner,field,length){
+ if(this!==api)return this&&typeof this.sha256Value==='function'?this.sha256Value(value):sha256Value(value);
+ if(activeDigestScope||!digestScopePrimitivesCurrent()||typeof owner!=='string'||typeof field!=='string'||!Number.isSafeInteger(length)||length<0)return sha256Value(value);
+ const result=sha256ValueCold(value,{__proto__:null,owner,field,length,different:false});
+ return result===null&&!digestScopePrimitivesCurrent()?sha256Value(value):result;
+}
+// Check the elapsed interval after each input chunk. Prefer a browser
+// task continuation so frequent yields need not pay nested timer clamping;
+// hosts without that API retain the existing timer fallback. The 16 ms yield
+// threshold is checked at chunk boundaries; a producer or single chunk can
+// itself take longer. Waiting for input is included in this conservative check.
+function digestWorkTime(){return typeof globalThis.performance?.now==='function'?globalThis.performance.now():Date.now();}
+function yieldDigestWork(){return typeof globalThis.scheduler?.yield==='function'?globalThis.scheduler.yield():new Promise(resolve=>setTimeout(resolve,0));}
 async function sha256Chunks(chunks){
-  const digest=createSha256();let lastYield=Date.now();
-  for await(const chunk of chunks){if(ArrayBuffer.isView(chunk))digest.update(chunk instanceof Uint8Array?chunk:new Uint8Array(chunk.buffer,chunk.byteOffset,chunk.byteLength));else digest.updateText(chunk);if(Date.now()-lastYield>=48){await new Promise(resolve=>setTimeout(resolve,0));lastYield=Date.now();}}
+  const digest=createSha256();let lastYield=digestWorkTime();
+  for await(const chunk of chunks){if(ArrayBuffer.isView(chunk))digest.update(chunk instanceof Uint8Array?chunk:new Uint8Array(chunk.buffer,chunk.byteOffset,chunk.byteLength));else digest.updateText(chunk);const observed=digestWorkTime();if(observed-lastYield>=16||observed<lastYield){await yieldDigestWork();lastYield=digestWorkTime();}}
   return digest.digest();
 }
 function bytesToHex(bytes){return Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');}
@@ -544,10 +575,12 @@ function readWithDeadline(promise,label='Reading data',abort=null){
     Promise.resolve(promise).then(value=>finish(resolve,value),error=>finish(reject,error));
   });
 }
-async function sha256Bytes(bytes){
+async function sha256Bytes(bytes,{onProgress=null}={}){
+  if(onProgress!==null&&typeof onProgress!=='function')throw new TypeError('Byte progress callback must be a function.');
+  if(onProgress&&!(bytes instanceof Blob))throw new TypeError('Byte progress requires a Blob.');
   if(bytes instanceof Blob){
-    const digest=createSha256();let lastYield=Date.now();
-    for(let offset=0;offset<bytes.size;offset+=65536){digest.update(new Uint8Array(await readWithDeadline(bytes.slice(offset,offset+65536).arrayBuffer(),'Reading artifact bytes')));if(Date.now()-lastYield>=48){await new Promise(resolve=>setTimeout(resolve,0));lastYield=Date.now();}}
+    const digest=createSha256();let lastYield=digestWorkTime();
+    for(let offset=0;offset<bytes.size;offset+=65536){const chunk=new Uint8Array(await readWithDeadline(bytes.slice(offset,offset+65536).arrayBuffer(),'Reading artifact bytes'));digest.update(chunk);if(onProgress){const result=onProgress(offset+chunk.byteLength,bytes.size);if(result!==undefined){Promise.resolve(result).catch(()=>{});throw new TypeError('Byte progress callback must return undefined synchronously.');}}const observed=digestWorkTime();if(observed-lastYield>=16||observed<lastYield){await yieldDigestWork();lastYield=digestWorkTime();}}
     return digest.digest();
   }
   let view;if(bytes instanceof ArrayBuffer)view=new Uint8Array(bytes);else if(ArrayBuffer.isView(bytes))view=new Uint8Array(bytes.buffer,bytes.byteOffset,bytes.byteLength);else throw new TypeError('sha256Bytes requires an ArrayBuffer, ArrayBuffer view, or Blob.');
@@ -728,7 +761,7 @@ function evaluateTrustedTimeEvidence({basis='NONE'}={}){
   return Object.freeze({version:TRUSTED_TIME_VERSION,basis:normalizedBasis,trusted:false,attestationContractId:null,attributableExternalSystem:false});
 }
 
-const api={createCanonicalDigestScope,withCanonicalDigestScope,canonicalDigestScopeMatches,canonicalDigestScopeStats,disposeCanonicalDigestScope,version:'closed-loop-hash/9',IO_READ_TIMEOUT_MS,readWithDeadline,canonicalizationVersion:CANONICALIZATION_VERSION,idVersion:ID_VERSION,filenameVersion:FILENAME_VERSION,trustedTimeVersion:TRUSTED_TIME_VERSION,unicodeContract:UNICODE_CONTRACT,canonicalChunks,stableStringify,compareUnicodeScalarSequence,createSha256,sha256Text,sha256Value,sha256Chunks,sha256Bytes,rawResponseSha256,canonicalEnvelopeSha256,contentRecordValue,contentRecordSha256,recordSha256,registerHashPreimage,registerSetSemantics,registeredHashPreimage,hashRegistered,allocateCanonicalId,allocateCanonicalIdWithCollisionCheck,base32hex,assertPinnedUnicodeHost,pinnedNFD,pinnedNFC,defaultCaseFold,confusableSkeleton,normalizeFilename,filenameCollisionKeys,normalizeFilenameSet,normalizeDateTime,evaluateTrustedTimeEvidence,hashPreimageRegistry:HASH_PREIMAGE_REGISTRY,setSemanticsRegistry:SET_SEMANTICS_REGISTRY,contentRecordIdFields:CONTENT_RECORD_ID_FIELDS,knownVectors:Object.freeze({empty:sha256Text(''),abc:sha256Text('abc')})};
+const api={createCanonicalDigestScope,withCanonicalDigestScope,canonicalDigestScopeMatches,canonicalDigestScopeStats,disposeCanonicalDigestScope,version:'closed-loop-hash/9',IO_READ_TIMEOUT_MS,readWithDeadline,canonicalizationVersion:CANONICALIZATION_VERSION,idVersion:ID_VERSION,filenameVersion:FILENAME_VERSION,trustedTimeVersion:TRUSTED_TIME_VERSION,unicodeContract:UNICODE_CONTRACT,canonicalChunks,stableStringify,compareUnicodeScalarSequence,createSha256,sha256Text,sha256Value,sha256ValueUnlessArrayLengthDiffers,sha256Chunks,sha256Bytes,rawResponseSha256,canonicalEnvelopeSha256,contentRecordValue,contentRecordSha256,recordSha256,registerHashPreimage,registerSetSemantics,registeredHashPreimage,hashRegistered,allocateCanonicalId,allocateCanonicalIdWithCollisionCheck,base32hex,assertPinnedUnicodeHost,pinnedNFD,pinnedNFC,defaultCaseFold,confusableSkeleton,normalizeFilename,filenameCollisionKeys,normalizeFilenameSet,normalizeDateTime,evaluateTrustedTimeEvidence,hashPreimageRegistry:HASH_PREIMAGE_REGISTRY,setSemanticsRegistry:SET_SEMANTICS_REGISTRY,contentRecordIdFields:CONTENT_RECORD_ID_FIELDS,knownVectors:Object.freeze({empty:sha256Text(''),abc:sha256Text('abc')})};
 globalThis.closedLoopHash=Object.freeze(api);
 
 })();

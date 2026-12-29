@@ -2,7 +2,7 @@
 
 # Closed-Loop Reliability
 
-Live application: https://sjonesjones917.github.io/closed-loop-tracker/
+Live application: https://closed-loop-tracker.sjones-jones917.workers.dev/closed-loop-tracker/
 
 This repository contains one static, phone-first vanilla-JavaScript application with one HTML entry point: `index.html`. It implements exactly 30 closed-loop reliability stages and retains `JOB-20260823144121` as the authorized Stage 01-complete, Stage 02-next project.
 
@@ -90,7 +90,7 @@ The differences between the application and the specification text that were rul
 
 The controlling specification, including its authority and precedence rules, remains authoritative. The authorized acceptance controller creates a fresh target for the exact verified deployed build. This is repository release evidence, separate from ordinary agent handoff or project-stage completion. Write `mobile-target-input.json` with these observed values; the names below describe inputs, not completed evidence:
 
-- `sourceCommit` (full 40-character SHA), `deploymentManifestDigest` (64-character SHA-256), and `buildIdentity` from that deployment's manifest; `origin: "https://sjonesjones917.github.io"` and `basePath: "/closed-loop-tracker/"`.
+- `sourceCommit` (full 40-character SHA), `deploymentManifestDigest` (64-character SHA-256), and `buildIdentity` from that deployment's manifest; `origin: "https://closed-loop-tracker.sjones-jones917.workers.dev"` and `basePath: "/closed-loop-tracker/"`.
 - A new `testProjectId`, the actual `procedureVersion`, recorded `performer`, and actual `identityAssurance`. `HUMAN_OBSERVATION` of the physical device with recorded `SELF_ASSERTED` identity assurance is sufficient; do not claim stronger authentication.
 - `viewport: {width, height, devicePixelRatio}` with positive numbers measured on the device. Stage 30's physical-acceptance panel shows them, with the origin, base path and user agent, under **This device reports**; **Copy device facts** copies them under these same input names. The application compares them exactly, so read them in the Safari toolbar state and orientation in which the panel's buttons will be tapped. Also supply `deviceModel`, reported `iosVersion`, `iosBuild`, `safariVersion`, `webkitBuild`, and observed `safariUserAgent` as strings. The reported iOS version and Safari user agent are required. Hardware/WebKit facts unavailable to the observer may be `"UNKNOWN"`; missing optional iOS/WebKit build fields also become `"UNKNOWN"`.
 - `unavailableEnvironmentFacts`, an array (empty when none) of `{fact, reason, evidenceBasis}`. Each declared `"UNKNOWN"` device fact needs its actual reason and epistemic basis; do not invent a hardware or build identity. Optional `issuedAt` uses canonical UTC with milliseconds, and `challengeLifetimeSeconds` defaults to 3600. Evidence is accepted only from a manual (`workflow_dispatch`) run, which judges expiry when its final acceptance step executes, after every other job of that run has finished; for a target that will be submitted set `challengeLifetimeSeconds` to 86400 (the maximum), because that run takes many hours and the default expires before that step is reached.

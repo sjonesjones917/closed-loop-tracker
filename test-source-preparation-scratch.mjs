@@ -1,0 +1,18 @@
+// Disposable local implementation oracle. Not a browser persistence adapter.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+const abort=signal=>{if(signal?.aborted)throw Object.assign(Error('Scratch operation cancelled.'),{code:'JSON_PREPARATION_CANCELLED'});};
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+export async function createFileScratch(directory){
+ await fs.mkdir(directory,{recursive:false});let sequence=0n,page=0n;const stats={maxRecordBytes:0,maxReadBytes:0,maxTextChunkUnits:0,pages:0,pageBytes:0,records:0,ioWrites:0};
+ const location=id=>{if(typeof id!=='string'||!/^[srp][0-9a-f]{32}$/.test(id))throw TypeError('Invalid private scratch token.');return path.join(directory,id);};
+ async function allocate(prefix){const id=prefix+(++sequence).toString(16).padStart(32,'0');await fs.writeFile(location(id),'',{flag:'wx'});return id;}
+ async function append(id,record){const line=JSON.stringify(record)+'\n',bytes=Buffer.byteLength(line);if(bytes>16384)throw RangeError('Scratch metadata record exceeds bound.');stats.maxRecordBytes=Math.max(stats.maxRecordBytes,bytes);stats.records++;stats.ioWrites++;await fs.appendFile(location(id),line);}
+ async function* records(id,{signal}={}){const handle=await fs.open(location(id),'r'),buffer=Buffer.alloc(16384);let carry='';try{for(;;){abort(signal);const {bytesRead}=await handle.read(buffer,0,buffer.length,null);stats.maxReadBytes=Math.max(stats.maxReadBytes,bytesRead);if(!bytesRead)break;carry+=buffer.toString('utf8',0,bytesRead);let end;while((end=carry.indexOf('\n'))!==-1){const line=carry.slice(0,end);carry=carry.slice(end+1);if(Buffer.byteLength(line)>16384)throw RangeError('Oversized scratch record.');abort(signal);yield JSON.parse(line);}if(Buffer.byteLength(carry)>16384)throw RangeError('Unbounded scratch record.');}if(carry)throw Error('Truncated scratch metadata.');}finally{await handle.close();}}
+ async function appendText(id,text){if(typeof text!=='string'||text.length>16384)throw RangeError('Bounded text required.');stats.maxTextChunkUnits=Math.max(stats.maxTextChunkUnits,text.length);stats.ioWrites++;await fs.appendFile(location(id),Buffer.from(text,'utf16le'));}
+ async function* textChunks(id,{signal}={}){const handle=await fs.open(location(id),'r'),buffer=Buffer.alloc(16384);try{for(;;){abort(signal);const {bytesRead}=await handle.read(buffer,0,buffer.length,null);stats.maxReadBytes=Math.max(stats.maxReadBytes,bytesRead);if(!bytesRead)break;if(bytesRead%2)throw Error('Incomplete scratch code unit.');yield buffer.toString('utf16le',0,bytesRead);}}finally{await handle.close();}}
+ async function emit({type,sha256,bytes}){if(!(bytes instanceof Uint8Array)||bytes.byteLength>65536||sha(bytes)!==sha256)throw Error('Invalid emitted page.');const id=(++page).toString(16).padStart(32,'0'),ref={id,type,sha256,byteSize:bytes.length};await fs.writeFile(location('p'+id),bytes,{flag:'wx'});stats.pages++;stats.pageBytes+=bytes.length;return ref;}
+ async function readPage(ref,{signal}={}){abort(signal);const target=location('p'+ref.id),stat=await fs.lstat(target);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>65536||stat.size!==ref.byteSize)throw Error('Invalid scratch page size.');const bytes=await fs.readFile(target);abort(signal);stats.maxReadBytes=Math.max(stats.maxReadBytes,bytes.length);return bytes;}
+ return Object.freeze({createSequence:()=>allocate('s'),createText:()=>allocate('r'),append,records,appendText,textChunks,remove:async id=>fs.unlink(location(id)),emit,readPage,stats:()=>({...stats}),destroy:()=>fs.rm(directory,{recursive:true,force:false})});
+}

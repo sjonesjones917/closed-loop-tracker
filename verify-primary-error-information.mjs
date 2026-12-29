@@ -157,6 +157,83 @@ assert.equal(r.runtime.current,selectedBefore,'Pre-commit rejection changed the 
 assert.equal((await store.readProject(original.job.JOB_ID)).projectSha256,beforeRejected.projectSha256,'Pre-commit rejection changed committed data.');
 assert.doesNotMatch(report.textContent,/imported and saved/i,'Rejected import must not claim commit.');
 cases.push({caseId:'IMPORT-REJECTED-PRESERVES-COMMIT',result:'PASS',message:report.textContent});
+// A browser with no room left to save (Q-01). The recogniser is the store's
+// own; the reporter is the production slice evaluated above, with a recording
+// notice stub. Expected texts are literals.
+{
+ const O='STORE_FULL_PLAIN_WORDS_ORACLE: ',isFull=r.store.isStoreFullError;
+ assert.equal(typeof isFull,'function',O+'the store has no store-full recogniser');
+ for(const [label,value] of [['DOMException name',new DOMException('','QuotaExceededError')],['worker transport code 22',Object.assign(new Error('The quota has been exceeded.'),{code:22})],['worker transport message',new Error('QuotaExceededError')],['older Firefox name',{name:'NS_ERROR_DOM_QUOTA_REACHED'}]])assert.equal(isFull(value),true,O+'not recognised: '+label);
+ for(const [label,value] of [['a string','QuotaExceededError'],['code 22 as text',Object.assign(new Error('x'),{code:'22'})],['UnknownError',new DOMException('','UnknownError')],['abort without an error',new Error('IndexedDB transaction aborted.')],['a stale refusal',Object.assign(new Error('x'),{code:'STALE_PROJECT_REVISION'})],['a wrapped message',new Error('The saved view could not be restored. Your current project is preserved and History is available. QuotaExceededError')],['a cause only',Object.assign(new Error('x'),{cause:new DOMException('','QuotaExceededError')})]])assert.equal(isFull(value),false,O+'wrongly recognised: '+label);
+ const ACTION='This browser has no room left to save, so this change was not saved. Your project is safe as it was before. Export it now: open Project actions and choose Export complete project. Then make room on this device and reload this page to try again.';
+ const UNCONFIRMED='The action did not finish and the saved outcome needs verification. Review the stored project and History before retrying. No rollback is claimed.';
+ const HANDOFF='The stage package download started, but its export record could not be saved. QuotaExceededError';
+ const saved={current:r.runtime.current,operatorActionInFlight:r.runtime.operatorActionInFlight,historyRestoreController:r.runtime.historyRestoreController,noteStoreFull:r.runtime.noteStoreFull};
+ const notes=[],project=await r.store.readProject(a.job.JOB_ID),full=(extra={})=>Object.assign(new Error('QuotaExceededError'),{code:22},extra),marked=error=>{error[Symbol.for('closedLoop.viewCaptureFailure')]=true;return error;};
+ Object.assign(r.runtime,{current:project,historyRestoreController:null,noteStoreFull:error=>notes.push(error)});
+ const observe=(error,inFlight)=>{report.hidden=true;report.textContent='';report.diagnosticMarkup='';notes.length=0;r.runtime.operatorActionInFlight=inFlight?{lookOnly:false,jobId:project.job.JOB_ID,projectSha256:project.projectSha256,failed:false}:null;const heard=announcements.length;r.runtime.error=error;vm.runInContext('reportActionFailure(error)',r.runtime);return {hidden:report.hidden,text:report.textContent,details:report.diagnosticMarkup,announced:announcements.slice(heard),notes:notes.length};};
+ try{
+  const mustWrite=observe(full(),true);
+  assert.equal(mustWrite.hidden,false,O+'a refused change is not shown');
+  assert.ok(mustWrite.text.startsWith(ACTION),O+'a refused change is not explained in plain words: '+JSON.stringify(mustWrite.text));
+  assert.ok(mustWrite.details.includes('22')&&mustWrite.details.includes('QuotaExceededError'),O+'the browser code is not under Technical details: '+JSON.stringify(mustWrite.details));
+  assert.deepEqual(mustWrite.announced,[ACTION],O+'the announcement is not the plain message');
+  assert.equal(mustWrite.notes,1,O+'the store-full notice was not raised by a refused change');
+  const quiet=observe(marked(full()),false);
+  assert.ok(quiet.hidden===true&&quiet.text===''&&quiet.details==='',O+'a refused automatic view save opened the failure panel: '+JSON.stringify(quiet));
+  assert.deepEqual(quiet.announced,[],O+'a refused automatic view save was announced');
+  assert.equal(quiet.notes,1,O+'a refused automatic view save did not raise the store-full notice');
+  const markedAction=observe(marked(full()),true);
+  assert.ok(markedAction.hidden===false&&markedAction.text.startsWith(ACTION),O+'a refused view save before a change was not reported in plain words: '+JSON.stringify(markedAction.text));
+  const unconfirmed=observe(full({existingProjectsUnchanged:false}),true);
+  assert.ok(unconfirmed.text.startsWith(UNCONFIRMED),O+'an unconfirmed outcome lost its message: '+JSON.stringify(unconfirmed.text));
+  const handoff=observe(Object.assign(new Error(HANDOFF),{cause:full(),code:'HANDOFF_TRANSFER_RECORD_FAILED'}),true);
+  assert.ok(handoff.text.startsWith(HANDOFF),O+'a refused hand-off record lost its own message: '+JSON.stringify(handoff.text));
+  assert.equal(handoff.notes,0,O+'a refused hand-off record was taken for a full browser through its cause');
+ }finally{report.hidden=true;Object.assign(r.runtime,saved,{operatorActionInFlight:null});}
+ cases.push({caseId:'STORE-FULL-PLAIN-WORDS',result:'PASS',message:ACTION,quietAutomaticSave:true,unconfirmedOutcomeFirst:true,handoffRecordMessageKept:true});
+}
+// The export hands over its file when only its receipt is refused, after a
+// read confirms nothing moved; callers that read the receipt keep the refusal.
+// The real store runs on the suite's transaction adapter; only the receipt
+// put is refused, as a full browser refuses it, and nothing stored is damaged.
+{
+ const O='STORE_FULL_PLAIN_WORDS_ORACLE: ',job=(await r.store.createProject({commandId:'STORE-FULL-EXPORT'})).job.JOB_ID,receipt=()=>JSON.stringify(r.rows.get('meta').get('lastVerifiedExport:'+job)??null);
+ const nativeOpen=r.runtime.openStorageTransaction;let refuse=false,refusals=0,moveOnRefusal=null,moveBeforeCheck=null;
+ r.runtime.openStorageTransaction=async(names,mode)=>{
+  const list=Array.isArray(names)?names:[names];
+  if(mode!=='readwrite'&&moveBeforeCheck&&list.includes('projects')&&list.includes('meta')){const move=moveBeforeCheck;moveBeforeCheck=null;await move();}
+  const tx=await nativeOpen(names,mode);if(mode!=='readwrite'||!refuse)return tx;
+  return {...tx,objectStore:name=>{const target=tx.objectStore(name);return name!=='meta'?target:{...target,put:row=>{if(String(row?.key||'').startsWith('lastVerifiedExport')){refusals++;if(moveOnRefusal){moveBeforeCheck=moveOnRefusal;moveOnRefusal=null;}throw new DOMException('','QuotaExceededError');}return target.put(row);}};}};
+ };
+ try{
+  const recorded=await r.store.exportPackage(job);
+  assert.equal(r.store.exportWasRecorded(recorded),true,O+'an export with room to save was not recorded');
+  const before=receipt();assert.notEqual(before,'null',O+'the first export wrote no receipt');
+  refuse=true;
+  const handed=await r.store.exportPackage(job);
+  assert.ok(handed instanceof r.runtime.Blob||typeof handed?.arrayBuffer==='function',O+'no file was handed over when only its receipt was refused');
+  assert.equal(r.store.exportWasRecorded(handed),false,O+'an export whose receipt was refused is reported as recorded');
+  assert.equal(receipt(),before,O+'the refused receipt changed what is stored');
+  let required=null;try{await r.store.exportPackage(job,{requireReceipt:true});}catch(error){required=error;}
+  assert.ok(required&&r.store.isStoreFullError(required),O+'an export that needs its receipt was handed over without it: '+String(required?.message||required));
+  for(const [name,end] of [['async function exportPreDeliveryCheckpoint(','async function verifyStoredFilesNow('],['async function captureMobileInitialPackage(','function assertMobilePreparationBinding(']]){
+   const start=app.indexOf(name),stop=app.indexOf(end,start);assert.ok(start>=0&&stop>start,O+'missing '+name);
+   const options=[],failures=[],downloads=[],context=createVerifierRuntime({current:await r.store.readProject(job),takeBackupPassphrase:()=>null,requestBackupPassword:()=>false,reportActionFailure:error=>failures.push(error),downloadBlob:()=>downloads.push(true),persistReplacement:async()=>downloads.push('write'),clone:r.copy,engine:r.engine,projectStore:{metaGet:r.store.metaGet,readProject:r.store.readProject,exportPackage:(jobId,opts)=>{options.push(opts);return r.store.exportPackage(jobId,opts);}}});
+   vm.runInContext(app.slice(start,stop),context);
+   let thrown=null;try{await (name.includes('Mobile')?context.captureMobileInitialPackage(job,{revision:1,projectSha256:'x'}):context.exportPreDeliveryCheckpoint());}catch(error){thrown=error;}
+   const failure=thrown||failures[0]||null;
+   assert.equal(options[0]?.requireReceipt,true,O+name+' does not ask for its receipt');
+   assert.ok(failure&&r.store.isStoreFullError(failure)&&downloads.length===0,O+name+' did not keep the store-full refusal: '+String(failure?.message||failure));
+  }
+  // A project moved while its receipt was refused gets the same refusal as today.
+  moveOnRefusal=async()=>{const p=await r.store.readProject(job),draft=r.copy(p);draft.job.JOB_TITLE='Changed while the export ran';await r.store.writeProject(draft,{expectedProjectRevision:p.revision,expectedStateSha256:p.projectSha256});};
+  let moved=null;try{await r.store.exportPackage(job);}catch(error){moved=error;}
+  assert.equal(moveOnRefusal,null,O+'the fixture did not reach the refused receipt');
+  assert.ok(moved?.code==='STALE_PROJECT_REVISION'&&moved.message==='Project or History changed before its backup completed. Retry from the current version.',O+'a project that moved before the file was handed over was not refused: '+String(moved?.code||'')+' '+String(moved?.message||moved));
+ }finally{r.runtime.openStorageTransaction=nativeOpen;}
+ cases.push({caseId:'STORE-FULL-EXPORT-RECHECK',result:'PASS',receiptRefusals:refusals,fileHandedOverUnrecorded:true,receiptReadersRefused:true,movedProjectRefused:true});
+}
 
 cases.push(await verifyImportFaultBoundary());
 cases.push(await verifyRejectedInstructionMarkup());

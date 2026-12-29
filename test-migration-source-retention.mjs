@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {pathToFileURL} from 'node:url';
-import {storedArtifactBody,projectStoreRuntime} from './test-project-store-runtime.mjs';
+import {storedArtifactBody,projectStoreRuntime,rejectNextProjectCommitForQuota} from './test-project-store-runtime.mjs';
 import {authorizeSyntheticHandoff} from './test-handoff-authorization.mjs';
 const plain=value=>JSON.parse(JSON.stringify(value));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -41,16 +41,16 @@ export async function verifyMigrationSourceRetention({sourceOverrides={},fixture
  const wrong=r.copy(a);originals(wrong)[0].sha256='0'.repeat(64);assert.equal(r.store.validateProjectIntegrity(wrong,{verifyDerived:false}).valid,false,'SOURCE_DESCRIPTOR_INTEGRITY_ORACLE');
  for(const field of ['sha256','sourceSha256','parsedPayloadSha256'])for(const value of [null,[originals(a)[0][field]],{}]){const candidate=r.copy(a);originals(candidate)[0][field]=r.copy(value);assert.equal(r.store.validateProjectIntegrity(candidate,{verifyDerived:false}).valid,false,'SOURCE_SCALAR_DIGEST_ORACLE: '+field);}assert.equal(r.store.validateProjectIntegrity(a,{verifyDerived:false}).valid,true);cases.push('source-digest-fields-require-exact-strings');
  for(const mode of ['transaction','quota']){
-  const override=mode==='quota'?{'project-store.js':(sourceOverrides['project-store.js']||fs.readFileSync('project-store.js','utf8')).replace('maxRetainedFileBytes:1024*1024*1024','maxRetainedFileBytes:1')}:sourceOverrides;
-  const failed=projectStoreRuntime({sourceOverrides:override,environment:{console:{...console,error(){}}}});failed.runtime.localStorage.setItem(key,raw);if(mode==='transaction')failed.runtime.__closedLoopStorageFault='during-legacy-migration';
+  const failed=projectStoreRuntime({sourceOverrides,environment:{console:{...console,error(){}}}});if(mode==='quota')rejectNextProjectCommitForQuota(failed.runtime,first.job.JOB_ID);failed.runtime.localStorage.setItem(key,raw);if(mode==='transaction')failed.runtime.__closedLoopStorageFault='during-legacy-migration';
   assert.equal((await failed.store.readAll()).length,0);assert.equal(failed.rows.get('projects').size,0);assert.equal(failed.rows.get('artifacts').size,0);assert.equal(failed.runtime.localStorage.getItem(key),raw);assert.equal((await failed.store.metaGet('migrationStatus')).status,'FAILED','SOURCE_ATOMIC_STARTUP_ORACLE');
  }
  const changed=projectStoreRuntime({sourceOverrides,environment:{console:{...console,error(){}}}}),get=changed.runtime.localStorage.getItem.bind(changed.runtime.localStorage);let reads=0;changed.runtime.localStorage.setItem(key,raw);changed.runtime.localStorage.getItem=name=>{if(name===key&&++reads===2)changed.runtime.localStorage.setItem(key,raw+' ');return get(name);};assert.equal((await changed.store.readAll()).length,0);assert.equal(get(key),raw+' ');assert.equal(changed.rows.get('projects').size,0);assert.equal(changed.rows.get('artifacts').size,0);assert.equal((await changed.store.metaGet('migrationStatus')).status,'FAILED','SOURCE_CHANGED_LEGACY_INPUT_ORACLE');
  cases.push('startup-abort-keeps-original','startup-capacity-keeps-original','changed-legacy-input-preserved');
  for(const mode of ['transaction','quota']){
-  const failed=projectStoreRuntime({sourceOverrides:mode==='quota'?{'project-store.js':(sourceOverrides['project-store.js']||fs.readFileSync('project-store.js','utf8')).replace('maxRetainedFileBytes:1024*1024*1024','maxRetainedFileBytes:100000')}:sourceOverrides});
-  const prior=await failed.store.createProject({commandId:'SOURCE-IMPORT-PRIOR-'+mode});const stateBefore=failed.copy([...failed.rows]);if(mode==='transaction')failed.runtime.__closedLoopStorageFault='during-import-artifact-write';
-  await assert.rejects(failed.store.importPackage(backup),error=>error.code===(mode==='transaction'?'INJECTED_STORAGE_FAILURE':'HISTORY_LIMIT_REACHED'),'SOURCE_ATOMIC_IMPORT_ORACLE');assert.deepEqual(await failed.store.readProject(prior.job.JOB_ID),prior);assert.equal(failed.rows.get('projects').size,1);assert.equal(failed.rows.get('artifacts').size,0);
+  const failed=projectStoreRuntime({sourceOverrides});
+  const prior=await failed.store.createProject({commandId:'SOURCE-IMPORT-PRIOR-'+mode});
+  if(mode==='quota')rejectNextProjectCommitForQuota(failed.runtime,a.job.JOB_ID);else failed.runtime.__closedLoopStorageFault='during-import-artifact-write';
+  await assert.rejects(failed.store.importPackage(backup),error=>mode==='transaction'?error.code==='INJECTED_STORAGE_FAILURE':error.name==='QuotaExceededError','SOURCE_ATOMIC_IMPORT_ORACLE');assert.deepEqual(await failed.store.readProject(prior.job.JOB_ID),prior);assert.equal(failed.rows.get('projects').size,1);assert.equal(failed.rows.get('artifacts').size,0);
  }
  // Challenge the raw-source parsed binding separately from the additional
  // canonical-reference equality guard. Noncanonical spelling has distinct raw

@@ -92,7 +92,7 @@ export async function verifyPreviousLiveRegistryCompatibility(runtime,hashValue)
 // batch 1/2 build, only on artifact bindings. Throws when a
 // listed build is refused or an unlisted one is accepted.
 export async function verifyPreviouslyLiveBuildResults(runtime,hashValue){
- const batch12='build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',batch3='build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',unknown='build-sha256-'+'2'.repeat(64),cases=[];
+ const batch12='build-sha256-f2550aabb85b62dea0dce1ae9b652a5ec3b8bb869c70b95a9880cce0d318eccc',batch3='build-sha256-27c0b73b26b38654cf47d894ae05241180993271785b2153dd6a0a49e82a5d40',cloudflare='build-sha256-1b398b33e3df3e053f75442d5681324f3c12b6d6664727b3f1c321d942a64112',unknown='build-sha256-'+'2'.repeat(64),cases=[];
  const test=(spec,bindings={})=>({fields:{TEST_ID:'SYNTHETIC-PREVIOUS-LIVE-BUILD',EXECUTION_MODE:'APPLICATION_DETERMINISTIC',REQUIRED_CAPABILITY:'CLOSED_LOOP_TEST_IR',EXECUTABLE_KIND:'TEST_IR',EXECUTABLE_SPEC_VERSION:'closed-loop-test-spec/1',EXECUTABLE_SPEC:spec,EXECUTABLE_INPUT_BINDINGS:bindings,EXECUTABLE_SPEC_SHA256:hashValue(spec)}});
  const dag=(registry,steps)=>({version:runtime.SPEC_VERSION,languageVersion:runtime.TEST_IR_LANGUAGE_VERSION,operationRegistryVersion:runtime.OPERATION_REGISTRY_VERSION,operationRegistrySha256:registry,steps,result:{stepRef:steps.at(-1).stepId,output:'assertion'}});
  const previous='aea1efab8e1c342d550653238ef2740bd625c2ec5bbadb0dbaf76fcd1034492d',current=runtime.OPERATION_REGISTRY_SHA256;
@@ -116,7 +116,8 @@ export async function verifyPreviouslyLiveBuildResults(runtime,hashValue){
   ['previous-live-build-canonical-binding',canonical,batch12,false],
   ['previous-live-build-batch3-canonical-binding',canonical,batch3,true],
   ['previous-live-build-failed-execution',unreadable,batch12,false],
-  ['previous-live-build-registry-not-in-build',currentAssertion,batch12,false]
+  ['previous-live-build-registry-not-in-build',currentAssertion,batch12,false],
+  ['previous-live-build-cloudflare-current-registry',counted,cloudflare,true]
  ]){const checked=current_(definition,build);assert.equal(checked.valid,valid,'PREVIOUS_LIVE_BUILD_RESULT_ORACLE '+caseId+' '+JSON.stringify(checked.codes));if(!valid)assert.deepEqual(plain(checked.codes),['NATIVE_EXECUTION_IDENTITY_MISMATCH: runtimeBuildIdentity does not match the accepted definition and loaded runtime.'],'PREVIOUS_LIVE_BUILD_REFUSAL_UNCHANGED_ORACLE '+caseId);cases.push({caseId,runtimeBuildIdentity:build,current:checked.valid});}
  return cases;
 }

@@ -33,6 +33,9 @@ for(let stage=1;stage<=schema.STAGE_COUNT;stage++)for(const kind of ['response',
   assert.deepEqual(saved.drafts,expected,'FILE_SELECTION_DURABLE_DRAFT_ORACLE');
   const selection=runtime.currentFileSelection(kind,stage),retained=await store.getArtifact(selection.files[0].artifactId);
   assert.equal(await retained.blob.text(),text,'FILE_SELECTION_BYTE_RETENTION_ORACLE');
+  assert.equal(await store.observedArtifactDigest(retained),selection.files[0].sha256);
+  retained.blob=new Blob([new Uint8Array(retained.byteSize)]);
+  assert.notEqual(await store.observedArtifactDigest(retained),selection.files[0].sha256,'A replaced Blob must be checked even when its label and size match.');
   assert.equal((await store.readProject(project.job.JOB_ID)).revision,project.revision,'File selection must not accept or revise canonical work.');
   // The checkpoint just saved this view; recording its signature lets the
   // action's identical final capture skip a second checkpoint.
@@ -60,5 +63,12 @@ for(let stage=1;stage<=schema.STAGE_COUNT;stage++)for(const kind of ['response',
  finally{runtime.current.projectSha256=actual;}
  assert.equal(runtime.savedViewSignature,null,'FILE_SELECTION_SIGNATURE_PROJECT_ORACLE: a view checkpointed against other project bytes must still be captured for this tab');
  cases.push({stage:1,kind:'response',attempt:'stale-project-bytes',name:'A selection saved while the stored project bytes differ from this tab records no view signature',result:'PASS'});
+}
+{
+ const diagnostic=projectStoreRuntime({storageWorker:false}),artifacts=diagnostic.rows.get('artifacts');
+ artifacts.set('inventory-only',{artifactId:'inventory-only',jobId:'inventory',byteSize:19,byteReference:{schema:'damaged'}});
+ artifacts.set('other',{artifactId:'other',jobId:'unrelated',byteSize:30});
+ assert.deepEqual({...await diagnostic.store.storedArtifactSummary('inventory')},{artifactCount:1,byteSize:19});
+ await assert.rejects(diagnostic.store.getArtifact('inventory-only'));
 }
 console.log(JSON.stringify({synthetic:true,actualBrowser:false,environment:'Actual file-selection, draft-capture and draft-application functions; production persistence with transactional adapter; DOM controls recreated on render',cases},null,2));

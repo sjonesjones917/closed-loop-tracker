@@ -438,11 +438,10 @@ function downstreamWorkImpact(project,stage){
 }
 function selectedStageIteration(project,stage){
  if([14,15,16].includes(Number(stage))){const correction=confirmationCorrectionSubject(project);if(correction)return correction.iteration;}
- return records(project,'iterations').filter(record=>Number(record.stage)<=Number(stage)).at(-1)||null;
+ return safe(project?.projectData?.iterations).findLast(record=>isActiveRecord(record)&&Number(record.stage)<=Number(stage))||null;
 }
 function latestIteration(project,stages=[10,17,19]){
-  const candidates=records(project,'iterations').filter(record=>stages.includes(Number(record.stage)));
-  return candidates.at(-1)||null;
+  return safe(project?.projectData?.iterations).findLast(record=>isActiveRecord(record)&&stages.includes(Number(record.stage)))||null;
 }
 function mandatoryRequirements(project,scopeRule=null){
   const source=scopeRule?recordsForScope(project,'requirements',scopeRule):recordsForCurrentScope(project,'requirements');
@@ -1261,9 +1260,8 @@ function stageEntryState(project,stage,{allPrevious=true}={}){
   return {allowed:true,upstreamStage:null,reason:null};
 }
 function currentWorkflowStage(project){
-  const diagnostic=initialRunDiagnosticState(project);
   for(let stage=1;stage<=30;stage++)if(project.stages[stage]?.status!=='COMPLETE'){
-    if(stage===11&&diagnostic)continue;
+    if(stage===11&&initialRunDiagnosticState(project))continue;
     return stage;
   }
   return 30;
@@ -4971,7 +4969,7 @@ function validateApplicationProjection(p,expected,{useRetainedObservations=false
 }
 
 function validateLegacyApplicationProjection(p){
- const retained=p.projectData?.applicationProjection,id=retained?.receipt?.derivationId,key=id===schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id?'project.legacyProjection1':id===schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id?'project.legacyProjection2':id===schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id?'project.legacyProjection3':id===schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id?'project.legacyProjection4':id===schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id?'project.legacyProjection5':id===schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id?'project.legacyProjection6':id===schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id?'project.legacyProjection7':id===schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id?'project.legacyProjection8':id===schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id?'project.legacyProjection9':id===schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id?'project.legacyProjection10':id===schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id?'project.legacyProjection11':id===schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id?'project.legacyProjection12':id===schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id?'project.legacyProjection13':id===schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id?'project.legacyProjection14':id===schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id?'project.legacyProjection15':id===schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id?'project.legacyProjection16':id===schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id?'project.legacyProjection17':id===schema.LEGACY_PROJECT_PROJECTION18_DERIVATION_CONTRACT.id?'project.legacyProjection18':id===schema.LEGACY_PROJECT_PROJECTION19_DERIVATION_CONTRACT.id?'project.legacyProjection19':null;if(!key)return null;
+ const retained=p.projectData?.applicationProjection,id=retained?.receipt?.derivationId,key=id===schema.LEGACY_PROJECT_PROJECTION_DERIVATION_CONTRACT.id?'project.legacyProjection1':id===schema.LEGACY_PROJECT_PROJECTION2_DERIVATION_CONTRACT.id?'project.legacyProjection2':id===schema.LEGACY_PROJECT_PROJECTION3_DERIVATION_CONTRACT.id?'project.legacyProjection3':id===schema.LEGACY_PROJECT_PROJECTION4_DERIVATION_CONTRACT.id?'project.legacyProjection4':id===schema.LEGACY_PROJECT_PROJECTION5_DERIVATION_CONTRACT.id?'project.legacyProjection5':id===schema.LEGACY_PROJECT_PROJECTION6_DERIVATION_CONTRACT.id?'project.legacyProjection6':id===schema.LEGACY_PROJECT_PROJECTION7_DERIVATION_CONTRACT.id?'project.legacyProjection7':id===schema.LEGACY_PROJECT_PROJECTION8_DERIVATION_CONTRACT.id?'project.legacyProjection8':id===schema.LEGACY_PROJECT_PROJECTION9_DERIVATION_CONTRACT.id?'project.legacyProjection9':id===schema.LEGACY_PROJECT_PROJECTION10_DERIVATION_CONTRACT.id?'project.legacyProjection10':id===schema.LEGACY_PROJECT_PROJECTION11_DERIVATION_CONTRACT.id?'project.legacyProjection11':id===schema.LEGACY_PROJECT_PROJECTION12_DERIVATION_CONTRACT.id?'project.legacyProjection12':id===schema.LEGACY_PROJECT_PROJECTION13_DERIVATION_CONTRACT.id?'project.legacyProjection13':id===schema.LEGACY_PROJECT_PROJECTION14_DERIVATION_CONTRACT.id?'project.legacyProjection14':id===schema.LEGACY_PROJECT_PROJECTION15_DERIVATION_CONTRACT.id?'project.legacyProjection15':id===schema.LEGACY_PROJECT_PROJECTION16_DERIVATION_CONTRACT.id?'project.legacyProjection16':id===schema.LEGACY_PROJECT_PROJECTION17_DERIVATION_CONTRACT.id?'project.legacyProjection17':id===schema.LEGACY_PROJECT_PROJECTION18_DERIVATION_CONTRACT.id?'project.legacyProjection18':id===schema.LEGACY_PROJECT_PROJECTION19_DERIVATION_CONTRACT.id?'project.legacyProjection19':id===schema.LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT.id?'project.legacyProjection20':null;if(!key)return null;
  return validateApplicationProjection(p,p,{useRetainedObservations:true,derivationKey:key});
 }
 // A continuation runs inside the traversal's final memo scope: after the
@@ -4984,36 +4982,40 @@ function historicalProjection(project,observedAt){
 }
 // Output-only comparisons never manufacture a persistable project or receipt.
 // Real recalculation and historical projects retain the registered receipt path.
-// Canonical comparison inputs are ordinary data graphs. Copy their mutable
-// containers while retaining immutable primitive strings. Unusual inputs keep
-// the existing native clone path; no receipt or validation result is reused.
-function copyProjectionComparisonData(project){
- const nodes=new Map(),pending=[project];
+// Selected projects consist of structured data. Detach mutable containers and
+// preserve aliases without serializing immutable text from responses and files.
+// Other structured-clone types retain their native copying semantics.
+function copyProjectContainers(project){
+ if(project===null||typeof project!=='object')return structuredClone(project);
+ const root=Array.isArray(project)?new Array(project.length):{};
+ const copies=new WeakMap([[project,root]]),pending=[project];
  while(pending.length){
-  const value=pending.pop();if(value===null||typeof value!=='object'){if(typeof value==='function'||typeof value==='symbol')return structuredClone(project);continue;}
-  if(nodes.has(value))continue;
-  const array=Array.isArray(value),prototype=Object.getPrototypeOf(value);
+  const source=pending.pop(),array=Array.isArray(source),prototype=Object.getPrototypeOf(source);
   if(prototype!==(array?Array.prototype:Object.prototype)&&!(prototype===null&&!array))return structuredClone(project);
-  if(Object.getOwnPropertySymbols(value).length)return structuredClone(project);
-  const entries=[];
-  for(const key of Object.keys(value)){
-   const descriptor=Object.getOwnPropertyDescriptor(value,key);
-   if(!descriptor||!Object.hasOwn(descriptor,'value'))return structuredClone(project);
-   entries.push([key,descriptor.value]);pending.push(descriptor.value);
+  if(Object.getOwnPropertySymbols(source).length)return structuredClone(project);
+  const target=copies.get(source);
+  for(const key of Object.keys(source)){
+   const field=Object.getOwnPropertyDescriptor(source,key);
+   if(!field||!Object.hasOwn(field,'value'))return structuredClone(project);
+   let value=field.value;
+   if(value!==null&&typeof value==='object'){
+    if(!copies.has(value)){
+     copies.set(value,Array.isArray(value)?new Array(value.length):{});
+     pending.push(value);
+    }
+    value=copies.get(value);
+   }else if(typeof value==='function'||typeof value==='symbol')return structuredClone(project);
+   Object.defineProperty(target,key,{value,writable:true,enumerable:true,configurable:true});
   }
-  nodes.set(value,{array,length:array?value.length:null,entries});
  }
- if(project===null||typeof project!=='object')return project;
- const copies=new Map();for(const [value,node]of nodes)copies.set(value,node.array?new Array(node.length):{});
- for(const [value,node]of nodes){const copy=copies.get(value);for(const [key,child]of node.entries)Object.defineProperty(copy,key,{value:child!==null&&typeof child==='object'?copies.get(child):child,writable:true,enumerable:true,configurable:true});}
- return copies.get(project);
+ return root;
 }
 // A fresh comparison still runs every derivation, but its unused receipt is
 // never materialized. The marker is removed before a synchronous selector can
 // observe the detached value; no persisted validation or custody proof escapes.
 function selectFreshProjectionComparison(project,selector){
  if(typeof selector!=='function')throw new TypeError('A projection comparison requires a synchronous selector.');
- const expected=copyProjectionComparisonData(project);
+ const expected=copyProjectContainers(project);
  globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(project,expected);
  ensure(expected);
  return e0.withReadinessEvaluationEpoch(()=>{
@@ -5024,7 +5026,7 @@ function selectFreshProjectionComparison(project,selector){
  });
 }
 function compareApplicationProjection(project,{observedAt=null}={}){
- const expected=observedAt===null&&typeof structuredClone==='function'?copyProjectionComparisonData(project):e0.clone(project);
+ const expected=observedAt===null&&typeof structuredClone==='function'?copyProjectContainers(project):e0.clone(project);
  globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(project,expected);
  delete expected.projectSha256;ensure(expected);
  return e0.withReadinessEvaluationEpoch(()=>{
@@ -5604,5 +5606,5 @@ function nativeObservationCurrent(p,observation){
 function metrics(p){const m=e0.operationalMetrics(p);return{...m,operationalMetricProxies:{postBaselineActiveConfirmedDefects:m.observedSilentFailures,acceptedChangeInvalidationRatio:m.humanCorrectionFrequency},observedSilentFailures:null,silentFailureObservationStatus:'UNKNOWN',humanCorrectionFrequency:null,humanCorrectionFrequencyStatus:'UNKNOWN',zeroFailure95PercentUpperBound:null,ruleOfThreeStatus:'SUPPRESSED_UNLESS_DEDICATED_APPLICABILITY_EVALUATOR_PROVES_ALL_SECTION_63_6_ASSUMPTIONS'};}
 const RESPONSIBLE_STAGE_MAP=Object.freeze({propositions:4,propositionEquivalenceReviews:5,applicabilityRecords:5,proofExpressions:6,proofObligations:6,observationRecords:1,entailmentReviews:1,environmentDependencies:1,operationReservations:1,deliveryRecords:30,deploymentManifests:1,requirements:4,tests:6,failureTests:7,instructions:8,runs:11,verification:12,comparisons:13,defects:14,regressions:15,changes:16,baselines:20,products:21,deterministicResults:22,meaningResults:23,adversarialResults:24,representationInspections:25,processAudits:26,productAudits:26,releaseRecords:27,artifactIdentities:28,evidenceChains:29});
 function responsibleStageForMutation(family){return RESPONSIBLE_STAGE_MAP[family]??1;}
-const calculateEvidenceChains=e0.calculateEvidenceChains||((project)=>{const set=e0.currentEvidenceChainSet?e0.currentEvidenceChainSet(project):{complete:false,missing:[],unknown:[]};return {complete:set.complete,version:set.expectedVersion||null,setHash:set.setHash||null,chainIds:safe(set.records).map(r=>e0.recordId(r,'evidenceChains')),missing:set.missing||[],unknown:set.unknown||[]};});const createPreDeliveryCheckpoint=e0.createPreDeliveryCheckpoint||((project,args={})=>({status:'CURRENT',scope:e0.currentScope?e0.currentScope(project):{},...args}));const recordPreDeliveryCheckpointExport=e0.recordPreDeliveryCheckpointExport||((project,{checkpointId,exportEvidenceIds=[],scope=e0.currentScope?e0.currentScope(project):{}}={})=>({checkpointId,exportEvidenceIds,scope,status:'CURRENT'}));const currentEvidenceChainSet=e0.validatedEvidenceChainSet||e0.currentEvidenceChainSet||((project)=>({complete:false,records:[],requirementIds:[],missing:[],unknown:[],setHash:null,expectedVersion:''}));const stage29CurrentPreDeliveryCheckpoint=e0.currentPreDeliveryCheckpoint||((project)=>null);const engine=Object.freeze({...e0,version:'closed-loop-workflow-engine/3',sourceSearchAdequacyState,semanticReviewBasis,semanticReviewIndependence,semanticReviewCompletion,recordApplicationDeterministicResult:(p,o={})=>recordNativeProofResult(p,{...o,stage:22}),recordApplicationAdversarialResult:(p,o={})=>recordNativeProofResult(p,{...o,stage:24}),recordApplicationNativeProductResult:recordNativeProofResult,resolveNativeTestBinding,deferredReceiptDetermination,deferredRecordedExecutionEvidence,deferredEvidenceChainResults,deferredDefinitionIssues,deferredDefinitionCompatibilityState,deferredCompatibilityTestContract,deferredDefinitionCompatibilityRecordPolicy,deferredDefinitionCorrectionTargetState,deferredDefinitionCorrectionInputs,deferredDefinitionCorrectionInputState,deferredDefinitionCorrectionEvidenceReferenceState,executionHandoff:executionHandoffWithDefinitionCorrection,deferredExecutionPlan,currentDeferredExecution,deferredTargetIdentities,deferredReceiptMatches,deferredReceiptAttachmentState,deferredReceiptObservationIdentity,normalizeDeferredReceipt,deferredExecutionContractDiagnostic,executeDeferredNative,__controllingCompletionAmendmentVersion:VERSION,ensureShape:ensure,gate,completedStageCompatibility,recalculate:recalc,historicalProjection,compareApplicationProjection,selectFreshProjectionComparison,applicationProjectionInput,applicationProjectionOutput,applicationProjectionCanonicalOutput,validateApplicationProjection,validateLegacyApplicationProjection,invalidateDownstream:invalidate,operationalNextAction:next,stageCompletionFeedback,operationalMetrics:metrics,PROOF_EXPRESSION_CONTRACT,validateProofExpression:validateNode,semanticTargetHash,applicabilityReviewTargets,activationExpressionState,proofReviewTargets,acceptedProofReviews,evaluateProofExpression:evalExpr,evaluatePropositionState:pstate,propositionState:pstate,currentIterationRefutationSources,evaluateApplicability:applicability,evaluateStageProofTruth:stageProofTruth,releaseRequirementProof,releaseLeafTimingDiagnostic,deriveLeafTimingSchedule,deriveProofObligations:obligations,proofObligationSet:obligations,deriveRequiredVerificationRelationSet:relationSet,requiredVerificationRelationSet:relationSet,responsibleStageForMutation,RESPONSIBLE_STAGE_MAP,RESERVATION_TRANSITIONS,reconcileReservationRevisions,reservationRevisionKeptByActivation,reserveOperation:reserve,transitionOperationReservation:transitionReservation,reservationTargetSlot,markOrphanedReservations:orphan,executeIdempotentCommand:idem,calculateEvidenceChains,createPreDeliveryCheckpoint,recordPreDeliveryCheckpointExport,currentEvidenceChainSet,currentPreDeliveryCheckpoint:stage29CurrentPreDeliveryCheckpoint,terminalPrerequisites:terminal,terminalEvidencePreimage,terminalEvidenceHash,terminalCalculation,terminalRecordMatches,calculateTerminal,deriveTerminalDeliveryRecord:calculateTerminal,createDeliveryRecord:calculateTerminal,recordDeliveryAttempt,completeDeliveryAttempt,deliveryTransferPrecondition,deliveryAttemptState,recordDeliveryEvidence,registryIntegrity:registry,evidenceChainComplete:(project)=>{const set=currentEvidenceChainSet(project);return Boolean(set&&set.complete);},artifactIdentityComplete:(project)=>artifactOK(project),humanDeliveryIntent:intent});globalThis.closedLoopWorkflowEngine=engine;
+const calculateEvidenceChains=e0.calculateEvidenceChains||((project)=>{const set=e0.currentEvidenceChainSet?e0.currentEvidenceChainSet(project):{complete:false,missing:[],unknown:[]};return {complete:set.complete,version:set.expectedVersion||null,setHash:set.setHash||null,chainIds:safe(set.records).map(r=>e0.recordId(r,'evidenceChains')),missing:set.missing||[],unknown:set.unknown||[]};});const createPreDeliveryCheckpoint=e0.createPreDeliveryCheckpoint||((project,args={})=>({status:'CURRENT',scope:e0.currentScope?e0.currentScope(project):{},...args}));const recordPreDeliveryCheckpointExport=e0.recordPreDeliveryCheckpointExport||((project,{checkpointId,exportEvidenceIds=[],scope=e0.currentScope?e0.currentScope(project):{}}={})=>({checkpointId,exportEvidenceIds,scope,status:'CURRENT'}));const currentEvidenceChainSet=e0.validatedEvidenceChainSet||e0.currentEvidenceChainSet||((project)=>({complete:false,records:[],requirementIds:[],missing:[],unknown:[],setHash:null,expectedVersion:''}));const stage29CurrentPreDeliveryCheckpoint=e0.currentPreDeliveryCheckpoint||((project)=>null);const engine=Object.freeze({...e0,version:'closed-loop-workflow-engine/3',sourceSearchAdequacyState,semanticReviewBasis,semanticReviewIndependence,semanticReviewCompletion,recordApplicationDeterministicResult:(p,o={})=>recordNativeProofResult(p,{...o,stage:22}),recordApplicationAdversarialResult:(p,o={})=>recordNativeProofResult(p,{...o,stage:24}),recordApplicationNativeProductResult:recordNativeProofResult,resolveNativeTestBinding,deferredReceiptDetermination,deferredRecordedExecutionEvidence,deferredEvidenceChainResults,deferredDefinitionIssues,deferredDefinitionCompatibilityState,deferredCompatibilityTestContract,deferredDefinitionCompatibilityRecordPolicy,deferredDefinitionCorrectionTargetState,deferredDefinitionCorrectionInputs,deferredDefinitionCorrectionInputState,deferredDefinitionCorrectionEvidenceReferenceState,executionHandoff:executionHandoffWithDefinitionCorrection,deferredExecutionPlan,currentDeferredExecution,deferredTargetIdentities,deferredReceiptMatches,deferredReceiptAttachmentState,deferredReceiptObservationIdentity,normalizeDeferredReceipt,deferredExecutionContractDiagnostic,executeDeferredNative,__controllingCompletionAmendmentVersion:VERSION,ensureShape:ensure,gate,completedStageCompatibility,recalculate:recalc,historicalProjection,compareApplicationProjection,selectFreshProjectionComparison,copyProjectForEditing:copyProjectContainers,applicationProjectionInput,applicationProjectionOutput,applicationProjectionCanonicalOutput,validateApplicationProjection,validateLegacyApplicationProjection,invalidateDownstream:invalidate,operationalNextAction:next,stageCompletionFeedback,operationalMetrics:metrics,PROOF_EXPRESSION_CONTRACT,validateProofExpression:validateNode,semanticTargetHash,applicabilityReviewTargets,activationExpressionState,proofReviewTargets,acceptedProofReviews,evaluateProofExpression:evalExpr,evaluatePropositionState:pstate,propositionState:pstate,currentIterationRefutationSources,evaluateApplicability:applicability,evaluateStageProofTruth:stageProofTruth,releaseRequirementProof,releaseLeafTimingDiagnostic,deriveLeafTimingSchedule,deriveProofObligations:obligations,proofObligationSet:obligations,deriveRequiredVerificationRelationSet:relationSet,requiredVerificationRelationSet:relationSet,responsibleStageForMutation,RESPONSIBLE_STAGE_MAP,RESERVATION_TRANSITIONS,reconcileReservationRevisions,reservationRevisionKeptByActivation,reserveOperation:reserve,transitionOperationReservation:transitionReservation,reservationTargetSlot,markOrphanedReservations:orphan,executeIdempotentCommand:idem,calculateEvidenceChains,createPreDeliveryCheckpoint,recordPreDeliveryCheckpointExport,currentEvidenceChainSet,currentPreDeliveryCheckpoint:stage29CurrentPreDeliveryCheckpoint,terminalPrerequisites:terminal,terminalEvidencePreimage,terminalEvidenceHash,terminalCalculation,terminalRecordMatches,calculateTerminal,deriveTerminalDeliveryRecord:calculateTerminal,createDeliveryRecord:calculateTerminal,recordDeliveryAttempt,completeDeliveryAttempt,deliveryTransferPrecondition,deliveryAttemptState,recordDeliveryEvidence,registryIntegrity:registry,evidenceChainComplete:(project)=>{const set=currentEvidenceChainSet(project);return Boolean(set&&set.complete);},artifactIdentityComplete:(project)=>artifactOK(project),humanDeliveryIntent:intent});globalThis.closedLoopWorkflowEngine=engine;
 })();

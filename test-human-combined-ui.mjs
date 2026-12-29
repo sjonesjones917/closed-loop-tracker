@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
 import {createBrowserReadiness,activateOperatorControl} from './operator-browser-driver.mjs';
-const runtimeFiles=['index.html','workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js'];
+const runtimeFiles=['index.html','workbook.js','hash.js','byte-page-codec.js','byte-page-codec-v2.js','logical-node-reader.js','history-catalog-reader.js','logical-node-writer.js','json-source-preparation.js','source-scratch-store.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js','app-core.js','test-worker.js'];
 const fixtureFiles=['test-human-combined-ui-seed.html','test-human-combined-ui-seed.js'];
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));

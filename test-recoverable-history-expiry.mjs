@@ -5,11 +5,21 @@ import vm from 'node:vm';
 import {gunzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {storedArtifactBody,projectStoreRuntime,bindProjectActivationUi,restoreArtifactFixture,hydrateRetainedPromptContexts} from './test-project-store-runtime.mjs';
+// Corrupt a previously committed immutable body when another version is published.
+// Keep the declared digest, encoded length, and type so the retained bytes themselves must be checked.
+const publishCatalog="await updateRecoveryCatalog(meta,state,prepared);fault('during-history-write');";
+const corruptPriorCheckpoint=`
+  const priorId=state.entries[0]?.id;
+  if(state.entries.length>1&&!prepared.snapshots.some(snapshot=>snapshot.id===priorId)){
+    const previous=await request(meta.get(snapshotKey(state.jobId,priorId))),body=previous.value.blob;
+    previous.value.blob=new Blob([Uint8Array.of(0),body.slice(1)],{type:body.type});
+    meta.put(previous);
+  }`;
 const mutation=process.argv.find(arg=>arg.startsWith('--fault='))?.slice(8),faults={
  'mixed-versions':{id:'RESTORE-INCOMPATIBLE-VERSIONS',file:'project-store.js',before:'let next=clone(saved.project);',after:'let next={...clone(saved.project),projectData:clone(prior.projectData)};'},
  'import-projection':{id:'IMPORT-PROJECTION-INTEGRITY',file:'project-store.js',before:'withVerifiedRecoveryCustody(verifiedArtifacts,()=>assertRecoveryCompatibility(project))',after:'withVerifiedRecoveryCustody(verifiedArtifacts,()=>{})'},
  'history-projection':{id:'HISTORY-PROJECTION-INTEGRITY',file:'project-store.js',before:'unused-dual-anchor-mutant',after:'unused-dual-anchor-mutant'},
- 'mutate-retained':{id:'MUTATE-RETAINED-CHECKPOINT',file:'project-store.js',before:"meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');",after:"if(state.entries.length>1){const previous=await request(meta.get(snapshotKey(state.jobId,state.entries[0].id)));previous.value.blob=new Blob(['deliberately mutated retained checkpoint']);meta.put(previous);}meta.put({key:historyKey(state.jobId),value:state,updatedAt:now()});await updateRecoveryCatalog(meta,state);fault('during-history-write');"}
+ 'mutate-retained':{id:'MUTATE-RETAINED-CHECKPOINT',file:'project-store.js',before:publishCatalog,after:publishCatalog+corruptPriorCheckpoint}
 };
 if(mutation&&!faults[mutation])throw new Error('Unknown deliberate mutation.');
 const finishedMode=process.argv.includes('--finished');
@@ -96,12 +106,14 @@ if(finishedMode){
  // This is fixture transport, not a canonical edit.
  {const stored=copyProject(current);delete stored.projectSha256;target.rows.get('projects').set(stored.job.JOB_ID,{jobId:stored.job.JOB_ID,revision:stored.revision,picker:`${stored.job.JOB_TITLE||''}\u0000${stored.job.JOB_ID}`,project:stored,projectSha256:owner.projectSha256(stored),updatedAt:new FinishedClock().toISOString()});}
  const jobId=current.job.JOB_ID,storedRow=copyProject(target.rows.get('projects').get(jobId));
+ // The stored rows exactly as installed, before any read: the live-build producer of the case below starts from them.
+ const producerRows=new Map([...target.rows].map(([name,data])=>[name,new Map([...data].map(([key,value])=>[key,copyProject(value)]))]));
  // The fixture was written by the batch 3 build under projection /19. The current
- // build is /20, so the first read validates the exact /19 receipt and activates /20
+ // build is /21, so the first read validates the exact /19 receipt and activates /21
  // once: derived values are recalculated, stored records keep their bytes.
  assert.equal(fixture.project.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/19','FINISHED_FIXTURE_STORED_PROJECTION19_ORACLE');assert.equal(fixture.project.projectData.applicationProjection.receipt.registryEntrySha256,h.sha256Value(schemaApi.LEGACY_PROJECT_PROJECTION19_DERIVATION_CONTRACT),'FINISHED_FIXTURE_LEGACY19_REGISTRY_ORACLE');
- current=await owner.readProject(jobId);assert.equal(current.revision,fixture.project.revision+1,'FINISHED_FIXTURE_COLD_READ_ORACLE: the retained /19 row activates to /20 in exactly one new revision');assert.equal(current.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/20','FINISHED_FIXTURE_CURRENT20_ORACLE');assert.equal(owner.validateProjectIntegrity(current).valid,true,'FINISHED_FIXTURE_CURRENT20_INTEGRITY_ORACLE');
- {const activation=current.projectData.history.filter(row=>row.type==='APPLICATION_PROJECTION_DERIVATION_ACTIVATED').at(-1);assert.deepEqual([activation?.previousDerivationId,activation?.derivationId,activation?.sourceProjectSha256,activation?.historicalProvenanceClaimed],['closed-loop-derivation/project-current-projection/19','closed-loop-derivation/project-current-projection/20',storedRow.projectSha256,false],'FINISHED_FIXTURE_ACTIVATION_EVENT_ORACLE');
+ current=await owner.readProject(jobId);assert.equal(current.revision,fixture.project.revision+1,'FINISHED_FIXTURE_COLD_READ_ORACLE: the retained /19 row activates to /21 in exactly one new revision');assert.equal(current.projectData.applicationProjection.receipt.derivationId,'closed-loop-derivation/project-current-projection/21','FINISHED_FIXTURE_CURRENT20_ORACLE');assert.equal(owner.validateProjectIntegrity(current).valid,true,'FINISHED_FIXTURE_CURRENT20_INTEGRITY_ORACLE');
+ {const activation=current.projectData.history.filter(row=>row.type==='APPLICATION_PROJECTION_DERIVATION_ACTIVATED').at(-1);assert.deepEqual([activation?.previousDerivationId,activation?.derivationId,activation?.sourceProjectSha256,activation?.historicalProvenanceClaimed],['closed-loop-derivation/project-current-projection/19','closed-loop-derivation/project-current-projection/21',storedRow.projectSha256,false],'FINISHED_FIXTURE_ACTIVATION_EVENT_ORACLE');
   assert.equal(h.stableStringify(current.projectData.history.slice(0,fixture.project.projectData.history.length)),h.stableStringify(copyProject(fixture.project.projectData.history)),'FINISHED_FIXTURE_HISTORY_PREFIX_ORACLE');assert.equal(current.projectData.history.length,fixture.project.projectData.history.length+1,'FINISHED_FIXTURE_ONE_ACTIVATION_EVENT_ORACLE');
   // Records outside the projection's calculated families keep their exact bytes; in the calculated families
   // (current proof evaluation rows) the same rows remain and only the registered calculated fields may change.
@@ -119,10 +131,35 @@ if(finishedMode){
  // as before. Built-in fault: an engine that keeps the earlier identity for any authorized
  // delivery (the recorded-evidence condition removed) must keep it, so this control detects it.
  {const unusedAuthorization=async(runtime)=>{const engine=runtime.engine,project=runtime.copy(fixture.project);await hydrateRetainedPromptContexts(runtime,project,fixture.contextFiles);const attemptIds=new Set(project.projectData.deliveryAttempts.map(row=>engine.recordId(row,'deliveryAttempts'))),before=project.projectData.evidenceRecords.length;project.projectData.evidenceRecords=project.projectData.evidenceRecords.filter(row=>!attemptIds.has(String(engine.recordValue(row,'DELIVERY_ATTEMPT_ID')||'')));assert.equal(before-project.projectData.evidenceRecords.length,1,'FINISHED_FIXTURE_UNUSED_AUTHORIZATION_SETUP_ORACLE');engine.recalculate(project);const delivery=project.projectData.deliveryRecords[0],release=project.projectData.releaseRecords.filter(row=>row.active!==false&&!row.invalidatedBy).at(-1);return [engine.recordValue(delivery,'DELIVERY_STATE'),delivery.active,delivery.validity,engine.releaseRecordMatchesBinding(release,engine.releaseBinding(project)),engine.recordValue(project.projectData.propositions[0],'DERIVATION_OR_REVIEW_IDS').at(-1),engine.gate(project,30).complete];};
-  assert.deepEqual(await unusedAuthorization(target),['WITHDRAWN_FOR_FUTURE_USE',false,'SUPERSEDED',false,'closed-loop-derivation/project-current-projection/20',false],'FINISHED_FIXTURE_UNUSED_AUTHORIZATION_WITHDRAWN_ORACLE');
+  assert.deepEqual(await unusedAuthorization(target),['WITHDRAWN_FOR_FUTURE_USE',false,'SUPERSEDED',false,'closed-loop-derivation/project-current-projection/21',false],'FINISHED_FIXTURE_UNUSED_AUTHORIZATION_WITHDRAWN_ORACLE');
   const engineSource=fs.readFileSync('workflow-engine.js','utf8'),recordedEvidenceCondition="&&deliveryAttemptState(p,a).status==='DELIVERED'";assert.equal(engineSource.split(recordedEvidenceCondition).length-1,1,'FINISHED_FIXTURE_RECORDED_DELIVERY_ANCHOR_ORACLE');
   const loosened=projectStoreRuntime({environment:finishedEnvironment,sourceOverrides:{'workflow-engine.js':engineSource.replace(recordedEvidenceCondition,'')}});await restoreArtifactFixture(loosened.store,fixture.artifacts);
   assert.equal((await unusedAuthorization(loosened))[0],'AUTHORIZED','FINISHED_FIXTURE_UNUSED_AUTHORIZATION_FAULT_DETECTED_ORACLE: the control must fail when the recorded-evidence condition is removed');}
+ // finished-legacy20-delivery-kept: the same finished project as the live build (current /20) left it after its first
+ // open there (activated /19 -> /20, delivery standing) opens under /21 with one more activation, its recorded delivery
+ // kept and the project still complete. The live build is the controlled /20 producer: these sources with the exact /20
+ // declaration installed as current, its validator mapping and its activation-list item removed (the live build's
+ // engine and store rules are otherwise these bytes; 77392ef0 sources are not available to a shallow pipeline checkout).
+ // The delivered proposition keeps the /19 identity it was released under through both raises (the live build kept it
+ // too), so the /20 registry entry is not what keeps this delivery: a project finished under /20 is checked with the
+ // live build's own journey project outside the suite.
+ // Built-in fault below: the candidate's store without the /20 activation-list item.
+ {const read=name=>fs.readFileSync(name,'utf8'),schemaSource=read('workflow-schema.js'),engineSource=read('workflow-engine.js'),storeSource=read('project-store.js');
+  const declaration=schemaSource.match(/const PROJECT_PROJECTION_DERIVATION_CONTRACT=freeze\((\{[^\n]+\})\);/),legacyMap="id===schema.LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT.id?'project.legacyProjection20':",activationItem=',schema.LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT.id]',entry=',[LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT.id]:LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT}';
+  assert.ok(declaration&&engineSource.split(legacyMap).length===2&&storeSource.split(activationItem).length===2&&schemaSource.split(entry).length===2,'FINISHED_LEGACY20_SOURCE_ANCHORS_ORACLE');
+  const live={'workflow-schema.js':schemaSource.replace(declaration[0],'const PROJECT_PROJECTION_DERIVATION_CONTRACT=LEGACY_PROJECT_PROJECTION20_DERIVATION_CONTRACT;'),'workflow-engine.js':engineSource.replace(legacyMap,''),'project-store.js':storeSource.replace(activationItem,']')};
+  const transfer=(from,to)=>{for(const [name,data]of from)to.rows.set(name,new Map([...data].map(([key,value])=>[key,to.copy(value)])));};
+  const reopen=async(candidateSources={})=>{
+   const producer=projectStoreRuntime({environment:finishedEnvironment,sourceOverrides:live});transfer(producerRows,producer);const opened20=await producer.store.readProject(jobId);
+   assert.deepEqual([opened20.projectData.applicationProjection.receipt.derivationId,opened20.revision,opened20.job.CURRENT_STATE],['closed-loop-derivation/project-current-projection/20',fixture.project.revision+1,'WORKFLOW_COMPLETE'],'FINISHED_LEGACY20_LIVE_BUILD_ACTIVATION_ORACLE');
+   const candidate=projectStoreRuntime({environment:finishedEnvironment,sourceOverrides:candidateSources});transfer(producer.rows,candidate);
+   const opened=await candidate.store.readProject(jobId),delivery=opened.projectData.deliveryRecords[0],activation=opened.projectData.history.filter(row=>row.type==='APPLICATION_PROJECTION_DERIVATION_ACTIVATED').at(-1);
+   return [opened.projectData.applicationProjection.receipt.derivationId,opened.revision,activation?.previousDerivationId,activation?.derivationId,candidate.engine.recordValue(opened.projectData.propositions[0],'DERIVATION_OR_REVIEW_IDS').at(-1),candidate.engine.recordValue(delivery,'DELIVERY_STATE'),delivery.active!==false,opened.job.CURRENT_STATE];};
+  const kept=['closed-loop-derivation/project-current-projection/21',fixture.project.revision+2,'closed-loop-derivation/project-current-projection/20','closed-loop-derivation/project-current-projection/21','closed-loop-derivation/project-current-projection/19','AUTHORIZED',true,'WORKFLOW_COMPLETE'];
+  assert.deepEqual(await reopen(),kept,'FINISHED_LEGACY20_DELIVERY_KEPT_ORACLE: finished-legacy20-delivery-kept');
+  // Built-in fault: a store whose activation list lacks /20 must fail this case.
+  const faulted=await reopen({'project-store.js':storeSource.replace(activationItem,']')}).catch(error=>'REFUSED '+String(error?.code||'')+' '+String(error?.message));
+  assert.notDeepEqual(faulted,kept,'FINISHED_LEGACY20_ACTIVATION_LIST_FAULT_DETECTED_ORACLE');console.error('FINISHED_LEGACY20_ACTIVATION_LIST_FAULT '+JSON.stringify(faulted).slice(0,600));}
  const activeRelease=project=>(project.projectData.releaseRecords||[]).filter(row=>row.active!==false&&!row.invalidatedBy).at(-1);
  assert.equal(current.job.CURRENT_STATE,'WORKFLOW_COMPLETE','FINISHED_FIXTURE_COMPLETE_ORACLE');assert.equal(workflow.gate(current,30).complete,true,'FINISHED_FIXTURE_STAGE30_ORACLE');
  assert.equal(workflow.recordValue(activeRelease(current),'DETERMINATION'),'ACCEPTED','FINISHED_FIXTURE_RELEASE_ORACLE');assert.ok(current.projectData.deliveryRecords.length===1&&current.projectData.deliveryAttempts.length>0&&workflow.recordValue(current.projectData.deliveryRecords[0],'DELIVERY_STATE')==='AUTHORIZED','FINISHED_FIXTURE_DELIVERY_ORACLE');

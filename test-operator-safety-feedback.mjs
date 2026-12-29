@@ -11,12 +11,190 @@ function bindUI(r,source,project){
  Object.assign(r.runtime,{__safetyProject:project,document:{currentScript:null,querySelector:node,querySelectorAll:()=>[],createElement:()=>({})},window:{scrollX:0,scrollY:0,scrollTo(){}},requestAnimationFrame:fn=>queueMicrotask(fn)});
  const end=source.indexOf('globalThis.closedLoopAppReady=false;');assert(end>0);
  vm.runInContext(source.slice(0,end)+`core=closedLoopCore;schema=closedLoopWorkflowSchema;engine=closedLoopWorkflowEngine;ingestion=closedLoopResponseIngestion;projectStore=closedLoopProjectStore;current=__safetyProject;projects=[current];render=()=>{};focusAfterAction=()=>{};paintOperationStatus=()=>{};scheduleWorkflowActionInset=()=>{};captureCurrentView=async()=>{};
- globalThis.safetyUI={select:p=>{current=p;},slots:returnedFileSlotsMarkup,validation:validationMarkup,proposal:proposalMarkup,release,field,details,renderDetail,present:presentPreparedResponse,report:reportActionFailure,pending:proposal=>{pendingProposal=()=>proposal;},entries:()=>[...detailViews.entries()],regression:regressionLifecycleMarkup,accepted:acceptedStageMarkup,workflow:workflowMarkup,header,announce,bind:bindAction,engine:value=>{engine=value;}};})();`,r.runtime,{filename:'app-core.js:operator-safety-feedback'});
+ globalThis.safetyUI={select:p=>{current=p;},slots:returnedFileSlotsMarkup,validation:validationMarkup,proposal:proposalMarkup,release,field,details,renderDetail,present:presentPreparedResponse,report:reportActionFailure,pending:proposal=>{pendingProposal=()=>proposal;},entries:()=>[...detailViews.entries()],regression:regressionLifecycleMarkup,accepted:acceptedStageMarkup,workflow:workflowMarkup,header,announce,bind:bindAction,engine:value=>{engine=value;},overview,project:projectView,records,files,provenance:provenanceContents,linkTarget:safeLinkTarget,downloadName:safeDownloadName,downloadBlob,provenanceLink,historyBackup:async(jobId,blob)=>{const saved=[takeBackupPassphrase,announce,refreshStorageHealth,projectStore,historyBrowseState];takeBackupPassphrase=()=>'';announce=()=>{};refreshStorageHealth=async()=>{};projectStore={exportPackage:async()=>blob};historyBrowseState={jobId};try{await exportHistoryRecoveryBackup(jobId);}finally{[takeBackupPassphrase,announce,refreshStorageHealth,projectStore,historyBrowseState]=saved;}},packageDownload:async(jobId,blob)=>{const saved=[takeBackupPassphrase,announce,refreshStorageHealth,refreshProjectStorage,withStorageActivity,recordMobileExport,projectStore],recorded=[];takeBackupPassphrase=()=>'';announce=()=>{};refreshStorageHealth=async()=>{};refreshProjectStorage=async()=>{};withStorageActivity=async(_label,operation)=>operation();recordMobileExport=async(_kind,_blob,name)=>{recorded.push(name);};projectStore={exportPackage:async()=>blob};try{await downloadProjectPackage('export',{jobId});return recorded;}finally{[takeBackupPassphrase,announce,refreshStorageHealth,refreshProjectStorage,withStorageActivity,recordMobileExport,projectStore]=saved;}},mobileExport:async(blob,name)=>{const saved=[mobileSessionCurrent,saveAcceptanceSession,acceptanceSession];mobileSessionCurrent=()=>true;saveAcceptanceSession=async()=>{};acceptanceSession={exports:[]};try{await recordMobileExport('SYNTHETIC_EXPORT',blob,name);return acceptanceSession.exports.map(row=>row.filename);}finally{[mobileSessionCurrent,saveAcceptanceSession,acceptanceSession]=saved;}},previewPanel:view=>filePreviewPanel(view),previewView:async(id,stored)=>{const saved=verifiedCanonicalArtifact;verifiedCanonicalArtifact=async()=>{if(stored?.fail)throw new Error(stored.fail);return stored;};try{return await filePreviewView(id);}finally{verifiedCanonicalArtifact=saved;}},previewOpen:async(id,stored,control)=>{const saved=[verifiedCanonicalArtifact,recordMobileExport,persistReplacement,captureCurrentView,projectStore],calls=[];verifiedCanonicalArtifact=async()=>stored;recordMobileExport=async()=>{calls.push('recordMobileExport');};persistReplacement=async()=>{calls.push('persistReplacement');};captureCurrentView=async()=>{calls.push('captureCurrentView');};projectStore=new Proxy({},{get:(_target,name)=>async()=>{calls.push('projectStore.'+String(name));return null;}});try{await previewArtifact(id,control);return calls;}finally{[verifiedCanonicalArtifact,recordMobileExport,persistReplacement,captureCurrentView,projectStore]=saved;}}};})();`,r.runtime,{filename:'app-core.js:operator-safety-feedback'});
  return {ui:r.runtime.safetyUI,nodes,node};
 }
 // These fixtures exercise actual owners and real generated response bindings.
 // DOM stand-ins expose generated markup/live text; they do not prove browser
 // layout, screen-reader speech, real external performance, or physical devices.
+// Safe rendering (specification 39.17). A hostile project's values must render as text on every view: no active element,
+// no event-handler attribute, and no link other than a same-page anchor of [A-Za-z0-9_-].
+const PREVIEW_HOSTILE_NAME='<b>x</b>.txt';
+const HOSTILE_VALUES=Object.freeze(['<img src=x onerror=alert(1)>','"><script>x()</script>','javascript:alert(1)','data:text/html,x','https://user:pw@evil.example/','bell\u0007value','style="x"']);
+const htmlText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const htmlValue=value=>String(value).replace(/&(#39|quot|lt|gt|amp);/g,(_m,name)=>({'#39':"'",quot:'"',lt:'<',gt:'>',amp:'&'}[name]));
+function safeRenderingViolations(html){
+ const violations=[];
+ for(const [,name,attributes]of html.matchAll(/<\/?([A-Za-z][^\s\/>]*)([^>]*)>/g)){
+  if(/^(?:script|img|iframe|object|embed|style|svg|math|base|link|meta|form)$/i.test(name))violations.push('element '+name);
+  for(const [,attribute,double,single,bare]of attributes.matchAll(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)){
+   const lower=attribute.toLowerCase(),value=htmlValue(double??single??bare??'');
+   if(lower.startsWith('on'))violations.push('handler attribute '+attribute);
+   if(/^(?:src|srcdoc|action|formaction|xlink:href)$/.test(lower))violations.push('navigable attribute '+attribute);
+   if(lower==='href'&&!/^#[A-Za-z0-9_-]+$/.test(value))violations.push('link '+value);
+  }
+ }
+ return violations;
+}
+// The file preview (39.17) builds its panel with createElement and textContent. This stand-in records each element
+// and serializes it, escaping text; markup written through innerHTML would be serialized unescaped and so be caught.
+const PREVIEW_ELEMENTS=Object.freeze(['SECTION','H3','P','PRE','DETAILS','SUMMARY','DIV','BUTTON']);
+function previewDocument(){
+ const created=[],make=tag=>{const node={tagName:String(tag).toUpperCase(),children:[],attributes:{},dataset:{},className:'',text:'',markup:null,set textContent(value){this.text=String(value);this.children=[];this.markup=null;},get textContent(){return this.text+this.children.map(child=>child.textContent).join('');},set innerHTML(value){this.markup=String(value);},get innerHTML(){return this.markup??'';},append(...nodes){this.children.push(...nodes);},setAttribute(name,value){this.attributes[name]=String(value);}};created.push(node);return node;};
+ const serialize=node=>{const tag=node.tagName.toLowerCase(),attributes={...node.attributes,...(node.className?{class:node.className}:{}),...Object.fromEntries(Object.entries(node.dataset).map(([key,value])=>['data-'+key.replace(/[A-Z]/g,c=>'-'+c.toLowerCase()),value]))};return `<${tag}${Object.entries(attributes).map(([key,value])=>` ${key}="${htmlText(value)}"`).join('')}>${node.markup??htmlText(node.text)}${node.children.map(serialize).join('')}</${tag}>`;};
+ return {created,createElement:make,serialize};
+}
+// One hostile project rendered through Overview, Project, Workflow (Stages 1, 5 and 30), Records with its provenance
+// links, Files, Release, the header and a reported failure; every disclosure those views register is opened as well.
+export function verifyProvenancePage(appSource=fs.readFileSync('app-core.js','utf8'),r=projectStoreRuntime({storageWorker:false})){
+ const p=r.core.createBlankState('PROVENANCE-PAGE');r.engine.ensureShape(p);
+ const entry=id=>({canonicalRecordId:id,evidenceIds:['evidence']});
+ const skipped=new Array(125).fill(entry('before-page'));
+ const crossing=[entry('last-of-first'),entry('first-of-second')];
+ // Reading an earlier or later trace would materialize an off-page record.
+ for(let index=0;index<skipped.length;index++){
+  Object.defineProperty(skipped,index,{get(){throw new Error('Read an off-page provenance trace');}});
+ }
+ p.projectData.extractionManifests=[
+  {stage:2,entries:skipped},{stage:1,entries:skipped},
+  {stage:1,entries:[crossing[0]],rawResponseId:'raw',promptId:'prompt'},
+  {stage:1,changes:[crossing[1],...Array.from({length:18},(_,i)=>entry('visible-'+i))],rawResponseId:'raw',promptId:'prompt'},
+  {stage:1,entries:skipped}
+ ];
+ const newest={rawResponseId:'raw',marker:'latest'},evidence={id:'evidence',active:true};
+ p.projectData.rawResponses=[{rawResponseId:'raw',marker:'earlier'},newest];
+ p.projectData.generatedPrompts=[{instructionId:'prompt'}];
+ p.projectData.evidenceRecords=[evidence,{id:'evidence',active:false}];
+ const {ui}=bindUI(r,appSource,p);
+ const html=ui.provenance(1,125,270);
+ assert.equal(html.match(/class="record-card provenance-trace"/g)?.length,20);
+ assert.ok(html.indexOf('last-of-first')<html.indexOf('first-of-second'));
+ assert.ok(html.includes('126–145 of 270'));
+ const shown=ui.entries().map(([,detail])=>detail.value);
+ assert.ok(shown.includes(newest)&&shown.includes(evidence));
+ assert.ok(!shown.includes(p.projectData.rawResponses[0])&&!shown.includes(p.projectData.evidenceRecords[1]));
+ assert.equal(ui.provenance(1,270,270),'');
+}
+async function hostileRender(appSource,r){
+ const p=r.core.createBlankState('SYNTHETIC-HOSTILE-RENDER');r.engine.ensureShape(p);const scope=r.engine.currentScope(p),[img,script,js,data,credentials,bell,style]=HOSTILE_VALUES,anchorId='raw "id" '+script,evidenceId='evidence "x" '+style;
+ Object.assign(p.job,{JOB_TITLE:img,EXACT_USER_OBJECTIVE_VERBATIM:script,EXPLICIT_USER_REQUIREMENTS:js,SUPPLIED_MATERIALS_INVENTORY:style});
+ p.projectData.artifacts.push(r.copy({id:'HOSTILE-FILE',stage:5,active:true,scope,fields:{ARTIFACT_ID:'HOSTILE-FILE',FILENAME:img,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED'}}));
+ p.projectData.artifacts.push(r.copy({id:'HOSTILE-PREVIEW',stage:5,active:true,scope,fields:{ARTIFACT_ID:'HOSTILE-PREVIEW',FILENAME:PREVIEW_HOSTILE_NAME,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED',VERSION:style}}));
+ p.projectData.requirements.push(r.copy({id:'HOSTILE-REQ',stage:4,active:true,scope,fields:{REQ_ID:'HOSTILE-REQ',OBLIGATION:script,SOURCE:data,ACCEPTANCE:credentials,NOTES:bell+style}}));
+ p.stages[5].agentData={AGENT_STATEMENT:js,AGENT_NOTE:script,AGENT_LINK:credentials};p.stages[1].agentData={CAPTURED:img};
+ p.projectData.humanInputAnswers.push(r.copy({answerId:'HOSTILE-ANSWER',stage:5,answer:style,detail:img}));
+ p.projectData.rawResponses.push(r.copy({rawResponseId:anchorId,stage:5,text:script}));p.projectData.generatedPrompts.push(r.copy({instructionId:'prompt '+img,stage:5,prompt:data}));
+ p.projectData.evidenceRecords.push(r.copy({id:'evidence "x" '+style,stage:5,active:true,scope,fields:{EVIDENCE_ID:'evidence "x" '+style,DESCRIPTION:js}}));
+ p.projectData.extractionManifests.push(r.copy({manifestId:'HOSTILE-MANIFEST',stage:5,rawResponseId:anchorId,promptId:'prompt '+img,entries:[{canonicalCollection:'requirements',canonicalRecordId:img,canonicalField:script,evidenceIds:['evidence "x" '+style],jsonPointer:js}]}));
+ const {ui,node}=bindUI(r,appSource,p),parts=[];
+ const views={overview:()=>ui.overview(),project:()=>ui.project(),records:()=>ui.records(),files:()=>ui.files(),release:()=>ui.release(),provenance:()=>ui.provenance(5,0,1)};
+ for(const stage of [1,5,30]){p.activeStage=stage;parts.push(['workflow '+stage,ui.workflow()]);}
+ p.activeStage=5;for(const [name,view]of Object.entries(views))parts.push([name,view()]);
+ ui.header();for(const id of ['#view-tabs','#current-project-summary','#project-picker','#progress-label','#stage-local-help'])parts.push(['header '+id,node(id).innerHTML+htmlText(node(id).textContent)]);
+ ui.report(Object.assign(new Error(script),{code:'HOSTILE_DIAGNOSTIC',diagnostics:[img,js]}));parts.push(['reported failure',node('#operation-error').innerHTML]);
+ const opened=new Set();for(let round=0;round<4;round++)for(const [id]of ui.entries()){if(opened.has(id))continue;opened.add(id);const body={innerHTML:'',querySelectorAll:()=>[],querySelector:()=>null,replaceChildren(){this.innerHTML='';}};ui.renderDetail({dataset:{detailId:String(id)},querySelector:()=>body});parts.push(['disclosure '+id,body.innerHTML]);}
+ // The preview panel of the same project: text, malformed, unsupported and unavailable, each with hostile names and text.
+ let previewCreated=[],previewSource='';
+ {const dom=previewDocument(),savedDocument=r.runtime.document;r.runtime.document={...savedDocument,createElement:dom.createElement};
+  try{const source=`<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script><image href="https://example.invalid/x.png"/></svg>\n`+HOSTILE_VALUES.join('\n');
+   for(const [name,filename,bytes,stored] of [['text',PREVIEW_HOSTILE_NAME,Buffer.from(source)],['svg source',img+'.svg',Buffer.from(source)],['malformed',PREVIEW_HOSTILE_NAME,Buffer.from([0x3c,0x62,0xff,0x3e])],['unsupported',script+'.bin',Buffer.from(source)],['unavailable',PREVIEW_HOSTILE_NAME,null,{fail:script+img}]]){
+    const view=await ui.previewView('HOSTILE-PREVIEW',stored||{blob:new Blob([bytes]),filename,mediaType:'',sha256:'b'.repeat(64)}),{panel}=ui.previewPanel(view);parts.push(['preview '+name,dom.serialize(panel)]);
+   }
+   previewCreated=dom.created.map(node=>node.tagName);previewSource=source;
+  }finally{r.runtime.document=savedDocument;}}
+ const html=parts.map(([,markup])=>markup).join('\n'),violations=parts.flatMap(([name,markup])=>safeRenderingViolations(markup).map(row=>name+': '+row));
+ assert.deepEqual(violations,[],'SAFE_RENDERING_ORACLE: hostile values produced markup: '+JSON.stringify(violations.slice(0,8)));
+ const unexpected=previewCreated.filter(tag=>!PREVIEW_ELEMENTS.includes(tag)),previews=parts.filter(([name])=>name.startsWith('preview ')).map(([,markup])=>markup).join('\n');
+ assert.deepEqual(unexpected,[],'SAFE_RENDERING_ORACLE: the preview created other elements: '+JSON.stringify(unexpected));
+ for(const value of [PREVIEW_HOSTILE_NAME,previewSource.split('\n')[0],img+'.svg'])assert(previews.includes(htmlText(value))&&!previews.includes(value),'SAFE_RENDERING_ORACLE: a preview did not show a hostile value as text: '+JSON.stringify(value));
+ const unsupportedPanel=parts.find(([name])=>name==='preview unsupported')[1];
+ assert(unsupportedPanel.includes('<p class="notice">'+PREVIEW_UNSUPPORTED+'</p>')&&!unsupportedPanel.includes('<pre'),'FILE_PREVIEW_UNSUPPORTED_ORACLE: the unsupported panel must say '+JSON.stringify(PREVIEW_UNSUPPORTED)+' and hold no pre element');
+ // The anchor pattern itself is the href rule's job above; these say only that each provenance link is still rendered.
+ assert.match(html,/<a href="#provenance-raw-[^"]+">Preserved raw response<\/a>/,'SAFE_RENDERING_ORACLE: the provenance link to the preserved raw response must stay.');
+ assert.match(html,/<a href="#provenance-prompt-[^"]+">Controlling prompt<\/a>/,'SAFE_RENDERING_ORACLE: the provenance link to the controlling prompt must stay.');
+ assert.equal(html.match(/<a href="#provenance-evidence-[^"]+">Evidence ([^<]*)<\/a>/)?.[1],htmlText(evidenceId),'SAFE_RENDERING_ORACLE: the provenance link to the canonical evidence must stay.');
+ for(const value of HOSTILE_VALUES){assert(html.includes(htmlText(value)),'SAFE_RENDERING_ORACLE: a hostile value is not shown as text: '+JSON.stringify(value));if(/[<>"]/.test(value))assert(!html.includes(value),'SAFE_RENDERING_ORACLE: a hostile value is shown unescaped: '+JSON.stringify(value));}
+ return {views:parts.length,disclosures:opened.size,bytes:html.length};
+}
+// Render faults: each must be rejected by SAFE_RENDERING_ORACLE with the violation texts of the rules it breaks, so
+// each named rule of safeRenderingViolations is shown to fail on its own.
+const SAFE_RENDERING_FAULTS=Object.freeze({
+ 'file-name-unescaped':['<div class="button-row project-archive-row"><span>${esc(name)}</span>','<div class="button-row project-archive-row"><span>${name}</span>',['files: element img','files: navigable attribute src','files: handler attribute onerror']],
+ 'preview-text-as-markup':['if(text!==undefined)node.textContent=String(text);return node;};','if(text!==undefined)node.innerHTML=String(text);return node;};',['preview text: element script','preview text: element img','preview text: handler attribute onerror']],
+ 'provenance-link-unchecked':["const href=safeLinkTarget('#'+provenanceAnchor(kind,id),{kind:'FRAGMENT'});","const href='#provenance-'+kind+'-'+id;",[': link #provenance-raw-raw ',': link #provenance-prompt-prompt ',': link #provenance-evidence-evidence ']]
+});
+// File preview status and kind (39.17, corrections R1-02 item 3). The status is derived from the current project at each
+// open by the production functions (filePreviewView, previewStatus): "Provisional: not yet accepted" while the stage
+// recorded on the artifact's canonical record is not COMPLETE, "Accepted in this project" when it is, "Authorized for
+// delivery" only when the artifact is listed in the current AUTHORIZED delivery record; never "Released" or "Delivered".
+// The expected texts are literals here. A file is shown when its media type or its extension is listed.
+const PREVIEW_UNSUPPORTED='This kind of file cannot be shown here. Use Save a copy.';
+async function previewStatusesAndKinds(appSource,r){
+ const p=r.core.createBlankState('SYNTHETIC-PREVIEW-STATUS');r.engine.ensureShape(p);const scope=r.engine.currentScope(p);
+ for(const [id,filename] of [['PREVIEW-A','a.txt'],['PREVIEW-B','b.txt']])p.projectData.artifacts.push(r.copy({id,stage:5,active:true,scope,fields:{ARTIFACT_ID:id,FILENAME:filename,AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED'}}));
+ // The same stage recorded in the other forms the engine reads for an artifact's owning stage, with no .stage field.
+ const STAGE_FORMS=Object.freeze([['PREVIEW-STAGE-FIELD','fields.STAGE',{fields:{STAGE:5}}],['PREVIEW-STAGE-TOP','STAGE',{STAGE:5}],['PREVIEW-STAGE-LINEAGE','lineage.stage',{lineage:{stage:5}}],['PREVIEW-STAGE-NAMED','fields.STAGE "STAGE 05"',{fields:{STAGE:'STAGE 05'}}]]);
+ for(const [id,,form] of STAGE_FORMS)p.projectData.artifacts.push(r.copy({id,active:true,scope,...form,fields:{ARTIFACT_ID:id,FILENAME:id+'.txt',AVAILABILITY:'BYTES_PERSISTED_AND_VERIFIED',...(form.fields||{})}}));
+ const delivery=(id,state,listed)=>r.copy({id,stage:30,active:true,scope,fields:{DELIVERY_ID:id,DELIVERY_STATE:state,AUTHORIZED_ARTIFACT_IDS:listed}});
+ const {ui}=bindUI(r,appSource,p),dom=previewDocument(),savedDocument=r.runtime.document,observed=[],kinds=[];
+ const stored=(filename,mediaType,text)=>({blob:new Blob([text]),filename,mediaType,sha256:'c'.repeat(64)});
+ r.runtime.document={...savedDocument,createElement:dom.createElement};
+ try{
+  const open=async(label,id,expected)=>{
+   const view=await ui.previewView(id,stored(id==='PREVIEW-A'?'a.txt':'b.txt','text/plain','preview status text')),shown=dom.serialize(ui.previewPanel(view).panel);
+   assert.equal(view.status,expected,'FILE_PREVIEW_STATUS_ORACLE: '+label);
+   assert(shown.includes('<p class="help">'+expected+'</p>')&&!/Released|Delivered/.test(shown),'FILE_PREVIEW_STATUS_ORACLE: the panel must show only '+JSON.stringify(expected)+' ('+label+')');
+   observed.push([label,view.status]);
+  };
+  assert.notEqual(p.stages[5].status,'COMPLETE','FILE_PREVIEW_STATUS_FIXTURE_ORACLE: Stage 05 starts incomplete');
+  await open('recorded stage not complete','PREVIEW-A','Provisional: not yet accepted');
+  p.stages[5].status='COMPLETE';
+  await open('recorded stage complete (same artifact, opened again)','PREVIEW-A','Accepted in this project');
+  for(const [id,label] of STAGE_FORMS){assert.equal(p.projectData.artifacts.find(item=>item.id===id).stage,undefined,'FILE_PREVIEW_STATUS_FIXTURE_ORACLE: '+label);await open('recorded stage complete, held as '+label,id,'Accepted in this project');}
+  p.projectData.deliveryRecords.push(delivery('DELIVERY-PREVIEW-1','AUTHORIZED',['PREVIEW-A']));
+  await open('listed in the current AUTHORIZED delivery record (same artifact, opened again)','PREVIEW-A','Authorized for delivery');
+  await open('not listed in the AUTHORIZED delivery record','PREVIEW-B','Accepted in this project');
+  p.projectData.deliveryRecords.push(delivery('DELIVERY-PREVIEW-2','DELIVERED',['PREVIEW-B']),delivery('DELIVERY-PREVIEW-3','RELEASED',['PREVIEW-B']));
+  await open('listed only in records that are not AUTHORIZED','PREVIEW-B','Accepted in this project');
+  p.stages[5].status='IN_PROGRESS';
+  await open('stage no longer complete, still authorized','PREVIEW-A','Authorized for delivery');
+  await open('stage no longer complete, not authorized','PREVIEW-B','Provisional: not yet accepted');
+  for(const [label,filename,mediaType,expected] of [['listed extension, generic media type','notes.md','application/octet-stream','TEXT'],['listed media type, unlisted extension','table.data','text/csv','TEXT'],['neither listed','data.bin','application/x-closed-loop-test','UNSUPPORTED']]){
+   const view=await ui.previewView('PREVIEW-A',stored(filename,mediaType,'preview kind marker')),shown=dom.serialize(ui.previewPanel(view).panel);
+   assert.equal(view.kind,expected,'FILE_PREVIEW_KIND_ORACLE: '+label);
+   if(expected==='TEXT')assert(shown.includes('<pre class="data-text-page">preview kind marker</pre>'),'FILE_PREVIEW_KIND_ORACLE: '+label+' is shown');
+   else assert(shown.includes('<p class="notice">'+PREVIEW_UNSUPPORTED+'</p>')&&!shown.includes('<pre')&&!shown.includes('preview kind marker'),'FILE_PREVIEW_UNSUPPORTED_ORACLE: '+label);
+   kinds.push([label,view.kind]);
+  }
+  // A zero-byte file of a listed kind: shown whole, and its Details state 0 shown bytes (0 is a count, not absent).
+  {const view=await ui.previewView('PREVIEW-A',stored('empty.txt','text/plain','')),shown=dom.serialize(ui.previewPanel(view).panel);
+   assert(view.kind==='TEXT'&&view.shownBytes===0&&shown.includes('<p class="help">Shown bytes: 0</p>')&&!shown.includes('Shown bytes: None'),'FILE_PREVIEW_SHOWN_BYTES_ORACLE: '+JSON.stringify({kind:view.kind,shownBytes:view.shownBytes}));
+   kinds.push(['zero-byte listed kind',view.kind]);}
+  // Opening a preview through the production previewArtifact calls no store method, no persistReplacement, no
+  // recordMobileExport (no acceptance receipt), no view capture and no fetch, and leaves history.state as it was.
+  const inserted=[],row={isConnected:true,after(node){inserted.push(node);}},control={dataset:{previewArtifact:'PREVIEW-A'},closest:()=>row,isConnected:true,focus(){}},savedHistory=r.runtime.history,savedFetch=r.runtime.fetch,historyCalls=[],fetches=[];
+  const state={closedLoopHistory:true,jobId:p.job.JOB_ID,view:{activeView:'Files'}},stateBefore=JSON.stringify(state);
+  r.runtime.history={state,replaceState(){historyCalls.push('replaceState');},pushState(){historyCalls.push('pushState');},back(){historyCalls.push('back');}};r.runtime.fetch=async()=>{fetches.push('fetch');};
+  let calls;try{calls=await ui.previewOpen('PREVIEW-A',stored('a.txt','text/plain','preview write check'),control);}finally{r.runtime.history=savedHistory;r.runtime.fetch=savedFetch;}
+  assert(inserted.length===1&&JSON.stringify([...calls,...historyCalls,...fetches])==='[]'&&JSON.stringify(state)===stateBefore,'FILE_PREVIEW_NO_WRITE_ORACLE: '+JSON.stringify({inserted:inserted.length,calls,historyCalls,fetches,state}));
+ }finally{r.runtime.document=savedDocument;}
+ return {previewStatuses:observed,previewKinds:kinds,previewWrites:0};
+}
+// Each fault restores a wrong status or kind rule, or makes opening a preview write; each must fail the cases above
+// with its own oracle.
+const PREVIEW_STATUS_FAULTS=Object.freeze({
+ 'status-always-provisional':['function previewStatus(record,artifactId){',"function previewStatus(record,artifactId){return 'Provisional: not yet accepted';",'FILE_PREVIEW_STATUS_ORACLE'],
+ 'status-always-accepted':['function previewStatus(record,artifactId){',"function previewStatus(record,artifactId){return 'Accepted in this project';",'FILE_PREVIEW_STATUS_ORACLE'],
+ 'status-reads-stage-only':["const stage=Number(String(record?.stage??record?.STAGE??record?.fields?.STAGE??record?.lineage?.stage??'').replace(/^STAGE\\s+/i,''));","const stage=Number(record?.stage);",'FILE_PREVIEW_STATUS_ORACLE'],
+ 'shown-bytes-zero-as-none':["view.shownBytes?'1–'+view.shownBytes:0]","view.shownBytes?'1–'+view.shownBytes:'None']",'FILE_PREVIEW_SHOWN_BYTES_ORACLE'],
+ 'status-authorized-unlisted':["if(delivery&&safe(recordValue(delivery,'AUTHORIZED_ARTIFACT_IDS')).map(String).includes(String(artifactId)))return 'Authorized for delivery';","if(delivery)return 'Authorized for delivery';",'FILE_PREVIEW_STATUS_ORACLE'],
+ 'unsupported-as-text':["if(!PREVIEW_MEDIA_TYPES.includes(media)&&!PREVIEW_EXTENSIONS.includes(extension))return {...view,kind:'UNSUPPORTED'};","if(false)return {...view,kind:'UNSUPPORTED'};",'FILE_PREVIEW_KIND_ORACLE'],
+ 'kind-by-media-type-only':["if(!PREVIEW_MEDIA_TYPES.includes(media)&&!PREVIEW_EXTENSIONS.includes(extension))return {...view,kind:'UNSUPPORTED'};","if(!PREVIEW_MEDIA_TYPES.includes(media))return {...view,kind:'UNSUPPORTED'};",'FILE_PREVIEW_KIND_ORACLE'],
+ 'kind-by-extension-only':["if(!PREVIEW_MEDIA_TYPES.includes(media)&&!PREVIEW_EXTENSIONS.includes(extension))return {...view,kind:'UNSUPPORTED'};","if(!PREVIEW_EXTENSIONS.includes(extension))return {...view,kind:'UNSUPPORTED'};",'FILE_PREVIEW_KIND_ORACLE'],
+ 'preview-records-export':["const view=await filePreviewView(artifactId),row=","const view=await filePreviewView(artifactId);await recordMobileExport('ARTIFACT_DOWNLOAD_OR_SHARE_VERIFIED',new Blob([]),view.filename);const row=",'FILE_PREVIEW_NO_WRITE_ORACLE'],
+ 'preview-saves-view':["const view=await filePreviewView(artifactId),row=","const view=await filePreviewView(artifactId);await captureCurrentView();const row=",'FILE_PREVIEW_NO_WRITE_ORACLE'],
+ 'preview-changes-history-state':["const view=await filePreviewView(artifactId),row=","const view=await filePreviewView(artifactId);history.replaceState({...history.state,previewed:true},'');const row=",'FILE_PREVIEW_NO_WRITE_ORACLE']
+});
 const RUNTIME_SOURCE_NAMES=Object.freeze(['workbook.js','hash.js','workflow-schema.js','test-runtime.js','workflow-engine.js','prompt-engine.js','response-ingestion.js','project-store.js']);
 export async function verifyOperatorSafetyFeedback({appSource=fs.readFileSync(process.env.APP_SOURCE||'app-core.js','utf8'),promptSource=fs.readFileSync(process.env.PROMPT_SOURCE||'prompt-engine.js','utf8'),withPanelFaults=false}={}){
  const names=RUNTIME_SOURCE_NAMES,sourceOverrides=Object.fromEntries(names.map(file=>[file,fs.readFileSync(file,'utf8')])),cases=[];
@@ -53,6 +231,35 @@ export async function verifyOperatorSafetyFeedback({appSource=fs.readFileSync(pr
   {const before="kind==='array'||kind==='list'?esc(value.length):",after="kind==='array'||kind==='list'?value.length:";assert.equal(appSource.split(before).length,2,'UNTRUSTED_LIST_COUNT_FAULT_ANCHOR_ORACLE');assert.throws(()=>listSummary(appSource.replace(before,after)),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes('UNTRUSTED_LIST_COUNT_RENDER_ORACLE'),'UNTRUSTED_LIST_COUNT_INTENDED_FAULT_ORACLE');}
   for(const value of ['../secret.txt','folder/../../secret.txt','/absolute.txt','bad\u0000name.txt','bad\u202ename.txt'])assert.throws(()=>r.runtime.closedLoopHash.normalizeFilename(value,{allowPath:true}),/UNSAFE_FILENAME/,'UNSAFE_FILENAME_PRESENTATION_BOUNDARY_ORACLE');assert.equal(r.runtime.closedLoopHash.normalizeFilename('safe-report.txt').canonicalPath,'safe-report.txt');
   cases.push({caseId:'UI-UNTRUSTED-MARKUP-URL-ATTRIBUTE-CSS-AS-TEXT',result:'PASS',vectors:vectors.length,lazyDisclosureExercised:true,unsafeFilenameControls:5,externalNavigation:'Application renders untrusted URLs as text; no navigable external URL feature is exercised or fabricated.'});
+ }
+ {
+  // Closed link and download-name policy (specification 39.17) and a hostile project on every view.
+  const r=projectStoreRuntime({sourceOverrides}),{ui}=bindUI(r,appSource,r.core.createBlankState('SYNTHETIC-LINK-POLICY')),link=ui.linkTarget,origin={kind:'EXTERNAL',allowedOrigins:['https://allowed.example']};
+  assert.equal(link('#prov-raw-1',{kind:'FRAGMENT'}),'#prov-raw-1','SAFE_LINK_TARGET_ORACLE: a same-page anchor is accepted');
+  for(const value of ['#','#a b','#a"b','#<x>','prov-raw-1','https://allowed.example/','#a\u0007'])assert.equal(link(value,{kind:'FRAGMENT'}),null,'SAFE_LINK_TARGET_ORACLE: fragment '+JSON.stringify(value));
+  assert.equal(link('https://allowed.example/report?x=1',origin),'https://allowed.example/report?x=1','SAFE_LINK_TARGET_ORACLE: an https address of an allowed origin is accepted');
+  assert.equal(link('mailto:owner@allowed.example',{kind:'EXTERNAL',allowMailto:true}),'mailto:owner@allowed.example','SAFE_LINK_TARGET_ORACLE: mailto is accepted when the caller asks for it');
+  for(const [value,options]of [['https://allowed.example/',{kind:'EXTERNAL'}],['https://other.example/',origin],['https://user:pw@allowed.example/',origin],['https://user@allowed.example/',origin],['https://allowed.example/\u0007',origin],['https://allowed.example/\u0085',origin],['\u0000https://allowed.example/',origin],['http://allowed.example/',{...origin,allowedOrigins:['http://allowed.example']}],['javascript:alert(1)',origin],['data:text/html,x',origin],['file:///private',origin],['blob:https://allowed.example/1',origin],['custom-scheme://allowed.example/',origin],['mailto:owner@allowed.example',origin],['not a url',origin],['https://allowed.example/',{kind:'OTHER',allowedOrigins:['https://allowed.example']}]])assert.equal(link(value,options),null,'SAFE_LINK_TARGET_ORACLE: '+JSON.stringify(value));
+  const name=ui.downloadName;
+  for(const [value,expected]of [['stage-05.closed-loop.zip','stage-05.closed-loop.zip'],['SYNTHETIC-JOB.backup.closed-loop.json.gz','SYNTHETIC-JOB.backup.closed-loop.json.gz'],['résumé report.txt','résumé report.txt'],['folder/inner/report.txt','report.txt'],['..\\..\\report.txt','report.txt'],['bell\u0007name.txt','bellname.txt'],['c1\u0085name.txt','c1name.txt'],['evil\u202etxt.exe','eviltxt.exe'],['isolate\u2066x\u2069.txt','isolatex.txt'],['',"download"],[null,'download'],['folder/','download'],['\u0007\u202e','download']])assert.equal(name(value),expected,'SAFE_DOWNLOAD_NAME_ORACLE: '+JSON.stringify(value));
+  const clicked=[],{document:savedDocument,URL:savedURL}=r.runtime;r.runtime.document={...savedDocument,createElement:()=>({click(){clicked.push(this.download);}})};r.runtime.URL={createObjectURL:()=>'blob:controlled',revokeObjectURL(){}};
+  try{ui.downloadBlob(new Blob(['x']),'folder/evil\u202etxt.exe');ui.downloadBlob(new Blob(['x']),'stage-05.closed-loop.zip');}finally{Object.assign(r.runtime,{document:savedDocument,URL:savedURL});}
+  assert.deepEqual(clicked,['eviltxt.exe','stage-05.closed-loop.zip'],'SAFE_DOWNLOAD_NAME_ORACLE: a download uses the safe name and keeps a canonical name unchanged');
+  assert.deepEqual([...await ui.mobileExport(new Blob(['x']),'folder/evil\u202etxt.exe'),...await ui.mobileExport(new Blob(['x']),'stage-05.closed-loop.zip')],['eviltxt.exe','stage-05.closed-loop.zip'],'SAFE_DOWNLOAD_NAME_ORACLE: an acceptance export records the name the download used');
+  // The History recovery backup and the project package build their names from the project's JOB_ID (project data).
+  const routeClicks=[],routeJob='folder\\inner/evil\u0007\u202etxt';r.runtime.document={...savedDocument,createElement:()=>({click(){routeClicks.push(this.download);}})};r.runtime.URL={createObjectURL:()=>'blob:controlled',revokeObjectURL(){}};let packageRecorded;
+  try{await ui.historyBackup(routeJob,new Blob(['x']));packageRecorded=await ui.packageDownload(routeJob,new Blob(['x']));}finally{Object.assign(r.runtime,{document:savedDocument,URL:savedURL});}
+  assert.equal(routeClicks[0],'eviltxt.history-recovery.closed-loop.enc.json','SAFE_DOWNLOAD_NAME_ORACLE: a History recovery backup download uses the safe name');
+  assert.deepEqual([routeClicks[1],...packageRecorded],['eviltxt.closed-loop.json.gz','eviltxt.closed-loop.json.gz'],'SAFE_DOWNLOAD_NAME_ORACLE: a project package download uses the safe name and records it');
+  // A provenance target the link policy refuses renders no link (no anchor with an empty or unchecked href).
+  assert.equal(ui.provenanceLink('raw','r 1','Preserved raw response'),'<a href="#provenance-raw-r-1">Preserved raw response</a>','SAFE_LINK_TARGET_ORACLE: a provenance link names its mapped anchor');
+  assert.equal(ui.provenanceLink('raw "kind"','r1','Preserved raw response'),'','SAFE_LINK_TARGET_ORACLE: a refused provenance target renders no link');
+  verifyProvenancePage(appSource,r);
+  const rendered=await hostileRender(appSource,r),faults=[];
+  for(const [fault,[before,after,violationTexts]]of Object.entries(SAFE_RENDERING_FAULTS)){assert.equal(appSource.split(before).length,2,'SAFE_RENDERING_FAULT_ANCHOR_ORACLE: '+fault);await assert.rejects(hostileRender(appSource.replace(before,after),r),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes('SAFE_RENDERING_ORACLE')&&violationTexts.every(text=>String(error.message).includes(text)),'SAFE_RENDERING_INTENDED_FAULT_ORACLE: '+fault);faults.push(fault);}
+  const previewRules=await previewStatusesAndKinds(appSource,r),previewFaults=[];
+  for(const [fault,[before,after,oracle]]of Object.entries(PREVIEW_STATUS_FAULTS)){assert.equal(appSource.split(before).length,2,'FILE_PREVIEW_FAULT_ANCHOR_ORACLE: '+fault);await assert.rejects(previewStatusesAndKinds(appSource.replace(before,after),r),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes(oracle),'FILE_PREVIEW_INTENDED_FAULT_ORACLE: '+fault);previewFaults.push(fault);}
+  cases.push({caseId:'UI-HOSTILE-PROJECT-RENDERS-AS-TEXT-WITH-CLOSED-LINKS',result:'PASS',hostileValues:HOSTILE_VALUES.length,...rendered,faultsDetected:faults,...previewRules,previewFaultsDetected:previewFaults,boundary:'Generated markup of the production view functions; browser parsing is not exercised.'});
  }
  {
   // Expose the actual prompt binding owner without changing its logic. This

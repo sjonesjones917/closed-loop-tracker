@@ -18,7 +18,7 @@ import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {verifyDueEvidenceConsumers} from './test-due-evidence-consumers.mjs';
 import {verifyDueVerificationScheduling,verifyCrossRunVerificationScheduling} from './test-due-verification-scheduling.mjs';
-import {runVerifier,detectedFault,AGGREGATE_TIMEOUT_MS,EXECUTED_EVIDENCE_TIMEOUT_MS} from './verify-conformance-regressions.mjs';
+import {runVerifier,detectedFault,suiteTimeoutMs,AGGREGATE_TIMEOUT_MS,EXECUTED_EVIDENCE_TIMEOUT_MS} from './verify-conformance-regressions.mjs';
 import {evidenceFingerprint,createExecutionReceipt,validateExecutionReceipt,aggregateExecutedEvidence,readExecutedEvidence,readExecutionReceipt,observationsFromReports,sha} from './verification-evidence.mjs';
 import {metricCatalog,verificationCatalog,browserVerificationCatalog} from './verification-evidence-catalog.mjs';
 import {collectVerificationEvidence,executeEvidenceProducer} from './collect-verification-evidence.mjs';
@@ -216,7 +216,7 @@ async function verifyPreloadFailureVisibility(directory,{preloadFile=path.resolv
   assert(verificationCatalog[receiptOwner],'PRELOAD_RECEIPT_REGISTERED_OWNER_ORACLE');
   const receiptEnvironment=()=>Object.fromEntries(Object.entries(process.env).filter(([name])=>!/(?:_FAULT|_SOURCE)$/.test(name)));
   const runReceiptOwner=async(name,observer,receiptDirectory,extra={})=>{
-    const result=await runVerifier(process.execPath,['--import',observer,receiptOwnerPath],{cwd:process.cwd(),evidenceDirectory:path.join(root,'receipt-runner-records'),timeout:15000,maxBuffer:4*1024*1024,env:{...receiptEnvironment(),GITHUB_ACTIONS:'false',NODE_OPTIONS:'',CLOSED_LOOP_VERIFICATION_RECEIPTS:receiptDirectory,CLOSED_LOOP_VERIFICATION_SOURCE_ROOT:process.cwd(),...extra}});
+    const result=await runVerifier(process.execPath,['--import',observer,receiptOwnerPath],{cwd:process.cwd(),evidenceDirectory:path.join(root,'receipt-runner-records'),timeout:suiteTimeoutMs(receiptOwner),maxBuffer:4*1024*1024,env:{...receiptEnvironment(),GITHUB_ACTIONS:'false',NODE_OPTIONS:'',CLOSED_LOOP_VERIFICATION_RECEIPTS:receiptDirectory,CLOSED_LOOP_VERIFICATION_SOURCE_ROOT:process.cwd(),...extra}});
     assert.equal(result.signal,null,name+': signal');assert.equal(result.error,null,name+': error');assert.equal(result.reason,null,name+': reason');assert.equal(result.status,0,name+': exit '+result.stderr);return result;
   };
   const formerDirectory=path.join(root,'receipt-former-source');
@@ -305,6 +305,28 @@ function verifyDeclaredInputPathPolicy(fixture,fingerprint=evidenceFingerprint){
     assert(verificationCatalog[owner]?.sourceInputs?.includes(file),'DECLARED_INPUT_PATH_ORACLE: the consuming owner must declare '+file);
     assert(Object.hasOwn(baseline.inputSha256,file),'DECLARED_INPUT_PATH_ORACLE: the exact declared fixture path must be admitted: '+file);
   }
+  const releaseInputs={'verify-history-decoded-cache.mjs':'.github/workflows/pages.yml','verify-byte-page-readers.mjs':'index.html','verify-backup-buffers.mjs':'source-preparation-derivation-inputs.json'};
+  for(const [suite,file]of Object.entries(releaseInputs)){
+    assert(verificationCatalog[suite]?.sourceInputs?.includes(file),'DECLARED_RELEASE_INPUT_ORACLE: actual owner omitted '+file);
+    const target=path.join(fixture,file),bytes=fs.readFileSync(target),digest=value=>createHash('sha256').update(value).digest('hex'),owner=verificationCatalog[suite],inputs=owner.sourceInputs;
+    assert.equal(baseline.inputSha256[file],digest(bytes),'DECLARED_RELEASE_INPUT_ORACLE: exact declared bytes omitted: '+file);
+    try{
+      fs.appendFileSync(target,'\n');const changed=fingerprint(fixture);
+      assert.equal(changed.inputSha256[file],digest(fs.readFileSync(target)),'DECLARED_RELEASE_INPUT_ORACLE: changed bytes were not hashed: '+file);
+      assert.notEqual(changed.sourceInputsSha256,baseline.sourceInputsSha256,'DECLARED_RELEASE_INPUT_ORACLE: changed bytes retained source identity: '+file);
+    }finally{fs.writeFileSync(target,bytes);}
+    try{fs.unlinkSync(target);assert.throws(()=>fingerprint(fixture),/ENOENT/,'DECLARED_RELEASE_INPUT_ORACLE: missing exact input disappeared: '+file);}
+    finally{fs.writeFileSync(target,bytes);}
+    const outside=fixture+'-release-path-escape';fs.mkdirSync(outside);
+    try{
+      const escaped=path.join(outside,'input');fs.writeFileSync(escaped,bytes);fs.unlinkSync(target);fs.symlinkSync(escaped,target);
+      assert.throws(()=>fingerprint(fixture),/declared governance or verifier input is outside the first-party source root/,'DECLARED_RELEASE_INPUT_ORACLE: symlink escaped: '+file);
+    }finally{fs.rmSync(target,{force:true});fs.writeFileSync(target,bytes);fs.rmSync(outside,{recursive:true,force:true});}
+    try{for(const alias of ['./'+file,'../'+file,path.resolve(fixture,file),file+'.gz',file.replaceAll('/',String.fromCharCode(92)),file==='index.html'?'other.html':file==='source-preparation-derivation-inputs.json'?'other-derivation-inputs.json':'.github/workflows/other.yml']){
+      if(alias===file)continue;
+      owner.sourceInputs=[...inputs,alias];assert.throws(()=>fingerprint(fixture),/declared governance or verifier input must be an exact first-party verification path/,'DECLARED_RELEASE_INPUT_ORACLE: unapproved alias admitted: '+alias);
+    }}finally{owner.sourceInputs=inputs;}
+  }
   // Exact authoritative JSON is already an input regardless of tracking;
   // declaring the consuming owner must preserve byte identity and confinement.
   const bindingsFile='verification-assertion-bindings.json',bindingsTarget=path.join(fixture,bindingsFile),bindingsBytes=fs.readFileSync(bindingsTarget),bindingsDigest=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -367,7 +389,12 @@ const splitRootControl=verifyExecutedEvidenceCopyRootControls({primaryRoot:direc
 if(splitLayout)splitRootControl.persistentChildEvidence=await verifyPersistentChildEvidenceRetention({primaryRoot:directory,persistent:persistentChildEvidence});
 const suite='verify-stage03-agent-protocol.mjs',ownerPath=path.resolve(suite),ownerBytes=fs.readFileSync(ownerPath,'utf8');
 const expectedOwnerImports=['./test-fixtures.mjs','./verifier-runtime.mjs'];
-const expectedOwnerHelperInputs=['test-fixtures.mjs','test-handoff-authorization.mjs','test-project-store-runtime.mjs','test-zip.mjs'];
+const expectedOwnerHelperInputs=[
+  'byte-page-codec-v2.js','byte-page-codec.js','history-catalog-reader.js',
+  'json-source-preparation.js','logical-node-reader.js','logical-node-writer.js',
+  'source-scratch-store.js','test-fixtures.mjs','test-handoff-authorization.mjs',
+  'test-project-store-runtime.mjs','test-zip.mjs'
+];
 const relativeOwnerImports=bytes=>[...bytes.matchAll(/from '(\.\/[^']+)'/g)].map(match=>match[1]).sort();
 function assertStage03ChildImportClosure(bytes=ownerBytes,inputs=verificationCatalog[suite]?.sourceInputs||[]){
   assert.deepEqual(relativeOwnerImports(bytes),expectedOwnerImports,'STAGE03_CHILD_IMPORT_CLOSURE_ORACLE: Stage 03 owner relative imports changed.');

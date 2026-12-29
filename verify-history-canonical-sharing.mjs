@@ -80,8 +80,6 @@ if(faultMode&&!faults[faultMode]&&!engineFaults[faultMode])throw new Error('Unkn
 // A fault in the measured skeleton reuse fails its own guard case first.
 if(faults[faultMode]?.measuredSkeleton){let faulted=source;for(const fault of faults[faultMode].changes||[faults[faultMode]]){assert.equal(faulted.split(fault.before).length-1,1);faulted=faulted.replace(fault.before,fault.after);}await verifyHistoryMeasuredSkeleton({source:faulted});}
 const capacity=2*1024*1024,changes=12;
-const anchor='maxCompressedProjectBytes:512*1024*1024';
-assert.equal(source.split(anchor).length-1,1);
 const parseAnchor='const decoded=await readPackageJson(file.blob,{compressed:false,spoolArtifacts:false});';
 const engineSource=fs.readFileSync(process.env.WORKFLOW_ENGINE_SOURCE||'workflow-engine.js','utf8');
 const inputProbeAnchor='function inputPayloadAtStage(payload,stage){';
@@ -102,7 +100,7 @@ const projectionProbeAnchor='globalThis.closedLoopWorkflowEngine=Object.freeze({
 assert.equal(observedEngineSource.split(projectionProbeAnchor).length-1,1);
 observedEngineSource=observedEngineSource.replace(projectionProbeAnchor,'globalThis.__historyRecalculateKernel=recalculate;'+projectionProbeAnchor);
 const make=()=>{
- let implementation=source.replace(anchor,`maxCompressedProjectBytes:${capacity}`);
+ let implementation=source;
  if(faults[faultMode])for(const fault of faults[faultMode].changes||[faults[faultMode]]){assert.equal(implementation.split(fault.before).length-1,1);implementation=implementation.replace(fault.before,fault.after);}
  // Observe actual immutable-content decoding during an import, not a source
  // match or elapsed-time guess. No storage or return-value behavior changes.
@@ -302,7 +300,8 @@ assert.ok(customAdjudications>1,'HISTORY_RECALCULATION_CUSTOM_ORACLE: custom con
 delete r.runtime.__historyAdjudication;
 cases.push({caseId:'HISTORY-RECALCULATION-CUSTOM-CALLBACKS',result:'PASS',changedPayloadRead:true,customContinuationAdjudications:customAdjudications});
 const history=await store.historyList(p.job.JOB_ID);
-assert.ok(history.retainedFileBytes<=history.limits.maxRetainedFileBytes,'The distinct retained-content limit remains binding.');
+assert.equal(history.retainedFileBytes,Object.values((await store.metaGet('recovery:'+p.job.JOB_ID)).files).reduce((n,file)=>n+file.byteSize,0),'The retained file accounting must match distinct file bytes.');
+assert.ok(history.compressedProjectBytes<=capacity,'Canonical sharing must stay within the measured snapshot budget.');
 cases.push({caseId:'HISTORY-CANONICAL-PROGRESSION',result:'PASS',changes,checkpoints:history.entries.length,compressedProjectBytes:history.compressedProjectBytes,retainedFileBytes:history.retainedFileBytes});
 for(const point of versions){const restored=await store.restoreCheckpoint(p.job.JOB_ID,point.id,{expectedProjectRevision:p.revision});p=restored.project;assert.deepEqual(p.job,point.project.job);assert.deepEqual(p.projectData,point.project.projectData);}
 cases.push({caseId:'HISTORY-CANONICAL-EXACT-RESTORATION',result:'PASS',versions:versions.length});
@@ -367,4 +366,4 @@ const next=copy(p);next.job.JOB_TITLE='Interrupted correction';engine.recordHuma
 await assert.rejects(()=>store.writeProject(next,{expectedProjectRevision:p.revision}),error=>error.code==='INJECTED_STORAGE_FAILURE');
 r.runtime.__closedLoopStorageFault=null;assert.deepEqual(await store.readProject(p.job.JOB_ID),before);assert.deepEqual(await store.historyList(p.job.JOB_ID),beforeHistory);
 cases.push({caseId:'HISTORY-CANONICAL-ATOMIC-FAILURE',result:'PASS'});
-console.log(JSON.stringify({smallPartAllocation,segmentedParts,synthetic:true,actualBrowser:false,productionByteCapacityTested:false,implementationFault:faultMode||null,sourceSha256:createHash('sha256').update(source).digest('hex'),disposableCapacity:capacity,cases},null,2));
+console.log(JSON.stringify({smallPartAllocation,segmentedParts,synthetic:true,actualBrowser:false,productionByteCapacityTested:false,implementationFault:faultMode||null,sourceSha256:createHash('sha256').update(source).digest('hex'),measuredSnapshotBudget:capacity,cases},null,2));

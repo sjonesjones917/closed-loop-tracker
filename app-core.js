@@ -2,7 +2,13 @@
 if(globalThis.closedLoopStartupGuard?.expired)return;
 const RUNTIME_BUILD_ID=(()=>{try{return document.currentScript?.src?new URL(document.currentScript.src).searchParams.get('v')||'UNMANIFESTED_LOCAL_RUNTIME':'UNMANIFESTED_LOCAL_RUNTIME';}catch{return 'UNMANIFESTED_LOCAL_RUNTIME';}})();
 const TAB_INSTANCE_ID=(()=>{try{return `TAB-${crypto.randomUUID()}`;}catch{const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return `TAB-${[...bytes].map(value=>value.toString(16).padStart(2,'0')).join('')}`;}})();
-const $=s=>document.querySelector(s),safe=v=>Array.isArray(v)?v:[],clone=v=>{if(v===undefined)return undefined;const copied=structuredClone(v);globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(v,copied);return copied;},esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=s=>document.querySelector(s),safe=v=>Array.isArray(v)?v:[],clone=(v,copy=structuredClone)=>{if(v===undefined)return undefined;const copied=copy(v);globalThis.closedLoopPromptEngine?.copyRetainedPromptContextFiles?.(v,copied);return copied;},esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
+// Closed link and download-name policy (39.17). A same-page link may only name an anchor of [A-Za-z0-9_-]. An external
+// link must be https: (mailto: only when the caller asks for it), without credentials or control characters, to an
+// origin the caller allows; none is allowed by default, so no external address is navigable. Refused targets are null.
+safeLinkTarget=(value,{kind,allowedOrigins=[],allowMailto=false}={})=>{const text=String(value??'');if(kind==='FRAGMENT')return /^#[A-Za-z0-9_-]+$/.test(text)?text:null;if(kind!=='EXTERNAL'||/[\u0000-\u001f\u007f-\u009f]/.test(text))return null;let url;try{url=new URL(text);}catch{return null;}if(url.protocol==='mailto:')return allowMailto?url.href:null;if(url.protocol!=='https:'||url.username||url.password||!safe(allowedOrigins).includes(url.origin))return null;return url.href;},
+// A download name keeps only its last path segment, without control or bidirectional-control characters.
+safeDownloadName=name=>String(name??'').split(/[\/\\]/).pop().replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'')||'download';
 const views=['Overview','Project','Workflow','Records','Files','Release'];
 const OPERATION_LOADING_THRESHOLD_MS=1500;
 const OPERATION_LATENCY_SAMPLE_LIMIT=512;
@@ -47,7 +53,7 @@ const statusClass=v=>{const s=String(v||'').trim().toUpperCase().replace(/[_-]+/
 function stageStatusText(n){const status=String(current.stages?.[n]?.status||'NOT STARTED');return status!=='BLOCKED'||engine.openBlockers(current,n).length||displayedStageAction(n).actionType==='BLOCKED'?status:engine.hasStageActivity(current,n)?'IN PROGRESS':'READY';}
 // "Current state" beside the next action is the job's CURRENT_STATE at the current stage; any other stage shows its own state.
 function currentStateText(n,action){return Number(n)!==canonicalCurrentStage()?stageStatusText(n):action?.actionType==='BLOCKED'?'BLOCKED':String(current.job?.CURRENT_STATE||stageStatusText(n));}
-function canonicalCurrentStage(){return engine.currentWorkflowStage(current);}
+function canonicalCurrentStage(){const scope=typeof presentationActions!=='undefined'&&presentationActions;if(!scope)return engine.currentWorkflowStage(current);if(!scope.has('currentStage'))scope.set('currentStage',engine.currentWorkflowStage(current));return scope.get('currentStage');}
 // One synchronous screen build reads one immutable action per stage. Never
 // retain this cache across a render, user action, revision, or project switch.
 let presentationActions=null;
@@ -106,6 +112,7 @@ function deliveryObservationMarkup(){
 let actionFailureNotice=null;
 const UNCONFIRMED_ACTION_OUTCOME_MESSAGE='The action did not finish and the saved outcome needs verification. Review the stored project and History before retrying. No rollback is claimed.';
 const COMMITTED_PARTIAL_ACTION_MESSAGE='The project was saved, but the action did not finish. Reload to inspect the saved project and History, then retry only the unfinished step. The saved change was not rolled back.';
+const STORE_FULL_ACTION_MESSAGE='This browser has no room left to save, so this change was not saved. Your project is safe as it was before. Export it now: open Project actions and choose Export complete project. Then make room on this device and reload this page to try again.';
 function confirmedCurrentActionCommit(){const pending=operatorActionInFlight,commit=pending?.confirmedCommit;return Boolean(commit&&pending.jobId===commit.jobId&&current?.job?.JOB_ID===commit.jobId&&Number(current.revision)===commit.revision&&current.projectSha256===commit.projectSha256);}
 function actionOutcomeMessage(error=null){
  if(error?.existingProjectsUnchanged===false)return UNCONFIRMED_ACTION_OUTCOME_MESSAGE;
@@ -119,12 +126,15 @@ function addNoticeDismiss(report){
 }
 function reportActionFailure(error){
  if(error?.code==='MUTATION_REVIEW_SHOWN')return;
+ // An automatic view save refused by a full browser is shown once by the store-full notice, not as a failure.
+ if(globalThis.closedLoopProjectStore?.isStoreFullError?.(error)&&error?.[Symbol.for('closedLoop.viewCaptureFailure')]===true&&!historyRestoreController&&!(operatorActionInFlight&&!operatorActionInFlight.lookOnly)){noteStoreFull(error);return;}
  if(operatorActionInFlight){operatorActionInFlight.failed=true;operatorActionInFlight.focusReason='RETRY';}
  const diagnostic=String(error?.message||error||'The action could not be completed.'),code=String(error?.code||''),outcomeMessage=actionOutcomeMessage(error);
  const technical=/\b(?:JOB|ARTIFACT|SOURCE|PRODUCT|CHANGE|INSTRUCTION|CONTEXT|PACKAGE|RESERVATION|RESPONSE|CHECKPOINT)-[A-Za-z0-9-]+\b|\b[a-f0-9]{64}\b|\b[A-Z]+(?:_[A-Z0-9]+){2,}\b|Canonical project integrity|\bat .+\.(?:js|mjs):\d+/i.test(diagnostic);
  let message=diagnostic;
  if(code==='IMPORT_COMMITTED_REFRESH_FAILED')message='Project package imported and saved, but the view could not refresh. Reload the application to refresh the saved project.';
  else if(outcomeMessage)message=outcomeMessage;
+ else if(globalThis.closedLoopProjectStore?.isStoreFullError?.(error)){message=STORE_FULL_ACTION_MESSAGE;noteStoreFull(error);}
  else if(code==='SEMANTIC_REVIEW_INDEPENDENCE_NOT_ESTABLISHED')message='Independent review is blocked because the required independence is not established. Review the context details and complete the current author or fresh-reviewer preparation before exporting the instruction.';
  else if(code==='CROSS_PROJECT_ARTIFACT_ID_COLLISION')message='This file identity belongs to another project. Select the input file again in the current project.';
  else if(code==='PROJECT_INTEGRITY_FAILED'||diagnostic.includes('Canonical project integrity'))message='This change could not be saved because its data is inconsistent. Retry the action or restore a saved version from History.';
@@ -178,22 +188,28 @@ function paintOperatorAction(){
     actionControls.clear();
   }
 }
-function runOperatorAction(label,operation,{retainsView=false}={}){
+function runOperatorAction(label,operation,{retainsView=false,capturesView=true,lookOnly=false}={}){
   // One pending UI action owns the selected project and controls until it ends.
   // Storage still performs its own revision, identity, and transaction checks.
   // An operation that retains its starting view (retainsView) saves it in its
   // first write's History view, or captures it before replacing it otherwise;
-  // captures already admitted still finish before it starts.
+  // captures already admitted still finish before it starts. An operation
+  // that captures no view (capturesView false: a read-only file preview)
+  // takes the same lock and controls but saves no view before or after it.
   if(operatorActionInFlight)return operatorActionInFlight.promise;
   if(historyRestoreController)return historyRestoreTail;
   const pending={label,promise:null,activationId:current?.historyActivationId||null,jobId:current?.job?.JOB_ID||null,projectSha256:current?.projectSha256||null,failed:false,visible:false,announcementMade:false,startedAt:operationClock(),timer:null};operatorActionInFlight=pending;
+  // A look-only action (looking, opening a view, an export) goes on when a full browser refuses its view saves.
+  pending.lookOnly=lookOnly;
+  // Its activation never matches the project's, so the final capture below is skipped.
+  if(!capturesView)pending.activationId=Symbol('no view capture');
   pending.timer=setTimeout(()=>{if(operatorActionInFlight!==pending)return;pending.visible=true;paintOperatorAction();if(!pending.failed&&!pending.announcementMade)announce(label);},OPERATION_LOADING_THRESHOLD_MS);
   paintOperatorAction();
   pending.promise=(async()=>{
     // Yield once so control disabling is painted before potentially expensive work.
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
     let outcome='COMPLETED';
-    try{if(globalThis.history?.state?.closedLoopHistory)await captureCurrentView(retainsView?{retainedByWrite:true}:{coalesce:true});return await operation();}
+    try{if(capturesView&&globalThis.history?.state?.closedLoopHistory)await captureCurrentView(retainsView?{retainedByWrite:true}:{coalesce:true});return await operation();}
     catch(error){outcome='FAILED';reportActionFailure(error);}
     finally{
       // Required view persistence belongs to the operation, including its lock,
@@ -274,7 +290,7 @@ function restorePrePlacementScroll(pending){
 function focusAfterAction(control,{reason='FORWARD'}={}){if(!control)return;if(operatorActionInFlight){actionFocusTarget=control;operatorActionInFlight.focusReason=reason;return;}const sequence=++focusPlacementSequence;for(let parent=control.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;control.focus({preventScroll:true});const allowUp=focusMayScrollUp(reason),place=()=>{if(sequence!==focusPlacementSequence||!control.isConnected)return;placeFocusTarget(control,{allowUp});},geometry=()=>{if(sequence!==focusPlacementSequence||!control.isConnected)return null;const rect=control.getBoundingClientRect?.(),height=focusViewportHeight();return rect&&height?[rect.top,rect.bottom,rect.height,height].join('|'):null;};let previousGeometry=null,stableFrames=0,frameCount=0;place();const settle=()=>{if(sequence!==focusPlacementSequence||!control.isConnected)return;place();const currentGeometry=geometry();stableFrames=currentGeometry!==null&&currentGeometry===previousGeometry?stableFrames+1:0;previousGeometry=currentGeometry;frameCount+=1;if(frameCount<FOCUS_LAYOUT_QUIESCENCE_MAX_FRAMES&&(frameCount<FOCUS_LAYOUT_QUIESCENCE_MIN_FRAMES||stableFrames<FOCUS_LAYOUT_QUIESCENCE_STABLE_FRAMES))requestAnimationFrame(settle);};requestAnimationFrame(settle);}
 function bindAction(selector,operation,label,{capture,retainsView=false}={}){
   const control=typeof selector==='string'?$(selector):selector;if(!control)return;
-  control.onclick=()=>{const input=capture?.(),starting=!operatorActionInFlight,action=runOperatorAction(label||`Working: ${control.textContent.trim()||'current action'}`,()=>operation(input),{retainsView});if(starting&&operatorActionInFlight)operatorActionInFlight.control=control;return action;};
+  control.onclick=()=>{const input=capture?.(),starting=!operatorActionInFlight,action=runOperatorAction(label||`Working: ${control.textContent.trim()||'current action'}`,()=>operation(input),{retainsView,lookOnly:arguments[3]?.lookOnly===true});if(starting&&operatorActionInFlight)operatorActionInFlight.control=control;return action;};
 }
 function bindFileAction(selector,operation,label){
   const control=typeof selector==='string'?$(selector):selector;if(!control)return;
@@ -291,7 +307,10 @@ function paintStorageActivity(){
   const label=visible[0].label+(storageActivities.size>1?` · ${storageActivities.size-1} other operation(s)`:'');node.setAttribute('data-operation',label);node.setAttribute('aria-busy','true');
 }
 async function withStorageActivity(label,operation){
-  const token={},entry={label,visible:false,startedAt:operationClock()};storageActivities.set(token,entry);const timer=setTimeout(()=>{entry.visible=true;paintStorageActivity();const live=$('#app-live-status');if(live)live.textContent=label;},OPERATION_LOADING_THRESHOLD_MS);
+  // The visible operation indicator has its own status role. A passive save
+  // may outlive the action whose completion the operator is still reading.
+  const token={},entry={label,visible:false,startedAt:operationClock()};storageActivities.set(token,entry);
+  const timer=setTimeout(()=>{entry.visible=true;paintStorageActivity();},OPERATION_LOADING_THRESHOLD_MS);
   let outcome='COMPLETED';
   try{return await operation();}catch(error){outcome='FAILED';throw error;}finally{clearTimeout(timer);recordOperationLatency('storage',label,entry.startedAt,outcome);storageActivities.delete(token);paintStorageActivity();}
 }
@@ -341,25 +360,26 @@ function renderDetail(node){
   wireDetails(body);
 }
 function wireDetails(root=document){
-  for(const button of root.querySelectorAll('[data-download-artifact]'))bindAction(button,()=>downloadCanonicalArtifact(button.dataset.downloadArtifact),'Verifying and retrieving artifact');
+  for(const button of root.querySelectorAll('[data-download-artifact]'))bindAction(button,()=>downloadCanonicalArtifact(button.dataset.downloadArtifact),'Verifying and retrieving artifact',{lookOnly:true});
+  for(const button of root.querySelectorAll('[data-preview-artifact]'))bindPreviewControl(button);
   for(const node of root.querySelectorAll('[data-detail-id]')){
     if(node.dataset.detailBound)continue;node.dataset.detailBound='true';
     node.addEventListener('toggle',()=>{if(node.open)renderDetail(node);else{releaseDetailChildren(node.querySelector(':scope > .record-body'));node.querySelector('summary').focus();}});
     if(node.open)renderDetail(node);
   }
 }
-function downloadBlob(blob,filename){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function downloadBlob(blob,filename){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=safeDownloadName(filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function completion(p=current){return engine.workflowProgressState(p).completedStageCount;}
 const projectUiEntry=jobId=>projectUi[String(jobId||'')]||{};
 const projectDisplayName=project=>projectUiEntry(project?.job?.JOB_ID).displayName||project?.job?.JOB_TITLE||project?.job?.JOB_ID||'Untitled project';
 const projectIsArchived=project=>Boolean(projectUiEntry(project?.job?.JOB_ID).archivedAt);
 async function saveProjectUi(){await projectStore.metaPut('projectUi',projectUi);}
 async function refreshProjectStorage({verify=false}={}){
-  const owner=current,jobId=String(owner?.job?.JOB_ID||''),expectedProjectRevision=Number(owner?.revision||0);if(!jobId)return projectStorage;const [artifacts,lastBackupRecord]=await Promise.all([projectStore.listArtifacts(jobId),projectStore.metaGet('lastVerifiedExport:'+jobId)]);let verification=null;
+  const owner=current,jobId=String(owner?.job?.JOB_ID||''),expectedProjectRevision=Number(owner?.revision||0);if(!jobId)return projectStorage;const [inventory,lastBackupRecord]=await Promise.all([projectStore.storedArtifactSummary(jobId),projectStore.metaGet('lastVerifiedExport:'+jobId)]);let verification=null;
   if(String(current?.job?.JOB_ID||'')!==jobId)return projectStorage;
   if(verify){verification=await projectStore.verifyProjectArtifacts(jobId);if(String(current?.job?.JOB_ID||'')!==jobId)return projectStorage;if(Number(current.revision||0)!==expectedProjectRevision)throw new Error('Project changed while stored files were being verified. Verify the current revision again.');const next=clone(owner),reconciliation=engine.reconcileArtifactCustodyVerification(next,{report:verification,stage:Number(owner.activeStage||1)});if(!verification.verified||safe(reconciliation.resolvedBlockerIds).length)await persistReplacement(next,{expectedProjectRevision});const prior=projectUiEntry(jobId);projectUi[jobId]={...prior,lastIntegrityVerification:verification.at,lastIntegrityStatus:verification.verified?'VERIFIED':'FAILED'};await saveProjectUi();}
   if(String(current?.job?.JOB_ID||'')!==jobId)return projectStorage;
-  const prior=projectUiEntry(jobId);projectStorage={artifactCount:artifacts.length,byteSize:artifacts.reduce((sum,row)=>sum+Number(row.byteSize||0),0),integrity:verification?(verification.verified?'VERIFIED':'FAILED'):'NOT CHECKED',lastVerifiedAt:prior.lastIntegrityVerification||null,lastBackup:lastBackupRecord?.at||null,mismatches:verification?safe(verification.artifacts).filter(item=>!item.verified).map(item=>item.artifactId):[]};return projectStorage;
+  const prior=projectUiEntry(jobId);projectStorage={...inventory,integrity:verification?(verification.verified?'VERIFIED':'FAILED'):'NOT CHECKED',lastVerifiedAt:prior.lastIntegrityVerification||null,lastBackup:lastBackupRecord?.at||null,mismatches:verification?safe(verification.artifacts).filter(item=>!item.verified).map(item=>item.artifactId):[]};return projectStorage;
 }
 function storageHealthValue(key){
   const health=globalThis.closedLoopStorageHealth;
@@ -369,14 +389,67 @@ function storageHealthField(title,key){return field(title,storageHealthValue(key
 function paintStorageHealth(unavailable=false){
   const health=globalThis.closedLoopStorageHealth,node=$('#storage-status'),migration=health?.migrationStatus;
   const failure=migration?.status==='FAILED'?migration:globalThis.closedLoopLegacyMigrationError?{message:String(globalThis.closedLoopLegacyMigrationError)}:null;
-  if(node)node.textContent=failure?'Saved project migration needs recovery. The app has not removed the original browser data.':unavailable?'Storage status unavailable.':!health?'Checking storage.':health.persistent===undefined?'Storage persistence unavailable. Keep an exported backup.':health.persistent?'Persistent storage available.':'Browser storage available. Keep an exported backup.';
+  if(node)node.textContent=failure?'Saved project migration needs recovery. The app has not removed the original browser data.':globalThis.closedLoopStoreFull?'No room left to save in this browser. Export your project now.':unavailable?'Storage status unavailable.':!health?'Checking storage.':health.persistent===undefined?'Storage persistence unavailable. Keep an exported backup.':health.persistent?'Persistent storage available.':'Browser storage available. Keep an exported backup.';
   let recovery=$('#legacy-migration-recovery');
   if(failure&&!recovery&&node?.insertAdjacentHTML){
     node.insertAdjacentHTML('afterend','<div id="legacy-migration-recovery" class="notice warn"><p>Some older project data could not be opened. Download the original data, if available, before changing or clearing browser storage. This recovery file is protected evidence, not a current project backup. Other projects remain available.</p><button id="export-legacy-migration" type="button">Download original migration data</button><details><summary>Migration failure details</summary><p id="legacy-migration-reason"></p></details></div>');
-    recovery=$('#legacy-migration-recovery');bindAction('#export-legacy-migration',downloadLegacyMigrationData,'Exporting original migration data');
+    recovery=$('#legacy-migration-recovery');bindAction('#export-legacy-migration',downloadLegacyMigrationData,'Exporting original migration data',{lookOnly:true});
   }
   if(recovery){recovery.hidden=!failure;const reason=$('#legacy-migration-reason');if(reason)reason.textContent=failure?String(failure.message||'The migration could not finish.'):'';}
   for(const value of document.querySelectorAll('[data-storage-health]'))value.textContent=String(storageHealthValue(value.dataset.storageHealth));
+}
+// A browser with no room left to save. The state is in memory only: a save that
+// succeeds again, or a reload, clears it. One notice above every view says so.
+const STORE_FULL_NOTICE_TEXT='This browser has no room left to save your work. Your project is safe as it was last saved, and you can still look at every screen. Export it now: open Project actions and choose Export complete project. Then make room on this device and reload this page to save again.';
+const STORE_FULL_SUMMARY_SUFFIX=' · No room left to save';
+function noteStoreFull(error,{exportUnrecorded=false,protectedRefusal=null,operation=''}={}){
+  const previous=globalThis.closedLoopStoreFull||null;
+  globalThis.closedLoopStoreFull=error?{name:String(error.name||''),code:String(error.code??''),message:String(error.message||''),exportUnrecorded:Boolean(exportUnrecorded||previous?.exportUnrecorded)}:{name:previous?.name||'',code:previous?.code||'',message:previous?.message||'',exportUnrecorded:Boolean(exportUnrecorded||previous?.exportUnrecorded)};
+  // A refused password-protected export is said in the same notice (the newest refusal shown).
+  globalThis.closedLoopStoreFull.operation=operation||previous?.operation||'';
+  globalThis.closedLoopStoreFull.protectedRefusal=protectedRefusal||previous?.protectedRefusal||null;
+  paintStoreFullNotice();paintStorageHealth();
+  const summary=$('#history-control > summary');if(summary&&!String(summary.textContent).endsWith(STORE_FULL_SUMMARY_SUFFIX))summary.textContent+=STORE_FULL_SUMMARY_SUFFIX;
+  // Spoken once, when the browser is first found full; an open failure panel stays as it is.
+  if(!previous){const live=$('#app-live-status');if(live)live.textContent=STORE_FULL_NOTICE_TEXT;}
+}
+function clearStoreFull(){
+  globalThis.closedLoopStoreFull=null;
+  const notice=$('#storage-full-notice');if(notice)notice.hidden=true;
+  const summary=$('#history-control > summary'),text=String(summary?.textContent||'');if(summary&&text.endsWith(STORE_FULL_SUMMARY_SUFFIX))summary.textContent=text.slice(0,-STORE_FULL_SUMMARY_SUFFIX.length);
+  void refreshStorageHealth();
+}
+function keepLookingWhenStoreFull(error,operation=''){if(!globalThis.closedLoopProjectStore?.isStoreFullError?.(error))throw error;noteStoreFull(error,{operation});}
+// When no durable reservation remains, explain what this project can export
+// while storage is full. Credential-bearing projects need space to replenish.
+const PROTECTED_EXPORT_REFUSED_TEXT='A password-protected export cannot be made while this browser has no room left to save. Your project is safe as it was. Export complete project works now: open Project actions and choose Export complete project.';
+const PROTECTED_EXPORT_REFUSED_QUARANTINE_TEXT='A password-protected export cannot be made while this browser has no room left to save. Your project is safe as it was. Free a little space on this device, then try this export again.';
+function refuseProtectedExportWhenStoreFull(error,{quarantined=false}={}){
+  if(!globalThis.closedLoopProjectStore?.isStoreFullError?.(error))return false;
+  const onlyProtected=quarantined||(typeof completeExportNeedsPassword!=='undefined'&&completeExportNeedsPassword.has(String(current?.job?.JOB_ID||'')));
+  const text=onlyProtected?PROTECTED_EXPORT_REFUSED_QUARANTINE_TEXT:PROTECTED_EXPORT_REFUSED_TEXT;
+  noteStoreFull(error,{protectedRefusal:text});announce(text);return true;
+}
+function paintStoreFullNotice(){
+  const state=globalThis.closedLoopStoreFull;let notice=$('#storage-full-notice');
+  if(!state){if(notice)notice.hidden=true;return;}
+  if(!notice){const main=$('main');if(!main||typeof document.createElement!=='function')return;notice=document.createElement('div');notice.id='storage-full-notice';notice.className='notice warn';notice.setAttribute('role','status');notice.hidden=true;main.prepend(notice);}
+  // The notice sits above the page: when it first appears on a scrolled page,
+  // the text the person is reading is kept where it was.
+  const screen=$('#screen'),appearing=notice.hidden,before=appearing&&window.scrollY>0?screen?.getBoundingClientRect().top:null,opened=Boolean(notice.querySelector('details')?.open);
+  const heading=document.createElement('strong'),text=document.createElement('p'),parts=[heading,text];
+  heading.textContent='No room left to save';heading.style.fontSize='16px';text.textContent=STORE_FULL_NOTICE_TEXT;text.style.fontSize='16px';
+  if(state.operation){
+    const guidance=document.createElement('p');guidance.style.fontSize='16px';
+    guidance.textContent='An export includes saved work. Keep any unsaved text separately before closing or reloading this tab. Do not clear site data.';
+    parts.push(guidance);
+  }
+  if(state.protectedRefusal){const refused=document.createElement('p');refused.id='storage-full-protected-refusal';refused.textContent=state.protectedRefusal;refused.style.fontSize='16px';parts.push(refused);}
+  if(state.exportUnrecorded){const unrecorded=document.createElement('p');unrecorded.textContent='Your export file was made, but this browser could not note that it was made, so the project may still show an older backup time.';unrecorded.style.fontSize='16px';parts.push(unrecorded);}
+  const details=document.createElement('details'),summary=document.createElement('summary'),reason=document.createElement('pre');
+  summary.textContent='Technical details';summary.style.minHeight='44px';reason.id='storage-full-reason';reason.textContent=[state.operation,state.name,state.code,state.message].filter(Boolean).join('\n');details.open=opened;details.append(summary,reason);parts.push(details);
+  notice.replaceChildren(...parts);notice.hidden=false;
+  if(typeof before==='number'){const after=screen.getBoundingClientRect().top;if(after!==before)window.scrollBy({top:after-before,behavior:'instant'});}
 }
 async function downloadLegacyMigrationData(){
   try{const blob=await projectStore.exportLegacyMigrationData({passphrase:takeBackupPassphrase()});downloadBlob(blob,'legacy-migration-recovery.closed-loop.enc.json');announce('Protected original migration data exported without removing or rewriting the original browser data.');}
@@ -831,17 +904,49 @@ function updateStageHelp(){
 function reviewerContextMarkup(){return '';}
 function stagePurposeMarkup(n){const text={4:'The application supplies the complete Stage 04 obligation manifest from the current User Job Input, accepted Stage 01 capture, and accepted Stage 03 research. No original Stage 01 intent file is required here. If required upstream canonical data is incomplete, this stage remains unavailable until the deficient earlier stage is completed.',6:'AI is creating verification tests now. Test definition is not execution.',7:'Invalid examples are being created and actually checked so a validator cannot appear reliable without rejecting known-invalid cases.',10:'Select the exact verified files that make up this candidate. The application freezes their identities and hashes.',11:'The same frozen candidate is executed 10 times in independent fresh contexts.',12:'Each run is checked against the stored tests. Verifiers must remain independent from the generating run.',15:'Every confirmed defect becomes a permanent regression: definition, reproduced failure, later correction proof, and active future protection remain distinct.',16:'Fix the earliest controlled thing that caused each confirmed defect. The application preserves the old version, handles IDs/versions/hashes, and determines what must be repeated. Execution-only failures do not trigger unsupported specification edits.',17:'The corrected candidate is rerun through the complete ten-execution verification loop.',19:'The unchanged final candidate is rerun in ten new contexts to confirm stability without changing the candidate.',21:'The approved final product is created from the baseline. These exact stored output bytes become the product under test.',22:'The exact finished-product bytes are checked by the executor declared in each deterministic test. The application never invents execution that did not occur.',23:'Requirements needing meaning judgment go to an independent reviewer with only the context needed for that comparison.',24:'The finished product is deliberately challenged for failures and regressions without feeding the reviewer prior conclusions.',25:'The exact frozen delivery-candidate set is being opened and visually or package inspected.',26:'Process evidence and product evidence are reconciled as separate propositions.',27:'The application calculates whether release is allowed. Neither the agent nor the operator sets the release state.',28:'No external agent response is used here. Open Release control and tap Verify stored candidate bytes; the application rehashes the stored delivery candidate and compares byte size and SHA-256 before authorization.',29:'The application proves every mandatory requirement has a current structural evidence chain and evidence capable of proving the proposition.'}[n];const primary=displayedStageAction(n),automatic=n===22&&nativeStage22Tests().length&&!(primary.actionType==='RUN_APP_TESTS'&&primary.primaryButton)?`<div class="button-row"><button class="primary" id="run-native-tests" type="button">Run ${nativeStage22Tests().length} automatic test${nativeStage22Tests().length===1?'':'s'}</button></div>`:'';return text?`<div class="notice"><strong>This stage</strong><br>${esc(text)}${n===28?'<div class="button-row"><button class="primary" type="button" data-view="Release">Open release controls</button></div>':''}${automatic}</div>`:automatic;}
 function provenanceAnchor(kind,id){return `provenance-${kind}-${String(id||'UNKNOWN').replace(/[^A-Za-z0-9_-]+/g,'-')}`;}
+function provenanceLink(kind,id,label){const href=safeLinkTarget('#'+provenanceAnchor(kind,id),{kind:'FRAGMENT'});return href?`<a href="${esc(href)}">${label}</a>`:'';}
 function provenanceMarkup(n){
-  const count=safe(current.projectData.extractionManifests).filter(m=>Number(m.stage)===n).reduce((sum,m)=>sum+safe(m.entries||m.changes).length,0);
+  let count=0;
+  for(const manifest of safe(current.projectData.extractionManifests)){
+    if(Number(manifest.stage)===n)count+=safe(manifest.entries||manifest.changes).length;
+  }
   if(!count)return '';
   const id=String(++detailSequence);detailViews.set(id,{kind:'markup',offset:0,value:offset=>provenanceContents(n,offset,count)});
   return `<details class="record-card" id="provenance-navigation" data-detail-id="${id}" tabindex="-1"><summary>Provenance navigation<span>${count} traces</span></summary><div class="record-body"></div></details>`;
 }
+function provenanceTargets(records,ids,identify,active){
+  const found=new Map();
+  // The former lookup kept the last matching record for each identity.
+  for(let index=records.length-1;index>=0&&found.size<ids.size;index--){
+    const record=records[index],id=String(identify(record)||'');
+    if(ids.has(id)&&!found.has(id)&&(!active||active(record)))found.set(id,record);
+  }
+  return found;
+}
 function provenanceContents(n,offset,total){
-  const manifests=safe(current.projectData.extractionManifests).filter(m=>Number(m.stage)===n),rawById=new Map(safe(current.projectData.rawResponses).map(x=>[String(x.rawResponseId||''),x])),promptById=new Map(safe(current.projectData.generatedPrompts).map(x=>[String(x.instructionId||x.promptId||''),x])),evidenceById=new Map(engine.records(current,'evidenceRecords').map(x=>[String(engine.recordId(x,'evidenceRecords')||''),x])),usedRaw=new Set(),usedPrompts=new Set(),usedEvidence=new Set();
-  const traceRows=manifests.flatMap(m=>safe(m.entries||m.changes).map(e=>({m,e})));
-  const cards=traceRows.slice(offset,offset+DATA_VIEW_LIMITS.pageRecords).map(({m,e})=>{const rawId=String(m.rawResponseId||m.RAW_RESPONSE_ID||''),promptId=String(m.promptIdentity?.instructionId||m.promptId||m.PROMPT_ID||''),evidenceIds=safe(e.evidenceIds).map(String),name=`${e.canonicalCollection||e.canonicalRecordType||''}/${e.canonicalRecordId||''}/${e.canonicalField||e.canonicalRelationship||''}`;if(rawId)usedRaw.add(rawId);if(promptId)usedPrompts.add(promptId);evidenceIds.forEach(id=>usedEvidence.add(id));const links=[rawId&&rawById.has(rawId)?`<a href="#${esc(provenanceAnchor('raw',rawId))}">Preserved raw response</a>`:'',promptId&&promptById.has(promptId)?`<a href="#${esc(provenanceAnchor('prompt',promptId))}">Controlling prompt</a>`:'',...evidenceIds.filter(id=>evidenceById.has(id)).map(id=>`<a href="#${esc(provenanceAnchor('evidence',id))}">Evidence ${esc(id)}</a>`)].filter(Boolean).join(' · ');return `<details class="record-card provenance-trace"><summary>${esc(name)}<span>Trace</span></summary><div class="record-body"><p class="section-intro">Canonical field → extraction manifest → exact response pointer → preserved raw response → controlling prompt → canonical evidence.</p><p class="compact-provenance-targets">Preserved raw response: ${esc(rawId||'NONE')} · Controlling prompt: ${esc(promptId||'NONE')} · Canonical evidence: ${esc(evidenceIds.length?evidenceIds.join(', '):'NONE')}</p>${details('Extraction manifest and response pointer',{manifestId:m.manifestId,responsePointer:e.jsonPointer||e.JSON_POINTER_IN_RESPONSE||'',rawResponseId:rawId||'NONE',promptId:promptId||'NONE',evidenceIds},true)}${links?`<div class="notice provenance-links">${links}</div>`:'<div class="notice warn">One or more provenance targets are unavailable for this trace.</div>'}</div></details>`;});
-  if(!cards.length)return '';
+  const usedRaw=new Set(),usedPrompts=new Set(),usedEvidence=new Set(),traceRows=[];
+  let skip=offset;
+  for(const manifest of safe(current.projectData.extractionManifests)){
+    if(Number(manifest.stage)!==n)continue;
+    const entries=safe(manifest.entries||manifest.changes);
+    if(skip>=entries.length){skip-=entries.length;continue;}
+    const end=Math.min(entries.length,skip+DATA_VIEW_LIMITS.pageRecords-traceRows.length);
+    for(let index=skip;index<end;index++){
+      const entry=entries[index],rawId=String(manifest.rawResponseId||manifest.RAW_RESPONSE_ID||''),promptId=String(manifest.promptIdentity?.instructionId||manifest.promptId||manifest.PROMPT_ID||''),evidenceIds=safe(entry.evidenceIds).map(String);
+      traceRows.push({m:manifest,e:entry,rawId,promptId,evidenceIds});
+      if(rawId)usedRaw.add(rawId);
+      if(promptId)usedPrompts.add(promptId);
+      for(const id of evidenceIds)usedEvidence.add(id);
+    }
+    if(traceRows.length===DATA_VIEW_LIMITS.pageRecords)break;
+    skip=0;
+  }
+  if(!traceRows.length)return '';
+  const data=current.projectData;
+  const rawById=provenanceTargets(safe(data.rawResponses),usedRaw,row=>row.rawResponseId);
+  const promptById=provenanceTargets(safe(data.generatedPrompts),usedPrompts,row=>row.instructionId||row.promptId);
+  const evidenceById=provenanceTargets(safe(data.evidenceRecords),usedEvidence,row=>engine.recordId(row,'evidenceRecords'),engine.isActiveRecord);
+  const cards=traceRows.map(({m,e,rawId,promptId,evidenceIds})=>{const name=`${e.canonicalCollection||e.canonicalRecordType||''}/${e.canonicalRecordId||''}/${e.canonicalField||e.canonicalRelationship||''}`;const links=[rawId&&rawById.has(rawId)?provenanceLink('raw',rawId,'Preserved raw response'):'',promptId&&promptById.has(promptId)?provenanceLink('prompt',promptId,'Controlling prompt'):'',...evidenceIds.filter(id=>evidenceById.has(id)).map(id=>provenanceLink('evidence',id,`Evidence ${esc(id)}`))].filter(Boolean).join(' · ');return `<details class="record-card provenance-trace"><summary>${esc(name)}<span>Trace</span></summary><div class="record-body"><p class="section-intro">Canonical field → extraction manifest → exact response pointer → preserved raw response → controlling prompt → canonical evidence.</p><p class="compact-provenance-targets">Preserved raw response: ${esc(rawId||'NONE')} · Controlling prompt: ${esc(promptId||'NONE')} · Canonical evidence: ${esc(evidenceIds.length?evidenceIds.join(', '):'NONE')}</p>${details('Extraction manifest and response pointer',{manifestId:m.manifestId,responsePointer:e.jsonPointer||e.JSON_POINTER_IN_RESPONSE||'',rawResponseId:rawId||'NONE',promptId:promptId||'NONE',evidenceIds},true)}${links?`<div class="notice provenance-links">${links}</div>`:'<div class="notice warn">One or more provenance targets are unavailable for this trace.</div>'}</div></details>`;});
   const rawLookups=[...usedRaw].map(id=>rawById.get(id)).filter(Boolean).map(raw=>`<div id="${esc(provenanceAnchor('raw',raw.rawResponseId))}">${details(`Preserved raw response — ${raw.rawResponseId}`,raw)}</div>`).join('');
   const promptLookups=[...usedPrompts].map(id=>promptById.get(id)).filter(Boolean).map(prompt=>{const id=prompt.instructionId||prompt.promptId;return `<div id="${esc(provenanceAnchor('prompt',id))}">${details(`Controlling prompt — ${id}`,prompt)}</div>`;}).join('');
   const evidenceLookups=[...usedEvidence].map(id=>evidenceById.get(id)).filter(Boolean).map(record=>{const id=engine.recordId(record,'evidenceRecords');return `<div id="${esc(provenanceAnchor('evidence',id))}">${details(`Canonical evidence — ${id}`,record)}</div>`;}).join('');
@@ -858,9 +963,77 @@ function workflowMarkup(){const n=current.activeStage,d=core.STAGES[n-1],s=curre
 function records(){const d=current.projectData,groups=[['Original user-entered data',d.userEntered],['Stage records',d.stageRecords],['Generated instructions',d.generatedPrompts],['Raw agent responses',d.rawResponses],['Parsed proposals',d.responseProposals],['Validation reports',d.responseValidations],['Accepted canonical changes',d.acceptedChanges],['Rejected responses',d.rejectedResponses],['Extraction manifests',d.extractionManifests],['Human input requests',d.humanInputRequests],['Human input answers',d.humanInputAnswers],['Stage confirmations',d.stageConfirmations],['Generated outputs',d.generatedOutputs],['Output receipts',d.outputReceipts],['External sources',d.sources],['Source conflicts',d.sourceConflicts],['Research',d.research],['Candidate requirements',d.candidateRequirements],['Requirements',d.requirements],['Tests',d.tests],['Failure tests',d.failureTests],['Production instructions',d.instructions],['Instruction reviews',d.preflightRecords],['Fresh contexts',d.freshContexts],['Candidate freezes',d.candidateFreezes],['Iterations',d.iterations],['Run records',d.runs],['Verification records',d.verification],['Cross-run comparisons',d.comparisons],['Defects',d.defects],['Root causes',d.rootCauses],['Regressions',d.regressions],['Changes and invalidations',d.changes],['Blockers',d.blockers],['Convergence',d.convergenceRecords],['Confirmation',d.confirmationRecords],['Baselines',d.baselines],['Products',d.products],['Deterministic verification',d.deterministicResults],['Independent meaning review',d.meaningResults],['Adversarial review',d.adversarialResults],['Representation inspections',d.representationInspections],['Process audits',d.processAudits],['Product audits',d.productAudits],['Release gate reviews',d.releaseGateReviews],['Release records',d.releaseRecords],['Artifact identity records',d.artifactIdentities],['Evidence investigations',d.evidenceInvestigations],['Evidence chains',d.evidenceChains],['Permanent registry',d.permanentRegistry],['New-job reset records',d.newJobResets],['History',d.history],['Migration archives',d.migrationArchives],['Recovered original projects',d.recoveredProjects]];return `<div class="panel"><h2 class="section-title">Complete project record</h2><p class="section-intro">All actual User Job Input, prompts, raw responses, accepted canonical records, evidence, decisions, release records, and retained failures remain inspectable.</p><div class="record-stack">${groups.filter(([,v])=>v&&(!(Array.isArray(v))||v.length)&&(!(typeof v==='object'&&!Array.isArray(v))||Object.keys(v).length)).map(([n,v])=>details(n,v)).join('')}</div></div>`;}
 async function verifiedCanonicalArtifact(artifactId,blockedAction='Download'){const id=String(artifactId||''),canonical=engine.records(current,'artifacts').find(record=>engine.recordId(record,'artifacts')===id&&engine.isActiveRecord(record));if(!canonical)throw new Error('The selected canonical artifact is missing or inactive.');if(String(engine.recordValue(canonical,'AVAILABILITY')||'').toUpperCase()!=='BYTES_PERSISTED_AND_VERIFIED')throw new Error('The selected artifact does not have application-verified stored bytes.');const stored=await projectStore.getArtifact(id);if(!stored||String(stored.jobId)!==String(current.job.JOB_ID))throw new Error('The exact stored artifact bytes are unavailable for this project.');const actualSize=stored.blob.size,actualSha256=await globalThis.closedLoopHash.sha256Bytes(stored.blob),expectedSha256=String(engine.recordValue(canonical,'SHA256')||''),expectedSize=Number(engine.recordValue(canonical,'BYTE_SIZE')),expectedFilename=String(engine.recordValue(canonical,'FILENAME')||stored.filename||id);if(actualSize!==expectedSize||actualSha256!==expectedSha256||String(stored.sha256)!==expectedSha256||Number(stored.byteSize)!==expectedSize||String(stored.filename)!==expectedFilename)throw new Error(blockedAction==='Download'?'Stored bytes no longer match the canonical filename, byte size, and SHA-256. Download was blocked.':`Stored bytes no longer match the canonical filename, byte size, and SHA-256. ${blockedAction} was blocked.`);return {...stored,filename:expectedFilename};}
 async function downloadCanonicalArtifact(artifactId){const stored=await verifiedCanonicalArtifact(artifactId);downloadBlob(stored.blob,stored.filename);await recordMobileExport('ARTIFACT_DOWNLOAD_OR_SHARE_VERIFIED',stored.blob,stored.filename);announce('verified artifact ready for transfer: '+stored.filename);}
+// Section 39.17 inline preview. Only verified stored bytes are read; text is shown through textContent, never as
+// markup. Opening a preview writes nothing and records nothing; its status is derived from the current project.
+const PREVIEW_CONTRACT=Object.freeze({renderer:'closed-loop-text-preview/1',maxBytes:65536,maxLines:1000});
+const PREVIEW_MEDIA_TYPES=Object.freeze(['text/plain','application/json','text/csv','text/html','image/svg+xml']),PREVIEW_EXTENSIONS=Object.freeze(['txt','md','log','json','csv','html','htm','svg']);
+let openFilePreview=null;
+function previewStatus(record,artifactId){
+  const delivery=engine.recordsForCurrentScope(current,'deliveryRecords').filter(r=>recordValue(r,'DELIVERY_STATE')==='AUTHORIZED').at(-1);
+  if(delivery&&safe(recordValue(delivery,'AUTHORIZED_ARTIFACT_IDS')).map(String).includes(String(artifactId)))return 'Authorized for delivery';
+  // The artifact's recorded stage, read as the engine reads an artifact's owning stage (stageContext): stage, STAGE,
+  // fields.STAGE or lineage.stage, a "STAGE NN" form included.
+  const stage=Number(String(record?.stage??record?.STAGE??record?.fields?.STAGE??record?.lineage?.stage??'').replace(/^STAGE\s+/i,''));
+  return current.stages?.[stage]?.status==='COMPLETE'?'Accepted in this project':'Provisional: not yet accepted';
+}
+async function filePreviewView(artifactId){
+  const id=String(artifactId||''),record=engine.records(current,'artifacts').find(item=>engine.recordId(item,'artifacts')===id&&engine.isActiveRecord(item)),base={artifactId:id,filename:String(engine.recordValue(record,'FILENAME')||id),version:String(engine.recordValue(record,'VERSION')||''),revision:Number(current.revision||0),renderer:PREVIEW_CONTRACT.renderer};
+  let stored;try{stored=await verifiedCanonicalArtifact(id,'Preview');}catch(error){return {...base,kind:'UNAVAILABLE',reason:String(error?.message||error)};}
+  const total=stored.blob.size,view={...base,filename:stored.filename,sha256:String(stored.sha256),totalBytes:total,status:previewStatus(record,id)};
+  const media=String(stored.mediaType||engine.recordValue(record,'TYPE')||'').toLowerCase().split(';')[0].trim(),extension=(/\.([A-Za-z0-9]+)$/.exec(stored.filename)?.[1]||'').toLowerCase();
+  if(!PREVIEW_MEDIA_TYPES.includes(media)&&!PREVIEW_EXTENSIONS.includes(extension))return {...view,kind:'UNSUPPORTED'};
+  // At most the first 64 KiB: a character cut by that limit is left out whole; bytes are never replaced.
+  const bytes=new Uint8Array(await stored.blob.slice(0,PREVIEW_CONTRACT.maxBytes).arrayBuffer());let end=bytes.length;
+  if(total>end){let lead=end-1;while(lead>0&&end-lead<4&&(bytes[lead]&0xC0)===0x80)lead--;const first=bytes[lead],length=first>=0xF0?4:first>=0xE0?3:first>=0xC0?2:1;if(lead+length>end)end=lead;}
+  let text;try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,end));}catch{return {...view,kind:'MALFORMED'};}
+  for(let index=0,lines=0;index<text.length;index++)if(text[index]==='\n'&&++lines===PREVIEW_CONTRACT.maxLines){text=text.slice(0,index+1);break;}
+  return {...view,kind:'TEXT',text,shownBytes:new TextEncoder().encode(text).length};
+}
+function filePreviewPanel(view){
+  const element=(tag,text,className)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=String(text);return node;};
+  const panel=element('section',undefined,'panel file-preview'),heading=element('h3',view.filename,'section-title');panel.dataset.filePreview=view.artifactId;panel.setAttribute('aria-label','File preview');heading.tabIndex=-1;panel.append(heading);
+  if(view.kind==='UNAVAILABLE')panel.append(element('p','Unavailable. The saved copy of this file is missing or does not match its record. Use Verify stored files in the Project view, or restore a saved version from History.','notice warn'));
+  else{
+    panel.append(element('p',view.status,'help'));
+    if(view.kind==='TEXT')panel.append(element('p',view.shownBytes===view.totalBytes?`Showing the whole file (${view.totalBytes} bytes)`:`Showing bytes 1–${view.shownBytes} of ${view.totalBytes}`,'help'),element('pre',view.text,'data-text-page'));
+    else panel.append(element('p',view.kind==='MALFORMED'?'This file is not plain UTF-8 text, so it is not shown here. Nothing was changed.':'This kind of file cannot be shown here. Use Save a copy.','notice'));
+  }
+  const more=element('details'),close=element('button','Close');more.append(element('summary','Details'));
+  for(const [name,value] of [['Artifact id',view.artifactId],['Version',view.version||'Not recorded'],['Verified SHA-256',view.sha256||'Not verified'],['Byte length',view.totalBytes??'Unknown'],['Shown bytes',view.kind!=='TEXT'?'None':view.shownBytes?'1–'+view.shownBytes:0],['Project revision',view.revision],['Renderer',view.renderer],...(view.reason?[['Reason',view.reason]]:[])])more.append(element('p',name+': '+value,'help'));
+  const row=element('div',undefined,'button-row');close.type='button';close.dataset.filePreviewClose='';row.append(close);panel.append(more,row);
+  return {panel,heading,close};
+}
+// Everything a preview does that can move the page (a panel removed or inserted, its focus target's placement) is done
+// while its action holds the lock, and the scroll events that follow are delivered before the lock is released, so the
+// scroll listener saves none of them. The passes match the placement after unlock (forward only; the progress banner,
+// hidden at unlock, ignored), which then finds the target placed.
+async function settlePreviewPlacement(target){
+  const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>resolve()));let previous=null,stable=0;
+  for(let count=1;count<=FOCUS_LAYOUT_QUIESCENCE_MAX_FRAMES;count++){
+    await frame();let geometry=null;
+    try{if(target?.isConnected){placeFocusTarget(target,{excludeOperationStatus:true});const rect=target.getBoundingClientRect?.();geometry=rect?[rect.top,rect.bottom,windowScrollPosition()?.top].join('|'):null;}}catch{}
+    stable=geometry!==null&&geometry===previous?stable+1:0;previous=geometry;
+    if(count>=FOCUS_LAYOUT_QUIESCENCE_MIN_FRAMES&&(geometry===null||stable>=FOCUS_LAYOUT_QUIESCENCE_STABLE_FRAMES))break;
+  }
+  await frame();await frame();
+}
+async function previewArtifact(artifactId,control){
+  openFilePreview?.remove();openFilePreview=null;
+  const view=await filePreviewView(artifactId),row=control?.closest?.('.project-archive-row');if(!row?.isConnected)return settlePreviewPlacement(null);
+  const {panel,heading,close}=filePreviewPanel(view);openFilePreview=panel;row.after(panel);
+  // Close is read-only too: the same lock, no view saved, the focus returned to the View file button that opened it.
+  close.onclick=()=>runOperatorAction('Closing file',async()=>{panel.remove();if(openFilePreview===panel)openFilePreview=null;const target=control.isConnected?control:null;await settlePreviewPlacement(target);if(target)focusAfterAction(target);},{capturesView:false});
+  announce((view.kind==='UNAVAILABLE'?'File unavailable: ':'File shown: ')+view.filename);await settlePreviewPlacement(heading);focusAfterAction(heading);
+}
+// A preview is read-only. It runs as an operator action (one lock, controls disabled, the usual working label,
+// focus, announcement and failure display) that saves no History view: that view capture re-verifies every stored
+// file and refuses when one is damaged, and the preview must then say Unavailable.
+function bindPreviewControl(control){
+  control.onclick=()=>{const starting=!operatorActionInFlight,action=runOperatorAction('Opening file',()=>previewArtifact(control.dataset.previewArtifact,control),{capturesView:false});if(starting&&operatorActionInFlight)operatorActionInFlight.control=control;return action;};
+}
 function files(){
   const canonical=safe(current.projectData.artifacts).filter(record=>engine.isActiveRecord(record)),all=[...canonical,...Object.values(current.stages).flatMap(s=>safe(s.authorizedFiles))],downloadable=canonical.filter(record=>String(engine.recordValue(record,'AVAILABILITY')||'').toUpperCase()==='BYTES_PERSISTED_AND_VERIFIED');
-  const rows=offset=>downloadable.slice(offset,offset+DATA_VIEW_LIMITS.pageRecords).map(record=>{const id=engine.recordId(record,'artifacts'),name=engine.recordValue(record,'FILENAME')||id;return `<div class="button-row project-archive-row"><span>${esc(name)}</span><button type="button" data-download-artifact="${esc(id)}">Download exact bytes</button></div>`;}).join('');
+  const rows=offset=>downloadable.slice(offset,offset+DATA_VIEW_LIMITS.pageRecords).map(record=>{const id=engine.recordId(record,'artifacts'),name=engine.recordValue(record,'FILENAME')||id;return `<div class="button-row project-archive-row"><span>${esc(name)}</span><button type="button" data-download-artifact="${esc(id)}">Download exact bytes</button><button type="button" data-preview-artifact="${esc(id)}">View file</button></div>`;}).join('');
   let downloads='';
   if(downloadable.length>DATA_VIEW_LIMITS.pageRecords){
     const id=String(++detailSequence),total=downloadable.length,limit=DATA_VIEW_LIMITS.pageRecords;
@@ -899,8 +1072,9 @@ function captureView(){
   const selector=node.id?'#'+CSS.escape(node.id):['job','humanStageField','humanAnswer','humanAuthorityConfirmation'].find(key=>node.dataset[key])?(function(){const key=['job','humanStageField','humanAnswer','humanAuthorityConfirmation'].find(key=>node.dataset[key]),attribute=key.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase());return `[data-${attribute}="${CSS.escape(node.dataset[key])}"]`;})():null;
   if(selector){const draft={value:node.multiple?[...node.selectedOptions].map(option=>option.value):String(node.value??'')};if(['checkbox','radio'].includes(node.type))draft.checked=Boolean(node.checked);drafts[selector]=draft;}
  }
- return {handoffReview:handoffReviewMatchesSelection()?clone(handoffReview):null,fileSelections:Object.fromEntries(Object.entries(fileSelectionDrafts).filter(([,selection])=>selection.jobId===current.job.JOB_ID)),pendingMutation:replacementReview?.next?{baseProjectSha256:current.projectSha256,next:replacementReview.next,impact:replacementReview.impact,expectedProjectRevision:replacementReview.expectedProjectRevision,...(replacementReview.acceptance?{acceptance:clone(replacementReview.acceptance)}:{})}:null,activeView:current.activeView,activeStage:current.activeStage,scrollX:String(window.scrollX||0),scrollY:String(window.scrollY||0),drafts,operationSelection:clone(operationSelection),runSelection:clone(runSelection)};
+ return {handoffReview:handoffReviewMatchesSelection()?clone(handoffReview):null,fileSelections:selectedProjectFileDrafts(),pendingMutation:replacementReview?.next?{baseProjectSha256:current.projectSha256,next:replacementReview.next,impact:replacementReview.impact,expectedProjectRevision:replacementReview.expectedProjectRevision,...(replacementReview.acceptance?{acceptance:clone(replacementReview.acceptance)}:{})}:null,activeView:current.activeView,activeStage:current.activeStage,scrollX:String(window.scrollX||0),scrollY:String(window.scrollY||0),drafts,operationSelection:clone(operationSelection),runSelection:clone(runSelection)};
 }
+function selectedProjectFileDrafts(){return Object.fromEntries(Object.entries(fileSelectionDrafts).filter(([,selection])=>selection.jobId===current.job.JOB_ID));}
 function replacementReviewFromSavedView(view){
  const pending=view?.pendingMutation;if(!pending)return null;const acceptance=pending.acceptance?clone(pending.acceptance):null,semanticImpact=acceptance?ingestion.acceptanceImpact(current,acceptance.proposalId):null;if(acceptance)acceptance.impact=semanticImpact;return {next:pending.next,impact:acceptance?.confirmationAuthority==='ACCEPTANCE'?semanticImpact:pending.impact,expectedProjectRevision:pending.expectedProjectRevision,...(acceptance?{acceptance}:{})};
 }
@@ -925,15 +1099,139 @@ function applySavedView(view,{position=true}={}){
  if(Object.hasOwn(view.drafts||{},'#mobile-acceptance-target-json'))paintMobileDeviceFacts();
  if(position)requestAnimationFrame(()=>window.scrollTo(Number(view.scrollX||0),Number(view.scrollY||0)));
 }
-function entryUrl(entry){const url=new URL(location.href);url.searchParams.set('project',entry.jobId);url.searchParams.set('version',entry.checkpointId);url.searchParams.set('stage',String(entry.view.activeStage));url.searchParams.set('view',entry.view.activeView);return url;}
+function entryUrl(entry){
+ const url=new URL(location.href);url.searchParams.set('project',entry.jobId);
+ if(entry.unsavedPosition)url.searchParams.delete('version');else url.searchParams.set('version',entry.checkpointId);
+ url.searchParams.set('stage',String(entry.view.activeStage));url.searchParams.set('view',entry.view.activeView);return url;
+}
 function displayedBrowserEntry(){const entry=history.state;return entry?.closedLoopHistory&&entry.entryId===displayedHistoryEntryId?entry:null;}
-function writeBrowserEntry(checkpointId,view,{replace=false,restored=false}={}){
+// Browser navigation entries can outlive the tab. Keep the editable screen
+// values inline, but reference an already verified, immutable checkpoint for
+// its full pending project. An unsaved or subsequently changed candidate
+// still uses the original self-contained representation.
+let retainedBrowserView=null;
+async function readBrowserViewSource(checkpointId,view,project){
+ // A no-op save may name an active checkpoint whose override was rebased by
+ // Undo. Browser history must continue to resolve after another tab moves on.
+ // Keep its immutable source when normal presentation reproduces the live view.
+ const hash=globalThis.closedLoopHash.sha256Value,jobId=project.job.JOB_ID,viewSha256=hash(view);
+ const descriptor=historyState?.jobId===jobId&&historyState.activeEntry?.id===checkpointId?historyState.activeEntry:null;
+ const original=descriptor?.viewSha256===viewSha256?view:await projectStore.readHistoryView(jobId,checkpointId,{originalCheckpoint:true});
+ if(!original)return null;
+ const originalSha256=original===view?viewSha256:hash(original),pending=view.pendingMutation;
+ let matches=originalSha256===viewSha256,pendingMatches=false;
+ if(pending?.next&&original.pendingMutation?.next){
+  const captured=hash(pending);
+  pendingMatches=matches||hash(original.pendingMutation)===captured;
+  if(!pendingMatches&&original.pendingMutation.baseProjectSha256===project.restoredCandidates?.sourceProjectSha256){
+   const rebased=projectStore.rebaseHistoryView(project,original);
+   pendingMatches=hash(rebased.pendingMutation)===captured;
+   if(pendingMatches)matches=hash(rebased)===viewSha256;
+  }
+ }
+ return {jobId,checkpointId,viewSha256:matches?viewSha256:null,originalSha256,
+  ...(pendingMatches?{capturedPendingSha256:hash(pending),storedPending:clone({...original.pendingMutation,next:null}),pendingProject:{jobId,checkpointId,sha256:hash(original.pendingMutation.next)}}:{})};
+}
+async function writeRetainedBrowserEntry(checkpointId,view,options,stillCurrent){
+ const project=current,prior=retainedBrowserView,pending=view.pendingMutation;
+ let checked=false;
+ if(pending?.next&&!(prior?.jobId===project.job.JOB_ID&&prior.checkpointId===checkpointId&&prior.capturedPendingSha256===globalThis.closedLoopHash.sha256Value(pending))){
+  const proof=await readBrowserViewSource(checkpointId,view,project);
+  if(!stillCurrent())return null;
+  retainedBrowserView=proof;checked=true;
+ }
+ try{return writeBrowserEntry(checkpointId,view,options);}
+ catch(error){
+  if(checked||!browserEntrySizeFailure(error))throw error;
+  const proof=await readBrowserViewSource(checkpointId,view,project);
+  if(!stillCurrent())return null;
+  if(!proof?.viewSha256)throw error;
+  retainedBrowserView=proof;return writeBrowserEntry(checkpointId,view,options);
+ }
+}
+function writeBrowserEntry(checkpointId,view,{replace=false,restored=false,unsavedPosition=false}={}){
  if(historyRestoreController&&!restored)return null;
- const entry={closedLoopHistory:1,sessionId:APPLICATION_SESSION_ID,entryId:replace&&history.state?.closedLoopHistory?history.state.entryId:crypto.randomUUID(),jobId:current.job.JOB_ID,checkpointId,view};
- history[replace?'replaceState':'pushState'](entry,'',entryUrl(entry));displayedHistoryEntryId=entry.entryId;rememberPresentedEntry();return entry;
+ const jobId=current.job.JOB_ID,previous=history.state,pending=view.pendingMutation,hash=globalThis.closedLoopHash.sha256Value;
+ const source=retainedBrowserView?.jobId===jobId&&retainedBrowserView.checkpointId===checkpointId?retainedBrowserView:null;
+ let pendingProject=null,storedPending=null;
+ if(pending?.next){
+  if(source?.capturedPendingSha256&&source.capturedPendingSha256===hash(pending)){
+   pendingProject=source.pendingProject;storedPending=source.storedPending;
+  }else if(previous?.pendingProject?.jobId===jobId&&previous.pendingProject.checkpointId===checkpointId&&
+           previous.view?.pendingMutation?.baseProjectSha256===pending.baseProjectSha256&&previous.pendingProject.sha256===hash(pending.next)){
+   pendingProject=previous.pendingProject;storedPending={...pending,next:null};
+  }
+ }
+ const entry={closedLoopHistory:1,sessionId:APPLICATION_SESSION_ID,entryId:replace&&previous?.closedLoopHistory?previous.entryId:crypto.randomUUID(),jobId,checkpointId,
+  view:pendingProject?{...view,pendingMutation:storedPending}:view,...(pendingProject?{pendingProject}:{})};
+ if(unsavedPosition)entry.unsavedPosition=true;
+ const write=value=>history[replace?'replaceState':'pushState'](value,'',entryUrl(value));
+ // If the browser's session entry limit is lower than the size of an
+ // already-committed form, its checked snapshot remains the exact source.
+ try{write(entry);}
+ catch(error){
+  if(!source?.viewSha256||!browserEntrySizeFailure(error)||hash(view)!==source.viewSha256)throw error;
+  delete entry.pendingProject;entry.storedViewSha256=source.originalSha256;
+  entry.view={activeView:view.activeView,activeStage:view.activeStage};
+  write(entry);
+ }
+ displayedHistoryEntryId=entry.entryId;rememberPresentedEntry();return entry;
+}
+function browserEntrySizeFailure(error){
+ return error?.name==='DataCloneError'||error?.name==='QuotaExceededError'||error?.name==='NS_ERROR_ILLEGAL_VALUE';
+}
+function browserEntryHasStoredView(entry){return entry&&(Object.hasOwn(entry,'pendingProject')||Object.hasOwn(entry,'storedViewSha256'));}
+async function materializeBrowserEntryView(entry){
+ if(Object.hasOwn(entry,'storedViewSha256')){
+  if(Object.hasOwn(entry,'pendingProject')||typeof entry.storedViewSha256!=='string'||!/^[a-f0-9]{64}$/.test(entry.storedViewSha256))throw new Error('The stored browser view reference is invalid.');
+  const hash=globalThis.closedLoopHash.sha256Value,view=await projectStore.readHistoryView(entry.jobId,entry.checkpointId,{originalCheckpoint:true});
+  if(view&&hash(view)===entry.storedViewSha256)return view;
+  // Older entries could name the current override. Recover only its exact authenticated bytes.
+  const active=await projectStore.readHistoryView(entry.jobId,entry.checkpointId);
+  if(!active||hash(active)!==entry.storedViewSha256)throw new Error('The browser view does not match its retained History checkpoint.');
+  return active;
+ }
+ if(!Object.hasOwn(entry,'pendingProject'))return entry.view;
+ const reference=entry.pendingProject;
+ const invalid=()=>new Error('The saved replacement review could not be verified against its History checkpoint.');
+ if(!reference||reference.jobId!==entry.jobId||reference.checkpointId!==entry.checkpointId||
+    !/^[a-f0-9]{64}$/.test(reference.sha256)||!entry.view?.pendingMutation||entry.view.pendingMutation.next!==null)throw invalid();
+ const saved=await projectStore.readHistoryView(entry.jobId,entry.checkpointId,{originalCheckpoint:true});
+ const hash=globalThis.closedLoopHash.sha256Value,next=saved?.pendingMutation?.next;
+ if(next&&hash(next)===reference.sha256&&saved.pendingMutation.baseProjectSha256===entry.view.pendingMutation.baseProjectSha256)
+  return {...entry.view,pendingMutation:{...entry.view.pendingMutation,next}};
+ const active=(await projectStore.readHistoryView(entry.jobId,entry.checkpointId))?.pendingMutation;
+ if(!active?.next||hash(active.next)!==reference.sha256||hash({...active,next:null})!==hash(entry.view.pendingMutation))throw invalid();
+ return {...entry.view,pendingMutation:active};
 }
 let recoveryProjects=[],quarantinedProjects=[],responseStagingRecovery=[],responseStagingRecoveryReadError=null,historyBrowseState=null,historyDestination=null;
-async function refreshHistory(){const jobId=current.job.JOB_ID;const [savedHistory,recoverable,quarantined,pendingImport,stagingRecovery]=await Promise.all([projectStore.historyList(jobId),projectStore.listRecoverableProjects(),projectStore.listQuarantinedProjects?.()||[],projectStore.pendingBackupImportIdentity(jobId),Promise.resolve(projectStore.listResponseStagingRecovery?.(jobId)||[]).then(rows=>({rows,error:null}),error=>({rows:[],error:String(error?.message||error)}))]);if(current.job.JOB_ID!==jobId)return;[historyState,recoveryProjects,quarantinedProjects,responseStagingRecovery]=[savedHistory,recoverable,quarantined,stagingRecovery.rows];responseStagingRecoveryReadError=stagingRecovery.error;if(pendingImport)pendingBackupImports[jobId]=pendingImport;else delete pendingBackupImports[jobId];paintHistory();paintPendingBackupImport();}
+let historyPageState=null,historyReadSequence=0;
+async function loadHistoryPage(jobId,{cursor=null,selectedId=null,selectedRef=null}={}){
+ const options={cursor,selectedId,selectedRef,anchorId:selectedId,sessionId:APPLICATION_SESSION_ID};
+ try{return await projectStore.readHistoryPage(jobId,options);}
+ catch(error){if(!cursor||error.code!=='HISTORY_PAGE_STALE')throw error;return {...await projectStore.readHistoryPage(jobId,{...options,cursor:null}),refreshed:true};}
+}
+async function readShownHistoryPage(jobId,{cursor=null}={}){
+ const sequence=++historyReadSequence,currentJobId=current.job.JOB_ID,selectedId=historyDestination?.jobId===jobId?historyDestination.checkpointId:null;
+ const page=await loadHistoryPage(jobId,{cursor,selectedId,selectedRef:historyDestination?.jobId===jobId?historyDestination.entryRef:null});
+ if(sequence!==historyReadSequence||current.job.JOB_ID!==currentJobId||jobId===currentJobId&&historyState?.jobId===jobId&&historyState.generation>page.generation)return null;
+ if(page.inspectionOnly){historyBrowseState=page;historyDestination=page.selectedRef?{jobId,entryRef:page.selectedRef}:null;}
+ else{if(jobId===currentJobId){historyPageState=page;historyState=page.overview;historyBrowseState=null;}else historyBrowseState=page;historyDestination=page.selectedId?{jobId,checkpointId:page.selectedId}:null;}
+ paintHistory();if(page.refreshed)announce('Saved versions changed. The selected version has been kept where it remains available.');return page;
+}
+function historyPageControls(page){
+ const total=page?.total||0,start=total?page.offset+1:0,end=page?Math.min(page.offset+page.entries.length,total):0;
+ return `<p id="history-page-count" aria-live="polite">Saved versions ${start}–${end} of ${total}</p><div class="button-row"><button id="history-newer-page" type="button"${page?.newer?'':' disabled'}>Newer versions</button><button id="history-older-page" type="button"${page?.older?'':' disabled'}>Older versions</button></div>${page?.selectionMissing?'<p role="status">The selected version is no longer available. Choose a retained version before restoring.</p>':page?.selectedId&&!page.entries.some(entry=>entry.id===page.selectedId)?'<p role="status">The selected version is on another page. Paging keeps that selection; choose a version here to change it.</p>':''}`;
+}
+async function refreshHistory(){
+ const sequence=historyReadSequence,jobId=current.job.JOB_ID,selectedId=historyDestination?.jobId===jobId?historyDestination.checkpointId:null,cursor=historyPageState?.jobId===jobId?historyPageState.cursor:null;
+ const [page,recoverable,quarantined,pendingImport,stagingRecovery]=await Promise.all([loadHistoryPage(jobId,{cursor,selectedId}),projectStore.listRecoverableProjects(),projectStore.listQuarantinedProjects?.()||[],projectStore.pendingBackupImportIdentity(jobId),Promise.resolve(projectStore.listResponseStagingRecovery?.(jobId)||[]).then(rows=>({rows,error:null}),error=>({rows:[],error:String(error?.message||error)}))]);
+ if(current.job.JOB_ID!==jobId||historyState?.jobId===jobId&&historyState.generation>page.generation)return;
+ if(page.inspectionOnly)throw Object.assign(new Error('This saved History can be inspected, but this app version cannot activate it. Original data is preserved.'),{code:'PRIVATE_HISTORY_STORAGE_UNSUPPORTED'});
+ [historyState,recoveryProjects,quarantinedProjects,responseStagingRecovery]=[page.overview,recoverable,quarantined,stagingRecovery.rows];
+ if(sequence===historyReadSequence){historyPageState=page;if(!historyBrowseState)historyDestination=page.selectedId?{jobId,checkpointId:page.selectedId}:null;}
+ responseStagingRecoveryReadError=stagingRecovery.error;if(pendingImport)pendingBackupImports[jobId]=pendingImport;else delete pendingBackupImports[jobId];paintHistory();paintPendingBackupImport();
+}
 function responseStagingRecoveryMarkup(){
  const startupError=globalThis.closedLoopStagingRecoveryError||responseStagingRecoveryReadError;
  if(!responseStagingRecovery.length&&!startupError)return '';
@@ -958,51 +1256,80 @@ function responseStagingRecoveryMarkup(){
   }
   return `<details class="record-card" data-recovery-disclosure="response-staging:${esc(row.artifactId)}"><summary>${title}</summary><p>${Number.isInteger(row.stage)?`Stage ${esc(String(row.stage).padStart(2,'0'))}`:'Stage unavailable'}${row.rawFilename?` · ${esc(row.rawFilename)}`:''}</p><p>${message}</p><pre>${esc(row.code)}\n${esc(row.artifactId)}\n${esc(row.checkedAt)}</pre></details>`;
  }).join('');
- return `<details class="notice ${blocked?'warn':''}" data-recovery-disclosure="response-staging"><summary>File recovery${blocked?' needs attention':''}</summary><p>Files for ${esc(current.job.JOB_TITLE||current.job.JOB_ID)}.</p>${startupError?`<p>File recovery could not finish. Existing project and file data have been preserved. Reload to retry recovery before staging files again.</p><pre>${esc(startupError)}</pre>`:''}${records}</details>`;
+ return `<details class="notice ${blocked?'warn':''}" data-recovery-disclosure="response-staging"><summary>File recovery${blocked?' needs attention':''}</summary><p>Files for ${esc(current.job.JOB_TITLE||current.job.JOB_ID)}.</p>${startupError?`<p>File recovery could not finish. Existing project and file data have been preserved. Reload to retry recovery before staging files again.</p>${globalThis.closedLoopStagingRecoveryStoreFull===true?'<p>This happened because this browser has no room left to save. Your project and files are safe as they were. Export your project now, then make room on this device and reload this page.</p>':''}<pre>${esc(startupError)}</pre>`:''}${records}</details>`;
 }
 function quarantineMarkup(){return quarantinedProjects.length?`<div class="notice danger" id="quarantine-notice"><strong>Project recovery needed</strong><p>The damaged copies are read-only. Restore a saved version or a verified backup to continue.</p>${quarantinedProjects.map(entry=>`<details class="record-card" data-recovery-disclosure="quarantine:${esc(entry.key)}"><summary>${esc(entry.title)}</summary><div class="record-body"><p>${entry.completeSnapshot?'The stored project and files present when this copy was quarantined are preserved.':'This older recovery record may not include its original files.'}</p><div class="button-row"><button type="button" data-quarantine-history="${esc(entry.jobId)}">View saved versions</button><button type="button" data-quarantine-import>Restore a backup</button><button type="button" data-quarantine-export="${esc(entry.key)}">Export protected recovery evidence</button></div><details data-recovery-disclosure="quarantine-integrity:${esc(entry.key)}"><summary>Integrity details</summary><p>${esc(entry.reason)}</p></details><details data-recovery-disclosure="quarantine-remove:${esc(entry.key)}"><summary>Remove damaged copy</summary><p>Remove this damaged copy from recovery evidence? Saved versions stay in History.</p><button type="button" data-quarantine-remove="${esc(entry.key)}">Remove damaged copy</button></details></div></details>`).join('')}</div>`:'';}
-async function exportQuarantineEvidence(key){try{const blob=await projectStore.exportQuarantinedProject(key,{passphrase:takeBackupPassphrase()});downloadBlob(blob,'project-recovery-evidence.closed-loop.enc.json');announce('Protected recovery evidence exported. This file preserves the damaged data for inspection.');}catch(error){if(!requestBackupPassword(()=>exportQuarantineEvidence(key),error))throw error;}}
+async function exportQuarantineEvidence(key){try{const blob=await projectStore.exportQuarantinedProject(key,{passphrase:takeBackupPassphrase()});downloadBlob(blob,'project-recovery-evidence.closed-loop.enc.json');announce('Protected recovery evidence exported. This file preserves the damaged data for inspection.');}catch(error){if(!requestBackupPassword(()=>exportQuarantineEvidence(key),error)&&!(globalThis.closedLoopProjectStore?.isStoreFullError?.(error)&&refuseProtectedExportWhenStoreFull(error,{quarantined:true})))throw error;}}
 async function exportHistoryEvidence(jobId){
  if(String(historyBrowseState?.jobId||current.job.JOB_ID)!==String(jobId))throw Object.assign(new Error('The selected History project changed. Select the intended project and export its recovery evidence again.'),{code:'HISTORY_EVIDENCE_SCOPE_CHANGED'});
  try{const blob=await projectStore.exportHistoryRecoveryEvidence(jobId,{passphrase:takeBackupPassphrase()});downloadBlob(blob,'history-recovery-evidence.closed-loop.enc.json');announce('Protected History evidence exported. Original data is preserved; this file is not a restorable project backup.');}
- catch(error){if(!requestBackupPassword(()=>exportHistoryEvidence(jobId),error))throw error;}
+ catch(error){if(!requestBackupPassword(()=>exportHistoryEvidence(jobId),error)&&!(globalThis.closedLoopProjectStore?.isStoreFullError?.(error)&&refuseProtectedExportWhenStoreFull(error)))throw error;}
 }
 async function exportHistoryRecoveryBackup(jobId){
  if(String(historyBrowseState?.jobId||current.job.JOB_ID)!==String(jobId))throw Object.assign(new Error('The selected History project changed. Choose it again before exporting.'),{code:'HISTORY_EVIDENCE_SCOPE_CHANGED'});
  const passphrase=takeBackupPassphrase();
- try{const blob=await projectStore.exportPackage(jobId,{passphrase,historyRecovery:true}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=jobId+'.history-recovery.closed-loop.enc.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);announce('protected recovery backup exported; original invalid saved versions remain unavailable for restoration');void refreshStorageHealth();}
- catch(error){if(!requestBackupPassword(()=>exportHistoryRecoveryBackup(jobId),error))throw error;}
+ try{const blob=await projectStore.exportPackage(jobId,{passphrase,historyRecovery:true}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=safeDownloadName(jobId+'.history-recovery.closed-loop.enc.json');a.click();if(projectStore.exportWasRecorded?.(blob)===false)noteStoreFull(null,{exportUnrecorded:true});setTimeout(()=>URL.revokeObjectURL(a.href),1000);announce('protected recovery backup exported; original invalid saved versions remain unavailable for restoration');void refreshStorageHealth();}
+ catch(error){if(!requestBackupPassword(()=>exportHistoryRecoveryBackup(jobId),error)&&!(globalThis.closedLoopProjectStore?.isStoreFullError?.(error)&&refuseProtectedExportWhenStoreFull(error)))throw error;}
+}
+// The seeded carrier has no restore lifecycle yet. Opaque storage references
+// remain inspection selections and never become canonical checkpoint IDs.
+let privateHistoryDisclosure=null;
+async function closePrivateHistoryDisclosure(){
+ const prior=privateHistoryDisclosure;privateHistoryDisclosure=null;
+ if(prior)await prior.iterator.return?.();
+}
+async function readPrivateHistoryDisclosure(field){
+ const shown=historyBrowseState;if(!shown?.inspectionOnly||!shown.selectedRef)throw new Error('Choose a saved version to inspect.');
+ const entry=shown.selected,prior=privateHistoryDisclosure,sequence=historyReadSequence;
+ if(!prior||prior.token!==entry.token||prior.field!==field||prior.generation!==shown.generation){
+  await closePrivateHistoryDisclosure();
+  privateHistoryDisclosure={token:entry.token,generation:shown.generation,field,iterator:projectStore.streamHistoryEntryField(shown.jobId,shown.selectedRef,field)[Symbol.asyncIterator](),text:'',segment:0,done:false};
+ }
+ const owner=privateHistoryDisclosure;if(owner.done)return;
+ try{const item=await owner.iterator.next();if(sequence!==historyReadSequence||privateHistoryDisclosure!==owner){await owner.iterator.return?.();return;}owner.done=Boolean(item.done);owner.text=item.done?'End of field.':item.value;owner.segment++;paintHistory();}
+ catch(error){if(privateHistoryDisclosure===owner)privateHistoryDisclosure=null;try{await owner.iterator.return?.();}catch{}throw error;}
+}
+function paintPrivateHistory(host,shown){
+ const entries=shown.entries,selected=shown.selected,token=selected?.token||'',disclosure=privateHistoryDisclosure;
+ host.innerHTML=`<p role="status">These original saved versions are available for inspection. Restore and backup from this storage format are unavailable in this app version. Original data is preserved.</p><label for="history-version">Saved versions</label><select id="history-version">${entries.map(entry=>`<option value="${esc(entry.token)}"${entry.token===token?' selected':''}>${entry.sessionStart?'Session start':esc(entry.label.text)}${entry.label.truncated?'…':''} · ${esc(entry.createdAt.text)}${entry.createdAt.truncated?'…':''}${entry.unavailable?' · unavailable; original preserved':''}</option>`).join('')}</select>${historyPageControls(shown)}${selected&&!entries.some(entry=>entry.token===token)?'<p role="status">The selected version is on another page. Paging keeps that selection.</p>':''}<button id="history-restore" type="button" disabled>Restore unavailable</button><p>Long fields are shown one segment at a time. Reading every segment discloses the complete field.</p><div class="button-row">${['id','label','createdAt'].map(field=>`<button id="history-inspect-${field}" type="button"${selected?'':' disabled'}>Read next ${field==='id'?'identifier':field==='createdAt'?'creation time':'label'} segment</button>`).join('')}</div>${disclosure&&disclosure.token===token&&disclosure.generation===shown.generation?`<p>Field ${esc(disclosure.field)} · segment ${disclosure.segment}${disclosure.done?' · complete':''}</p><pre id="history-field-segment">${esc(disclosure.text)}</pre>`:''}<button id="history-return-current" type="button">Return to current History</button>`;
+ const destination=$('#history-version');if(destination){destination.value=token;if(!entries.some(entry=>entry.token===token))destination.selectedIndex=-1;destination.onchange=()=>{const selected=entries.find(entry=>entry.token===destination.value);if(!selected)return;historyReadSequence++;historyDestination={jobId:shown.jobId,entryRef:selected.entryRef};historyBrowseState={...shown,selected,selectedRef:selected.entryRef};void closePrivateHistoryDisclosure().catch(reportActionFailure);paintHistory();};}
+ for(const field of ['id','label','createdAt'])bindAction('#history-inspect-'+field,()=>readPrivateHistoryDisclosure(field),'Reading saved field',{lookOnly:true});
+ bindAction('#history-newer-page',async()=>{await closePrivateHistoryDisclosure();await readShownHistoryPage(shown.jobId,{cursor:shown.newer});},'Loading newer versions',{lookOnly:true});
+ bindAction('#history-older-page',async()=>{await closePrivateHistoryDisclosure();await readShownHistoryPage(shown.jobId,{cursor:shown.older});},'Loading older versions',{lookOnly:true});
+ bindAction('#history-return-current',async()=>{await closePrivateHistoryDisclosure();historyReadSequence++;historyBrowseState=null;historyDestination=null;await refreshHistory();},'Loading current History',{lookOnly:true});
 }
 function paintHistory(){
  const host=$('#project-history');if(!host)return;
+ if(historyBrowseState?.inspectionOnly){paintPrivateHistory(host,historyBrowseState);return;}
  // Saving a scroll position refreshes History. Retain opened recovery controls
  // by their stable evidence key so the refresh cannot close an active action.
  const openRecoveryDisclosures=new Set([...document.querySelectorAll('#project-history details[data-recovery-disclosure][open]')].map(node=>node.dataset.recoveryDisclosure));
- const shown=historyBrowseState||historyState,entries=shown?.entries||[],targetJobId=shown?.jobId||current.job.JOB_ID,previous=historyState?.undoId;
- const destinationId=historyDestination?.jobId===targetJobId&&entries.some(entry=>entry.id===historyDestination.checkpointId)?historyDestination.checkpointId:shown?.activeId;
- const starts=new Set(Object.values(shown?.sessions||{}).map(session=>session.checkpointId));
- host.innerHTML=`<div class="button-row"><button id="history-redo" type="button"${historyState?.redo?.length?'':' disabled'}>Redo</button></div>${recoveryProjects.length>1?`<label for="history-project">Project</label><select id="history-project">${recoveryProjects.map(project=>`<option value="${esc(project.jobId)}"${project.jobId===targetJobId?' selected':''}>${esc(project.title)}${project.removed?' · removed':''}</option>`).join('')}</select>`:''}<label for="history-version">Saved versions</label><select id="history-version">${entries.slice().reverse().map(entry=>`<option value="${esc(entry.id)}"${entry.id===destinationId?' selected':''}>${starts.has(entry.id)?'Session start':esc(entry.label)} · ${esc(new Date(entry.createdAt).toLocaleString())}${shown.compatibility?.observations.some(row=>row.checkpointId===entry.id)?' · unavailable; original preserved':''}</option>`).join('')}</select><button id="history-restore" type="button">Restore selected version</button><button id="history-session-start" type="button">Return to session start</button><details><summary>Recovery limits</summary><p>History retains up to ${projectStore.HISTORY_LIMITS.maxCheckpoints} checkpoints, 512 MiB of compressed project snapshots and 1 GiB of retained file bytes per project, subject to available browser storage. A change is blocked if its checkpoint cannot be saved. Complete project backups include that project's retained History and recorded session starts. Removed projects remain available here. Restoring project state does not reverse a transfer outside this application.</p></details><details data-recovery-disclosure="history-evidence"><summary>Recover and preserve History</summary><button id="history-export-recovery-backup" type="button">Export protected recovery backup</button><p>A recovery backup restores verified current work and preserves the original saved versions. Damaged originals remain unavailable for restoration; they are never rewritten as valid.</p><p>For inspection, export original project information, saved versions and available bytes, including damaged versions. This separate evidence file cannot be imported as a project backup.</p><button id="history-export-evidence" type="button">Export protected recovery evidence</button></details>`;
+ const shown=historyBrowseState||historyPageState,entries=shown?.entries||[],targetJobId=shown?.jobId||current.job.JOB_ID,previous=historyState?.undoId;
+ const destinationId=historyDestination?.jobId===targetJobId?historyDestination.checkpointId:shown?.selectedId;
+ host.innerHTML=`<div class="button-row"><button id="history-redo" type="button"${historyState?.redoId?'':' disabled'}>Redo</button></div>${recoveryProjects.length>1?`<label for="history-project">Project</label><select id="history-project">${recoveryProjects.map(project=>`<option value="${esc(project.jobId)}"${project.jobId===targetJobId?' selected':''}>${esc(project.title)}${project.removed?' · removed':''}</option>`).join('')}</select>`:''}<label for="history-version">Saved versions</label><select id="history-version">${entries.map(entry=>`<option value="${esc(entry.id)}"${entry.id===destinationId?' selected':''}>${entry.sessionStart?'Session start':esc(entry.label)} · ${esc(new Date(entry.createdAt).toLocaleString())}${entry.unavailable?' · unavailable; original preserved':''}</option>`).join('')}</select>${historyPageControls(shown)}<button id="history-restore" type="button"${!shown?.selected||shown.selectionMissing?' disabled':''}>Restore selected version</button><button id="history-session-start" type="button">Return to session start</button><details><summary>Recovery storage</summary><p>History keeps each saved version in this browser. When device storage fills, the save stops and previously committed versions remain available. Complete project backups include that project's retained History and recorded session starts. Removed projects remain available here. Restoring project state does not reverse a transfer outside this application.</p></details><details data-recovery-disclosure="history-evidence"><summary>Recover and preserve History</summary><button id="history-export-recovery-backup" type="button">Export protected recovery backup</button><p>A recovery backup restores verified current work and preserves the original saved versions. Damaged originals remain unavailable for restoration; they are never rewritten as valid.</p><p>For inspection, export original project information, saved versions and available bytes, including damaged versions. This separate evidence file cannot be imported as a project backup.</p><button id="history-export-evidence" type="button">Export protected recovery evidence</button></details>`;
  host.insertAdjacentHTML?.('afterbegin',quarantineMarkup()+responseStagingRecoveryMarkup());
  document.querySelectorAll('#project-history details[data-recovery-disclosure]').forEach(node=>{node.open=openRecoveryDisclosures.has(node.dataset.recoveryDisclosure);});
- const summary=$('#history-control > summary');if(summary)summary.textContent=quarantinedProjects.length||globalThis.closedLoopStagingRecoveryError||responseStagingRecoveryReadError||responseStagingRecovery.some(row=>row.outcome==='BLOCKED')?'History · Recovery needed':'History';
- document.querySelectorAll('[data-quarantine-history]').forEach(button=>bindAction(button,async()=>{historyBrowseState=await projectStore.historyList(button.dataset.quarantineHistory);paintHistory();if(!historyBrowseState.entries.length)announce('No valid saved version is available for this project. Restore a verified backup or export its preserved recovery evidence.');},'Loading saved versions'));
+ const summary=$('#history-control > summary');if(summary)summary.textContent=(quarantinedProjects.length||globalThis.closedLoopStagingRecoveryError||responseStagingRecoveryReadError||responseStagingRecovery.some(row=>row.outcome==='BLOCKED')?'History · Recovery needed':'History')+(globalThis.closedLoopStoreFull?' · No room left to save':'');
+ document.querySelectorAll('[data-quarantine-history]').forEach(button=>bindAction(button,async()=>{const page=await readShownHistoryPage(button.dataset.quarantineHistory);if(page&&!page.total)announce('No valid saved version is available for this project. Restore a verified backup or export its preserved recovery evidence.');},'Loading saved versions',{lookOnly:true}));
  document.querySelectorAll('[data-quarantine-import]').forEach(button=>bindAction(button,()=>$('#import-file').click(),'Selecting backup'));
- document.querySelectorAll('[data-quarantine-export]').forEach(button=>bindAction(button,()=>exportQuarantineEvidence(button.dataset.quarantineExport),'Exporting recovery evidence'));
+ document.querySelectorAll('[data-quarantine-export]').forEach(button=>bindAction(button,()=>exportQuarantineEvidence(button.dataset.quarantineExport),'Exporting recovery evidence',{lookOnly:true}));
  document.querySelectorAll('[data-quarantine-remove]').forEach(button=>bindAction(button,async()=>{await projectStore.removeQuarantinedProject(button.dataset.quarantineRemove);await refreshHistory();announce('Damaged copy removed from recovery evidence.');},'Removing damaged copy'));
  const undo=$('#history-undo');if(undo){undo.hidden=!previous;setControlDisabled(undo,!previous);}
  bindAction('#history-undo',()=>restoreHistoryVersion(previous,{mode:'UNDO'}),'Restoring previous version');
- bindAction('#history-redo',checkpointId=>restoreHistoryVersion(checkpointId,{mode:'REDO'}),'Restoring next version',{capture:()=>historyState.redo[0]});
- bindAction('#history-export-recovery-backup',()=>exportHistoryRecoveryBackup(targetJobId),'Exporting protected recovery backup');
- bindAction('#history-export-evidence',()=>exportHistoryEvidence(targetJobId),'Exporting protected History evidence');
- const destination=$('#history-version');if(destination)destination.onchange=()=>{historyDestination={jobId:targetJobId,checkpointId:destination.value};};
- const picker=$('#history-project');if(picker)picker.onchange=()=>runOperatorAction('Loading saved History',async()=>{historyDestination=null;historyBrowseState=await projectStore.historyList(picker.value);paintHistory();});
- bindAction('#history-restore',selection=>restoreHistoryVersion(selection.checkpointId,{jobId:selection.jobId}),'Restoring saved version',{capture:()=>({checkpointId:$('#history-version').value,jobId:targetJobId})});
- bindAction('#history-session-start',async()=>{const session=await projectStore.metaGet('recoverySession:'+APPLICATION_SESSION_ID),jobId=session?.selectedProject||Object.keys(session?.checkpoints||{})[0]||current.job.JOB_ID,id=session?.checkpoints?.[jobId]||historyState.sessions?.[APPLICATION_SESSION_ID]?.checkpointId;if(!id)throw new Error('The session-start checkpoint is unavailable. Your current project is preserved.');await restoreHistoryVersion(id,{jobId});},'Restoring session start');
+ bindAction('#history-redo',checkpointId=>restoreHistoryVersion(checkpointId,{mode:'REDO'}),'Restoring next version',{capture:()=>historyState.redoId});
+ bindAction('#history-export-recovery-backup',()=>exportHistoryRecoveryBackup(targetJobId),'Exporting protected recovery backup',{lookOnly:true});
+ bindAction('#history-export-evidence',()=>exportHistoryEvidence(targetJobId),'Exporting protected History evidence',{lookOnly:true});
+ const destination=$('#history-version');if(destination){destination.value=destinationId||'';if(!entries.some(entry=>entry.id===destinationId))destination.selectedIndex=-1;destination.onchange=()=>{historyReadSequence++;historyDestination={jobId:targetJobId,checkpointId:destination.value};shown.selectedId=destination.value;shown.selected=entries.find(entry=>entry.id===destination.value)||null;shown.selectionMissing=!shown.selected;paintHistory();};}
+ bindAction('#history-newer-page',()=>readShownHistoryPage(targetJobId,{cursor:shown.newer}),'Loading newer versions',{lookOnly:true});
+ bindAction('#history-older-page',()=>readShownHistoryPage(targetJobId,{cursor:shown.older}),'Loading older versions',{lookOnly:true});
+ const picker=$('#history-project');if(picker)picker.onchange=()=>runOperatorAction('Loading saved History',async()=>{historyDestination=null;await readShownHistoryPage(picker.value);},{lookOnly:true});
+ bindAction('#history-restore',selection=>restoreHistoryVersion(selection.checkpointId,{jobId:selection.jobId}),'Restoring saved version',{capture:()=>{const selected=historyDestination?.jobId===targetJobId?historyDestination.checkpointId:shown?.selectedId;if(!selected||shown.selectionMissing)throw new Error('Choose an available saved version.');return {checkpointId:selected,jobId:targetJobId};}});
+ bindAction('#history-session-start',async()=>{const session=await projectStore.metaGet('recoverySession:'+APPLICATION_SESSION_ID),jobId=session?.selectedProject||Object.keys(session?.checkpoints||{})[0]||current.job.JOB_ID,id=session?.checkpoints?.[jobId]||historyState.sessionStartId;if(!id)throw new Error('The session-start checkpoint is unavailable. Your current project is preserved.');await restoreHistoryVersion(id,{jobId});},'Restoring session start');
 }
 // A capture is saved as the current view only of a saved view of the same
 // place, so every navigation entry names a version that holds its own place.
 function viewKeepsPlace(saved,view){const place=shown=>globalThis.closedLoopHash.sha256Value({activeView:String(shown.activeView),activeStage:Number(shown.activeStage),operationSelection:shown.operationSelection||{},runSelection:shown.runSelection||{}});return Boolean(saved)&&!view.pendingMutation&&place(saved)===place(view);}
-async function captureCurrentView({retainedByWrite=false,coalesce=false,typed=null}={}){
+async function captureCurrentView({retainedByWrite=false,coalesce=false,typed=null,arrival=null}={}){
  if(!current||!projectStore?.saveCheckpoint||restoringHistory)return;
  // The caller's next write retains this unchanged view as its own History
  // view. Captures already admitted still complete first, in order, and their
@@ -1011,7 +1338,7 @@ async function captureCurrentView({retainedByWrite=false,coalesce=false,typed=nu
  // so Undo returns to it as it does after every other project change.
  if(retainedByWrite&&!replacementReview&&!String(savedViewSignature).startsWith('current:'))return capturingViewPromise;
  const snapshot={jobId:current.job.JOB_ID,revision:current.revision,view:captureView(),entryId:displayedHistoryEntryId},last=pendingViewCaptures.at(-1);
- snapshot.projectSha256=current.projectSha256;
+ snapshot.projectSha256=current.projectSha256;snapshot.arrival=arrival;
  // A capture of a view the operator is still in (coalesce) is saved as the
  // active version's current view and adds no History entry; a capture of a
  // view that is being left retains it. A queued capture keeps the stricter kind.
@@ -1020,22 +1347,34 @@ async function captureCurrentView({retainedByWrite=false,coalesce=false,typed=nu
  // this capture names it. History keeps the saved view first when anything
  // else in the form differs: that was rewritten by a render, not typed.
  snapshot.typed=typed?Object.keys(snapshot.view.drafts).find(selector=>{try{return document.querySelector(selector)===typed;}catch{return false;}})||null:null;
- if(last&&last.jobId===snapshot.jobId&&last.revision===snapshot.revision&&last.projectSha256===snapshot.projectSha256&&last.entryId===snapshot.entryId){snapshot.coalesce=coalesce&&last.coalesce;if(!snapshot.typed&&last.typed&&globalThis.closedLoopHash.sha256Value(last.view.drafts)===globalThis.closedLoopHash.sha256Value(snapshot.view.drafts))snapshot.typed=last.typed;pendingViewCaptures[pendingViewCaptures.length-1]=snapshot;}else pendingViewCaptures.push(snapshot);
- if(capturingViewPromise)return capturingViewPromise;
+ if(last&&!arrival&&!last.arrival&&last.jobId===snapshot.jobId&&last.revision===snapshot.revision&&last.projectSha256===snapshot.projectSha256&&last.entryId===snapshot.entryId){snapshot.coalesce=coalesce&&last.coalesce;if(!snapshot.typed&&last.typed&&globalThis.closedLoopHash.sha256Value(last.view.drafts)===globalThis.closedLoopHash.sha256Value(snapshot.view.drafts))snapshot.typed=last.typed;pendingViewCaptures[pendingViewCaptures.length-1]=snapshot;}else pendingViewCaptures.push(snapshot);
+ if(capturingViewPromise)return operatorActionInFlight?.lookOnly?capturingViewPromise.catch(error=>keepLookingWhenStoreFull(error)):capturingViewPromise;
  const owner=operatorActionInFlight;
  const capture=withStorageActivity('Saving draft and view',async()=>{
   while(pendingViewCaptures.length){
-   const {jobId,revision,projectSha256,view,entryId,coalesce:inPlace,typed:typedDraft}=pendingViewCaptures.shift(),signature=globalThis.closedLoopHash.sha256Value({jobId,revision,projectSha256:projectSha256||null,entryId:entryId||null,view});if(signature===savedViewSignature||inPlace&&'current:'+signature===savedViewSignature)continue;
+   const {jobId,revision,projectSha256,view,entryId,coalesce:inPlace,typed:typedDraft,arrival:destination}=pendingViewCaptures.shift(),signature=globalThis.closedLoopHash.sha256Value({jobId,revision,projectSha256:projectSha256||null,entryId:entryId||null,view});if(signature===savedViewSignature||inPlace&&'current:'+signature===savedViewSignature)continue;
    const coalesced=inPlace&&viewKeepsPlace(savedDraftView,view),checkpointId=await projectStore.saveCheckpoint(jobId,{expectedProjectRevision:revision,expectedStateSha256:projectSha256,view,label:'Saved view',sessionId:APPLICATION_SESSION_ID,...(coalesced?{coalesceView:true,supersedesViewSha256:globalThis.closedLoopHash.sha256Value(savedDraftView),supersedesView:savedDraftView,typedDraft}:{})});
+   // A save has committed: the browser has room again.
+   if(globalThis.closedLoopStoreFull)clearStoreFull();
    if(current.job.JOB_ID!==jobId||current.revision!==revision||current.projectSha256!==projectSha256)continue;
-   if(displayedBrowserEntry()?.entryId===entryId)writeBrowserEntry(checkpointId,view,{replace:true});
+   const sameProject=()=>current.job.JOB_ID===jobId&&current.revision===revision&&current.projectSha256===projectSha256;
+   const stillDisplayed=()=>sameProject()&&displayedBrowserEntry()?.entryId===entryId;
+   // The departing entry must not be replaced with the destination. Its
+   // caller will push the exact checkpoint returned by this write, even if
+   // another tab has taken ownership of the active project in the meantime.
+   if(destination)Object.assign(destination,{checkpointId,view});
+   else if(stillDisplayed())await writeRetainedBrowserEntry(checkpointId,view,{replace:true},stillDisplayed);
+   if(!sameProject())continue;
    savedDraftView=view;savedViewSignature=signature;await refreshHistory();
    // While no entry holds it, a later capture that leaves this same view still retains it.
-   if(coalesced&&savedViewSignature===signature&&historyState?.jobId===jobId&&historyState.activeViewOverride&&globalThis.closedLoopHash.sha256Value(historyState.activeViewOverride)!==historyState.entries?.find(entry=>entry.id===historyState.activeId)?.viewSha256)savedViewSignature='current:'+signature;
+   if(coalesced&&savedViewSignature===signature&&historyState?.jobId===jobId&&historyState.activeViewOverride&&globalThis.closedLoopHash.sha256Value(historyState.activeViewOverride)!==historyState.activeEntry?.viewSha256)savedViewSignature='current:'+signature;
   }
  });capturingViewPromise=capture;
  try{await capture;if(owner)owner.captureFailure=null;}
- catch(error){pendingViewCaptures.length=0;if(owner)owner.captureFailure=error;throw error;}
+ catch(error){pendingViewCaptures.length=0;try{if(error&&typeof error==='object')error[Symbol.for('closedLoop.viewCaptureFailure')]=true;}catch{}
+  // A look-only action goes on when a full browser refuses its view save.
+  if(owner?.lookOnly&&owner===operatorActionInFlight&&globalThis.closedLoopProjectStore?.isStoreFullError?.(error)){noteStoreFull(error);return;}
+  if(owner)owner.captureFailure=error;throw error;}
  finally{if(capturingViewPromise===capture)capturingViewPromise=null;}
 }
 
@@ -1046,7 +1385,7 @@ async function recordCommittedBoundary(committed=null){
  // The transaction already retained this exact view. Reuse only that confirmed
  // checkpoint identity; new drafts, a changed project, or an uncommitted view
  // must still pass the normal durable view-capture boundary.
- const active=historyState.entries?.find(entry=>entry.id===historyState.activeId),committedView=committed?.view;
+ const active=historyState.activeEntry,committedView=committed?.view;
  if(committed?.project!==current||!committedView||historyState.jobId!==current.job.JOB_ID||historyState.activeProjectSha256!==current.projectSha256||!active)return;
  const sha256=globalThis.closedLoopHash.sha256Value,expected=sha256(committedView),retained=historyState.activeViewOverride?sha256(historyState.activeViewOverride):active.viewSha256;
  if(retained!==expected)return;
@@ -1059,20 +1398,40 @@ async function recordCommittedBoundary(committed=null){
 async function navigateWithinVersion({activeView=current.activeView,activeStage=current.activeStage}={}){
  await captureCurrentView();const nextView=views.includes(activeView)?activeView:'Workflow',nextStage=Math.max(1,Math.min(schema.STAGE_COUNT,Number(activeStage)||1));
  if(current.activeView===nextView&&current.activeStage===nextStage)return;
+ const project=current,revision=current.revision,projectSha256=current.projectSha256,source=captureView(),arrival={};
+ const sourceCheckpoint=displayedBrowserEntry()?.checkpointId||historyState.activeId;
+ const sameProject=()=>current===project&&current.revision===revision&&current.projectSha256===projectSha256;
  handoffNavigationSequence++;handoffReview=null;replacementReview=null;current.activeView=nextView;current.activeStage=nextStage;
- const view={...captureView(),activeView:current.activeView,activeStage:current.activeStage,scrollX:0,scrollY:0,drafts:{}};
- writeBrowserEntry(historyState.activeId,view);render();if(current.activeView==='Workflow')requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));else window.scrollTo(0,0);
+ try{
+  // Save the actual controls of the destination once, before publishing
+  // its address. A second snapshot of an empty form would consume History.
+  render();await captureCurrentView({coalesce:true,arrival});
+  if(!sameProject())return;
+  if(arrival.checkpointId){
+   const entry=await writeRetainedBrowserEntry(arrival.checkpointId,arrival.view,{},sameProject);
+   if(entry&&sameProject())savedViewSignature=globalThis.closedLoopHash.sha256Value({jobId:current.job.JOB_ID,revision,projectSha256:projectSha256||null,entryId:entry.entryId,view:arrival.view});
+  }else if(operatorActionInFlight?.lookOnly&&globalThis.closedLoopStoreFull){
+   // Looking remains possible at quota. Back has its original anchor in
+   // this tab, but the address cannot claim that anchor saved this view.
+   writeBrowserEntry(sourceCheckpoint,captureView(),{unsavedPosition:true});
+  }else throw new Error('The selected view could not be saved.');
+ }catch(error){
+  if(sameProject()){savedViewSignature=null;savedDraftView=null;selectSavedView(source,{alreadyRebased:true});render();applySavedView(source);}
+  throw error;
+ }
+ if(current.activeView==='Workflow')requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));else window.scrollTo(0,0);
 }
-function presentRestoredVersion(presentation,{writeEntry=false}={}){
+function presentRestoredVersion(presentation,{writeEntry=false,stillCurrent=()=>true}={}){
  let selected=selectSavedView(presentation.view,{alreadyRebased:presentation.alreadyRebased})||presentation.view;
  savedDraftView=selected;savedViewSignature=null;
  if(selected.pendingMutation&&!replacementReview)throw new Error('The saved unaccepted replacement could not be restored. The current project remains recoverable in History.');
  for(const key of Object.keys(responseFileSelection))delete responseFileSelection[key];
  displayedHistoryEntryId=presentation.entryId;
- if(writeEntry)writeBrowserEntry(presentation.checkpointId,selected,{restored:true});else rememberPresentedEntry();
- render();applySavedView(selected);pendingRestoredPresentation=null;
+ const finish=()=>{if(!stillCurrent())return;render();applySavedView(selected);pendingRestoredPresentation=null;};
+ if(writeEntry)return writeRetainedBrowserEntry(presentation.checkpointId,selected,{restored:true},stillCurrent).then(finish);
+ rememberPresentedEntry();finish();
 }
-async function restoreHistoryVersion(checkpointId,{jobId=current.job.JOB_ID,mode='HISTORY',view=null,traversal=false,pendingAction=null,pendingCapture=null}={}){
+async function restoreHistoryVersion(checkpointId,{jobId=current.job.JOB_ID,mode='HISTORY',view=null,traversal=false,pendingAction=null,pendingCapture=null,browserEntry=null}={}){
  if(!checkpointId)throw new Error('No retained version is available in that direction.');
  const sequence=++navigationSequence;historyRestoreController?.abort();const controller=new AbortController();historyRestoreController=controller;
  const preceding=historyRestoreTail,pendingUi=pendingAction,pendingOwner=pendingUi&&operatorActionInFlight?.promise===pendingUi?operatorActionInFlight:null,admittedCapture=(pendingCapture||capturingViewPromise)?.then(()=>null,error=>error),destination=history.state?.closedLoopHistory&&history.state.jobId===jobId&&history.state.checkpointId===checkpointId?history.state.entryId:null;
@@ -1084,34 +1443,45 @@ async function restoreHistoryVersion(checkpointId,{jobId=current.job.JOB_ID,mode
   const captureError=await admittedCapture;if(captureError)throw captureError;if(pendingOwner?.captureFailure)throw pendingOwner.captureFailure;
   await capturingViewPromise;if(sequence!==navigationSequence){restoreOutcome='INTERRUPTED';return;}
   if(!traversal)await captureCurrentView();if(sequence!==navigationSequence){restoreOutcome='INTERRUPTED';return;}
+  if(browserEntryHasStoredView(browserEntry)){view=await materializeBrowserEntryView(browserEntry);if(sequence!==navigationSequence){restoreOutcome='INTERRUPTED';return;}}
   restoringHistory=true;replacementReview=null;
   const prior=jobId===current.job.JOB_ID?current:projects.find(project=>project.job.JOB_ID===jobId);
-  const result=await projectStore.restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision:prior?.revision,signal:controller.signal,mode});
+  const result=await projectStore.restoreCheckpoint(jobId,checkpointId,{expectedProjectRevision:prior?.revision,signal:controller.signal,mode,requireNavigationTarget:mode==='UNDO'||mode==='REDO'});
   // Keep our committed concurrency head even when a newer destination is queued.
   // The newer restore must not mistake our own completed activation for another tab.
   current=result.project;historyBrowseState=null;historyDestination=null;const index=projects.findIndex(project=>project.job.JOB_ID===jobId);if(index<0)projects.unshift(current);else projects[index]=current;
   pendingRestoredPresentation={project:current,checkpointId,entryId:destination,view:view||result.view||{activeView:'Workflow',activeStage:1},alreadyRebased:!view&&Boolean(result.view)};
   if(sequence!==navigationSequence)return;
   await loadAcceptanceSession();await refreshHistory();if(sequence!==navigationSequence)return;
-  presentRestoredVersion(pendingRestoredPresentation,{writeEntry:!traversal});announce('Saved version restored.');
+  await presentRestoredVersion(pendingRestoredPresentation,{writeEntry:!traversal,stillCurrent:()=>sequence===navigationSequence});if(sequence===navigationSequence)announce('Saved version restored.');
  }catch(error){
   restoreOutcome=error.code==='RESTORE_INTERRUPTED'?'INTERRUPTED':'FAILED';
   if(sequence===navigationSequence&&error.code!=='RESTORE_INTERRUPTED'){
-   if(pendingRestoredPresentation?.project===current){await loadAcceptanceSession();await refreshHistory();if(sequence===navigationSequence)presentRestoredVersion(pendingRestoredPresentation);}
+   if(pendingRestoredPresentation?.project===current){await loadAcceptanceSession();await refreshHistory();if(sequence===navigationSequence)await presentRestoredVersion(pendingRestoredPresentation);}
+   if(error.code==='HISTORY_NAVIGATION_CHANGED')await refreshHistory();
    if(sequence===navigationSequence)reportActionFailure(error);
   }
   throw error;
  }finally{clearTimeout(timer);recordOperationLatency('restoration','Restoring project and verifying saved files…',restoreStartedAt,restoreOutcome);release();if(sequence===navigationSequence){historyRestoreTimer=null;restoringHistory=false;historyRestoreVisible=false;historyRestoreController=null;paintOperatorAction();}}
 }
 
-async function initializeHistoryNavigation(){
+async function initializeHistoryNavigation(sessionCheckpoints=null,sessionWriteRefused=false){
+ // A browser history entry has its own size limit. A refusal is not evidence
+ // that the project database is full. Do not retry the same failed payload in
+ // the recovery handler or sacrifice the restored form and its event handlers.
+ let entryRefused=false;
+ const rememberStartupView=(id,view,{unsavedPosition=false}={})=>{
+  try{writeBrowserEntry(id,view,{replace:true,unsavedPosition});}
+  catch(error){if(!browserEntrySizeFailure(error))throw error;entryRefused=true;}
+ };
  history.scrollRestoration='manual';await refreshHistory();
- const session=await projectStore.metaGet('recoverySession:'+APPLICATION_SESSION_ID);if(session&&!Object.keys(session.checkpoints||{}).length){session.selectedProject=current.job.JOB_ID;session.checkpoints={[current.job.JOB_ID]:historyState.activeId};await projectStore.metaPut('recoverySession:'+APPLICATION_SESSION_ID,session);}
- const url=new URL(location.href),entry=history.state?.closedLoopHistory?history.state:null,version=url.searchParams.get('version'),jobId=url.searchParams.get('project');
+ const session=await projectStore.metaGet('recoverySession:'+APPLICATION_SESSION_ID);if(session&&!Object.keys(session.checkpoints||{}).length){session.selectedProject=current.job.JOB_ID;session.checkpoints={[current.job.JOB_ID]:historyState.activeId};await projectStore.metaPut('recoverySession:'+APPLICATION_SESSION_ID,session).catch(error=>keepLookingWhenStoreFull(error,'Recording the session start'));}
+ const url=new URL(location.href),entry=history.state?.closedLoopHistory?{...history.state}:null,version=url.searchParams.get('version'),jobId=url.searchParams.get('project');
  // A reload re-displays the entry this tab already presents and keeps the
  // stored active version. An entry is restored only as a traversal: this tab
  // last presented another entry of the project, against the head still stored.
  try{if(entry){
+  if(browserEntryHasStoredView(entry))entry.view=await materializeBrowserEntryView(entry);
   const presented=presentedEntryBeforeReload(),own=entry.jobId===current.job.JOB_ID;
   // The entry's own project is shown again. When its stored copy fails its
   // integrity check, the version the entry names is restored from History, as
@@ -1121,42 +1491,107 @@ async function initializeHistoryNavigation(){
   if(damaged||(own&&entry.checkpointId!==historyState.activeId&&presented?.entryId&&presented.entryId!==entry.entryId&&presented.jobId===entry.jobId&&presented.projectSha256&&presented.projectSha256===current.projectSha256))await restoreHistoryVersion(entry.checkpointId,{jobId:entry.jobId,view:entry.view,traversal:true});
   else{
    // A saved view is shown only with the work it was captured against.
-   const retained=id=>historyState.entries?.find(row=>row.id===id),work=id=>{const saved=retained(id);return saved?saved.workSha256||saved.projectSha256:null;},stale=entry.checkpointId!==historyState.activeId;
+   const viewSha256=globalThis.closedLoopHash.sha256Value(entry.view),facts=await projectStore.historyNavigationFacts(current.job.JOB_ID,{checkpointId:entry.checkpointId,viewSha256,expectedGeneration:historyState.generation});
+   const work=saved=>saved?saved.workSha256||saved.projectSha256:null,stale=entry.checkpointId!==facts.activeId;
    let savedView=entry.view;
-   if(stale&&!(work(entry.checkpointId)&&work(entry.checkpointId)===work(historyState.activeId))){
+   if(stale&&!(work(facts.source)&&work(facts.source)===work(facts.active))){
     // What the page had not finished saving stays recoverable in History,
     // against the exact version it was entered on; nothing is activated.
-    const source=retained(entry.checkpointId),viewSha256=globalThis.closedLoopHash.sha256Value(entry.view);
-    if(source&&!historyState.entries.some(row=>row.projectSha256===source.projectSha256&&row.viewSha256===viewSha256)){try{await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedStateSha256:source.projectSha256,view:entry.view});}catch(error){unkept=error;}await refreshHistory();}
+    const source=facts.source;
+    if(source&&!facts.hasSourceView){try{await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedStateSha256:source.projectSha256,view:entry.view});}catch(error){unkept=error;if(globalThis.closedLoopProjectStore?.isStoreFullError?.(error))noteStoreFull(error);}await refreshHistory();}
     // Input History cannot hold against its own version is reported, never dropped silently.
-    else if(!source&&savedViewHoldsInput(entry.view)&&!historyState.entries.some(row=>row.viewSha256===viewSha256))unkept=new Error('That version is no longer retained in History.');
+    else if(!source&&savedViewHoldsInput(entry.view)&&!facts.hasView)unkept=new Error('That version is no longer retained in History.');
     // The entry keeps its own stage and position inside the active version,
     // whose drafts are shown only on the stage and view they were saved on.
     const active=await projectStore.readHistoryView?.(current.job.JOB_ID),position={activeView:entry.view.activeView,activeStage:entry.view.activeStage,scrollX:entry.view.scrollX,scrollY:entry.view.scrollY};
     savedView={...active,...position,...(active&&active.activeView===position.activeView&&Number(active.activeStage)===Number(position.activeStage)?{}:{drafts:{}})};
    }
    displayedHistoryEntryId=entry.entryId;const restoredEntryView=selectSavedView(savedView)||savedView;
-   if(stale&&historyState.activeId)writeBrowserEntry(historyState.activeId,restoredEntryView||captureView(),{replace:true});else rememberPresentedEntry();
+   if(stale&&historyState.activeId)rememberStartupView(historyState.activeId,restoredEntryView||captureView(),{unsavedPosition:true});else rememberPresentedEntry();
    render();applySavedView(restoredEntryView);
    if(unkept)reportActionFailure(new Error('The saved view could not be restored. Your current project is preserved and History is available. What was entered on an earlier version in this tab could not be kept. '+String(unkept.message||unkept)));
   }
  }
- else if(version){if(!jobId)throw new Error('A saved-version link must identify its project.');await restoreHistoryVersion(version,{jobId,traversal:true});writeBrowserEntry(version,captureView(),{replace:true});}
+ else if(version){
+  if(!jobId)throw new Error('A saved-version link must identify its project.');
+  // A copied link to the exact active version is a second view of that
+  // version. Restoring it would mint another revision and invalidate the
+  // original tab even though neither tab has changed the project.
+  const generation=historyState?.generation;
+  const exactHead=()=>jobId===current.job.JOB_ID&&historyState?.jobId===jobId&&
+    Number.isSafeInteger(generation)&&historyState.generation===generation&&
+    historyState.activeId===version&&historyState.activeEntry?.id===version&&
+    !historyState.activeEntry.unavailable&&Boolean(current.projectSha256)&&
+    historyState.activeEntry.projectSha256===current.projectSha256&&
+    historyState.activeProjectSha256===current.projectSha256&&historyState.activeRevision===current.revision;
+  const linkedView=exactHead()?await projectStore.readHistoryView(jobId,version):null;
+  if(linkedView&&!linkedView.pendingMutation){
+   await refreshHistory();
+   if(!exactHead())throw new Error('This project changed while the saved view was opening. Reload to review the current version.');
+   const selected=selectSavedView(linkedView)||linkedView;
+   render();applySavedView(selected);rememberStartupView(version,selected);
+  }else{
+   await restoreHistoryVersion(version,{jobId,traversal:true});rememberStartupView(version,captureView());
+  }
+ }
  else{
   if(jobId&&jobId!==current.job.JOB_ID){const loaded={_unloaded:true,job:{JOB_ID:jobId}};current=await materializeProject(loaded);const index=projects.findIndex(project=>project.job.JOB_ID===jobId);if(index<0)projects.unshift(current);else projects[index]=current;}
+  // The session opener has already verified and captured each existing project.
+  // A URL with no browser entry must still authenticate its actual retained
+  // view. Reuse the capture only if it names this same live canonical head
+  // before and after that read; a migrated, new or concurrently changed head
+  // takes the normal revision-checked Session start write.
+  const id=current.job.JOB_ID,startId=sessionCheckpoints&&Object.hasOwn(sessionCheckpoints,id)?sessionCheckpoints[id]:null;
+  const generation=historyState?.generation;
+  const sameSessionHead=()=>typeof startId==='string'&&startId.length>0&&Number.isSafeInteger(generation)&&
+    current.job.JOB_ID===id&&historyState?.jobId===id&&historyState.generation===generation&&
+    historyState.sessionStartId===startId&&historyState.activeId===startId&&historyState.activeEntry?.id===startId&&
+    !historyState.activeEntry.unavailable&&Boolean(current.projectSha256)&&historyState.activeEntry.projectSha256===current.projectSha256&&
+    historyState.activeProjectSha256===current.projectSha256&&historyState.activeRevision===current.revision;
+  const sessionAlreadyCaptured=sameSessionHead();
   let retainedView=await projectStore.readHistoryView?.(current.job.JOB_ID);if(retainedView)retainedView=selectSavedView(retainedView)||retainedView;
-  const stage=Number(url.searchParams.get('stage'));if(stage>=1&&stage<=schema.STAGE_COUNT){if(stage!==current.activeStage&&retainedView)retainedView.drafts={};current.activeStage=stage;current.activeView='Workflow';}
+  // A position-only address can be opened while there is no room for
+  // checkpoints. Never turn it back into a link to a different saved view.
+  const stage=Number(url.searchParams.get('stage')),positionOnly=Number.isInteger(stage)&&stage>=1&&stage<=schema.STAGE_COUNT;
+  if(positionOnly){
+   const requested=url.searchParams.get('view'),view=requested&&views.includes(requested)?requested:'Workflow';
+   if((stage!==current.activeStage||view!==current.activeView)&&retainedView){
+    retainedView={...retainedView,activeStage:stage,activeView:view,drafts:{},handoffReview:null,pendingMutation:null,scrollX:'0',scrollY:'0'};
+    selectSavedView(retainedView,{alreadyRebased:true});
+   }
+   current.activeStage=stage;current.activeView=view;
+  }
   render();applySavedView(retainedView);
-  await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedProjectRevision:current.revision,sessionId:APPLICATION_SESSION_ID,label:'Session start'});await refreshHistory();const startupView=captureView();writeBrowserEntry(historyState.activeId,startupView,{replace:true});render();applySavedView(startupView);
+  if(sessionAlreadyCaptured&&retainedView)await refreshHistory();
+  // Session creation already tried to save this browser's history. Under
+  // quota pressure keep the verified view readable, without fabricating a
+  // session receipt or immediately attempting the same write again.
+  if(!sessionWriteRefused&&(!sessionAlreadyCaptured||!retainedView||!sameSessionHead())){
+   try{await projectStore.saveCheckpoint(current.job.JOB_ID,{expectedProjectRevision:current.revision,sessionId:APPLICATION_SESSION_ID,label:'Session start'});}
+   catch(error){keepLookingWhenStoreFull(error,'Saving the session start');}
+   await refreshHistory();
+  }
+  // Restoring scroll waits for a paint. With no intervening storage await,
+  // captureView can still see the previous page position.
+  const startupView=captureView();
+  for(const key of ['scrollX','scrollY'])if(retainedView?.[key]!=null)startupView[key]=retainedView[key];
+  if(historyState.activeId)rememberStartupView(historyState.activeId,startupView,{unsavedPosition:positionOnly});
+  render();applySavedView(startupView);
  }
- }catch(error){await refreshHistory();writeBrowserEntry(historyState.activeId,captureView(),{replace:true});render();reportActionFailure(new Error('The saved view could not be restored. Your current project is preserved and History is available. '+String(error.message||error)));}
- window.addEventListener('popstate',event=>{const destination=event.state;if(!destination?.closedLoopHistory)return;const pendingCapture=captureCurrentView();void restoreHistoryVersion(destination.checkpointId,{jobId:destination.jobId,view:destination.view,traversal:true,pendingAction:operatorActionInFlight?.promise,pendingCapture}).catch(()=>{});});
+ }catch(error){await refreshHistory();if(historyState.activeId)rememberStartupView(historyState.activeId,captureView());render();if(globalThis.closedLoopProjectStore?.isStoreFullError?.(error))noteStoreFull(error,{operation:'Restoring the saved view'});else reportActionFailure(new Error('The saved view could not be restored. Your current project is preserved and History is available. '+String(error.message||error)));}
+ if(entryRefused)reportActionFailure(new Error('This browser could not save the tab position. The workbook is open. Use History to find saved versions before relying on a copied link.'));
+ window.addEventListener('popstate',event=>{const destination=event.state;if(!destination?.closedLoopHistory)return;const pendingCapture=captureCurrentView();void restoreHistoryVersion(destination.checkpointId,{jobId:destination.jobId,view:destination.view,browserEntry:destination,traversal:true,pendingAction:operatorActionInFlight?.promise,pendingCapture}).catch(()=>{});});
  // Remember the current entry synchronously, then persist the complete view.
  // A later edit is coalesced behind an in-flight checkpoint, never dropped.
  let scrollViewTimer=null;
  const canPreserveView=()=>Boolean(current&&!operatorActionInFlight&&!historyRestoreController&&!restoringHistory);
  // Both synchronous view captures below read one immutable action per stage.
- const preserveView=(typed=null)=>{clearTimeout(scrollViewTimer);scrollViewTimer=null;if(!canPreserveView())return;const previousPresentationActions=presentationActions;presentationActions=new Map();try{const entry=displayedBrowserEntry();if(entry?.jobId===current.job.JOB_ID)writeBrowserEntry(entry.checkpointId,captureView(),{replace:true});void captureCurrentView({coalesce:true,typed}).catch(reportActionFailure);}finally{presentationActions=previousPresentationActions;}};
+ const preserveView=(typed=null)=>{clearTimeout(scrollViewTimer);scrollViewTimer=null;if(!canPreserveView())return;const previousPresentationActions=presentationActions;presentationActions=new Map();try{
+   const entry=displayedBrowserEntry();let coalesce=true;
+   if(entry?.jobId===current.job.JOB_ID)try{writeBrowserEntry(entry.checkpointId,captureView(),{replace:true,unsavedPosition:entry.unsavedPosition});}
+   catch(error){if(!browserEntrySizeFailure(error))throw error;coalesce=false;}
+   void captureCurrentView({coalesce,typed}).catch(reportActionFailure);
+  }finally{presentationActions=previousPresentationActions;}};
  document.addEventListener('input',event=>{if(event.target?.closest?.('#screen')&&isWorkflowDraftControl(event.target))preserveView(event.target);});
  // A scroll gesture may emit dozens of events. Save its final position once,
  // while edits, navigation and page departure retain their immediate capture.
@@ -1190,8 +1625,32 @@ globalThis.addEventListener?.('resize',scheduleWorkflowActionInset,{passive:true
 globalThis.visualViewport?.addEventListener('resize',scheduleWorkflowActionInset,{passive:true});
 globalThis.addEventListener?.('resize',()=>paintMobileDeviceFacts(),{passive:true});
 function render(){if(!current)return;const viewIdentity=JSON.stringify([current.job.JOB_ID,current.activeView,current.activeStage]);const enteringView=renderedViewIdentity!==viewIdentity;renderedViewIdentity=viewIdentity;unloadInactiveProjects();paintStorageHealth();if(promptPreviewCache?.project!==current)promptPreviewCache=null;detailViews.clear();header();const previousPresentationActions=presentationActions;presentationActions=new Map();try{$('#screen').innerHTML=({Overview:overview,Project:projectView,Workflow:workflow,Records:records,Files:files,Release:release}[current.activeView]||overview)();if(handoffReviewMatchesSelection())$('#screen').insertAdjacentHTML('afterbegin',handoffReviewMarkup());if(replacementReview?.next&&!$('#replacement-confirmation'))$('#screen').insertAdjacentHTML('afterbegin',replacementConfirmationMarkup(current.activeStage));updateStageHelp();}finally{presentationActions=previousPresentationActions;}wire();wireDetails();syncStagePickerShell();paintOperatorAction();updateWorkflowActionInset();if(enteringView&&!restoringHistory)window.scrollTo(0,0);document.dispatchEvent(new Event('closed-loop-rendered'));}
-async function saveJob(){const sourceCountInput=document.querySelector('[data-job="DESIRED_SOURCE_COUNT"]');if(sourceCountInput){sourceCountInput.setCustomValidity('');const raw=sourceCountInput.value.trim(),numeric=Number(raw);if(raw!==''&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(numeric))){sourceCountInput.setCustomValidity('Enter a whole number of 0 or more, or leave this field blank.');actionFocusTarget=sourceCountInput;sourceCountInput.focus();sourceCountInput.reportValidity();announce('source count must be a whole number or blank');return;}}const next=clone(current),changed=[];document.querySelectorAll('[data-job]').forEach(x=>{const key=x.dataset.job,value=x.type==='number'?(x.value===''?null:Number(x.value)):x.value;if(next.job[key]!==value){next.job[key]=value;changed.push(key);}});if(!changed.length){current.activeView='Workflow';current.activeStage=canonicalCurrentStage();render();focusAfterAction($('#next-required-action'));return;}next.projectData.userEntered={...next.projectData.userEntered,objective:next.job.EXACT_USER_OBJECTIVE_VERBATIM,suppliedMaterials:next.job.SUPPLIED_MATERIALS_INVENTORY,requiredOutputFormat:next.job.REQUIRED_OUTPUT_FORMAT,deadlineOrTemporalScope:next.job.DEADLINE_OR_TEMPORAL_SCOPE,desiredSourceCount:next.job.DESIRED_SOURCE_COUNT,knownAuthorities:next.job.KNOWN_AUTHORITATIVE_SOURCES,availableTools:next.job.AVAILABLE_TOOLS,prohibitedActions:next.job.PROHIBITED_ACTIONS,explicitRequirements:String(next.job.EXPLICIT_USER_REQUIREMENTS||'').split(/\r?\n/).filter(Boolean)};engine.recordHumanInputVersion(next,changed,'HUMAN_OPERATOR');await persistReplacement(next);announce('Project information saved.');current.activeView='Workflow';current.activeStage=canonicalCurrentStage();render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}
-async function saveHumanStageFields(){const next=clone(current),stage=next.activeStage,changed=[];for(const x of document.querySelectorAll('[data-human-stage-field]')){const field=x.dataset.humanStageField,value=x.value;if(next.stages[stage].humanData[field]!==value){engine.recordHumanDecision(next,{stage,field,value,operatorLabel:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});changed.push(field);}}if(changed.length){engine.recordHumanInputVersion(next,changed.map(x=>`STAGE_${stage}:${x}`),'HUMAN_OPERATOR');if(current.stages[stage].status==='COMPLETE')engine.invalidateStageForAuthorityChange(next,{stage,reason:'Human-owned stage input changed after completion.',operatorLabel:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});await persistReplacement(next);}render();}
+async function saveJob(){const sourceCountInput=document.querySelector('[data-job="DESIRED_SOURCE_COUNT"]');if(sourceCountInput){sourceCountInput.setCustomValidity('');const raw=sourceCountInput.value.trim(),numeric=Number(raw);if(raw!==''&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(numeric))){sourceCountInput.setCustomValidity('Enter a whole number of 0 or more, or leave this field blank.');actionFocusTarget=sourceCountInput;sourceCountInput.focus();sourceCountInput.reportValidity();announce('source count must be a whole number or blank');return;}}const changed=[];let next=null;document.querySelectorAll('[data-job]').forEach(x=>{const key=x.dataset.job,value=x.type==='number'?(x.value===''?null:Number(x.value)):x.value;if((next||current).job[key]!==value){if(!next)next=clone(current,engine.copyProjectForEditing);next.job[key]=value;changed.push(key);}});if(!changed.length){current.activeView='Workflow';current.activeStage=canonicalCurrentStage();render();focusAfterAction($('#next-required-action'));return;}next.projectData.userEntered={...next.projectData.userEntered,objective:next.job.EXACT_USER_OBJECTIVE_VERBATIM,suppliedMaterials:next.job.SUPPLIED_MATERIALS_INVENTORY,requiredOutputFormat:next.job.REQUIRED_OUTPUT_FORMAT,deadlineOrTemporalScope:next.job.DEADLINE_OR_TEMPORAL_SCOPE,desiredSourceCount:next.job.DESIRED_SOURCE_COUNT,knownAuthorities:next.job.KNOWN_AUTHORITATIVE_SOURCES,availableTools:next.job.AVAILABLE_TOOLS,prohibitedActions:next.job.PROHIBITED_ACTIONS,explicitRequirements:String(next.job.EXPLICIT_USER_REQUIREMENTS||'').split(/\r?\n/).filter(Boolean)};engine.recordHumanInputVersion(next,changed,'HUMAN_OPERATOR');await persistReplacement(next);announce('Project information saved.');current.activeView='Workflow';current.activeStage=canonicalCurrentStage();render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}
+// This is the synchronous human-field preparation owner. It grants no new
+// authority: the engine owns field validation, input versioning and invalidation.
+// Persist/review retains the exact returned candidate; confirmation never reruns
+// this preparation. A future paged owner must implement those complete engine
+// dependencies before replacing this compatibility path.
+function prepareHumanStageFields(source,fieldInputs,readOperatorLabel){
+ const stage=source.activeStage,changed=[];let next=null;
+ for(const {field,value} of fieldInputs){
+  const observed=next||source;
+  if(observed.stages[stage].humanData[field]===value)continue;
+  if(!next)next=clone(source,engine.copyProjectForEditing);
+  engine.recordHumanDecision(next,{stage,field,value,operatorLabel:readOperatorLabel()});
+  changed.push(field);
+ }
+ if(!next)return null;
+ engine.recordHumanInputVersion(next,changed.map(field=>`STAGE_${stage}:${field}`),'HUMAN_OPERATOR');
+ if(source.stages[stage].status==='COMPLETE')engine.invalidateStageForAuthorityChange(next,{stage,reason:'Human-owned stage input changed after completion.',operatorLabel:readOperatorLabel()});
+ return next;
+}
+async function saveHumanStageFields(){
+ const inputs=(function*(){for(const control of document.querySelectorAll('[data-human-stage-field]'))yield {field:control.dataset.humanStageField,value:control.value};})();
+ const next=prepareHumanStageFields(current,inputs,()=>$('#operator-label')?.value.trim()||'HUMAN_OPERATOR');
+ if(next)await persistReplacement(next);
+ render();
+}
 async function saveHumanAnswers(){const requests=new Map(safe(current.projectData.humanInputRequests).map(q=>[q.requestId,q]));const answers=Object.fromEntries([...document.querySelectorAll('[data-human-answer]')].map(x=>{const q=requests.get(x.dataset.humanAnswer);let value;if(x.multiple)value=[...x.selectedOptions].map(o=>o.value);else if(q?.answerType==='BOOLEAN')value=x.value===''?'':x.value==='true';else if(x.type==='number')value=x.value===''?'':schema.canonicalDecimal(x.value);else value=x.value;return [x.dataset.humanAnswer,value];}));try{const result=ingestion.answerHumanInput(current,answers,{operator:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});await persistReplacement(result.project);announce('human answers saved');render();focusAfterAction($('#next-required-action'));}catch(error){const control=error?.requestId?`[data-human-answer="${CSS.escape(error.requestId)}"]`:null;reportActionFailure(control?Object.assign(error,{control}):error);}}
 async function confirmStageOne(){try{const next=clone(current),operatorLabel=$('#operator-label')?.value.trim()||'HUMAN_OPERATOR',latest=engine.acceptedChanges(next,1).at(-1);if(!latest)throw new Error('Stage 01 confirmation requires a current accepted response.');engine.recordStageConfirmation(next,1,true,'The represented objective and deliverable match the human operator intent.',operatorLabel,{acceptedChangeId:latest.changeId,inputVersion:engine.inputVersionForStage(next,1),operatorLabel});await persistReplacement(next);announce('intent confirmation saved');render();focusAfterAction($('#next-required-action'));}catch(error){announce('intent confirmation blocked');reportActionFailure(error);}}
 async function savePromptRecord(n,retry=true){
@@ -1408,7 +1867,7 @@ async function saveFileSelection(kind,files,stage=current.activeStage){
   for(const file of files){const row=await projectStore.putArtifact({artifactId:artifactIdFor(jobId),jobId,blob:file.slice(0,file.size,file.type||'application/octet-stream'),filename:logicalFilePath(file),mediaType:file.type||'application/octet-stream',lineage:{stage:Number(stage),role:'FILE_SELECTION_RECOVERY',selectionKind:kind,promptId:prompt?.instructionId||prompt?.promptId||null}});stored.push({artifactId:row.artifactId,filename:row.filename,mediaType:row.mediaType,byteSize:row.byteSize,sha256:row.sha256});}
   if(current.job.JOB_ID!==jobId||current.revision!==revision)throw new Error('Project changed while the selected files were being saved.');
   fileSelectionDrafts[key]={jobId,stage:Number(stage),kind,promptId:prompt?.instructionId||prompt?.promptId||null,files:stored};
-  const view={...viewBefore,fileSelections:captureView().fileSelections},id=await projectStore.saveCheckpoint(jobId,{expectedProjectRevision:revision,view,label:kind==='response'?'Selected response file':'Selected '+kind+' files',sessionId:APPLICATION_SESSION_ID});
+  const view={...viewBefore,fileSelections:selectedProjectFileDrafts()},id=await projectStore.saveCheckpoint(jobId,{expectedProjectRevision:revision,view,label:kind==='response'?'Selected response file':'Selected '+kind+' files',sessionId:APPLICATION_SESSION_ID});
   const entryWritten=history.state?.entryId===entryId&&!restoringHistory;if(entryWritten)writeBrowserEntry(id,view,{replace:true});
   await refreshHistory();
   // The checkpoint just saved this exact view for the displayed entry; a later
@@ -1423,7 +1882,7 @@ async function saveFileSelection(kind,files,stage=current.activeStage){
 }
 async function readFileSelection(kind,stage=current.activeStage){
  const selection=currentFileSelection(kind,stage);if(!selection)return [];
- const files=[];for(const descriptor of selection.files){const row=await projectStore.getArtifact(descriptor.artifactId);if(!row||row.jobId!==current.job.JOB_ID||row.filename!==descriptor.filename||row.byteSize!==descriptor.byteSize||row.sha256!==descriptor.sha256||row.blob.size!==descriptor.byteSize||await globalThis.closedLoopHash.sha256Bytes(row.blob)!==descriptor.sha256)throw new Error('The saved selection '+descriptor.filename+' ('+descriptor.byteSize+' bytes, SHA-256 '+descriptor.sha256+') is missing or corrupt. Select that same original file again. This is only a file action; nothing you entered has to be supplied again.');const file=row.blob.slice(0,row.blob.size,row.mediaType);Object.defineProperties(file,{name:{value:row.filename},recoverySelectionArtifactId:{value:row.artifactId}});files.push(file);}return files;
+ const files=[];for(const descriptor of selection.files){const row=await projectStore.getArtifact(descriptor.artifactId);if(!row||row.jobId!==current.job.JOB_ID||row.filename!==descriptor.filename||row.byteSize!==descriptor.byteSize||row.sha256!==descriptor.sha256||row.blob.size!==descriptor.byteSize||await (projectStore.observedArtifactDigest?.(row)||globalThis.closedLoopHash.sha256Bytes(row.blob))!==descriptor.sha256)throw new Error('The saved selection '+descriptor.filename+' ('+descriptor.byteSize+' bytes, SHA-256 '+descriptor.sha256+') is missing or corrupt. Select that same original file again. This is only a file action; nothing you entered has to be supplied again.');const file=row.blob.slice(0,row.blob.size,row.mediaType);Object.defineProperties(file,{name:{value:row.filename},recoverySelectionArtifactId:{value:row.artifactId}});files.push(file);}return files;
 }
 async function responseFilePayload(file,promptRecord,checkOwner){
   const bytes=new Uint8Array(await globalThis.closedLoopHash.readWithDeadline(file.slice(0,4).arrayBuffer(),'Inspecting returned file format'));checkOwner();
@@ -1526,7 +1985,7 @@ async function selectReturnedSlotFile(slotId,file){
   }catch(error){reportResponseFailure('The returned file could not be mapped. Your accepted work is unchanged.',error);}
 }
 async function reverifyReturnedFiles(raw){
-  for(const file of safe(raw?.files).filter(item=>item.attachmentSlotId)){const row=await projectStore.getArtifact(file.artifactId);if(!row||String(row.jobId)!==String(current.job.JOB_ID)||row.filename!==file.name||row.mediaType!==file.type||row.blob.size!==Number(file.size)||await globalThis.closedLoopHash.sha256Bytes(row.blob)!==file.sha256)throw new Error(`Returned file ${file.name} (${Number(file.size)} bytes, SHA-256 ${file.sha256}) is missing or changed. Select the original bytes in its named slot. This is only a file action; nothing you entered has to be supplied again.`);}
+  for(const file of safe(raw?.files).filter(item=>item.attachmentSlotId)){const row=await projectStore.getArtifact(file.artifactId);if(!row||String(row.jobId)!==String(current.job.JOB_ID)||row.filename!==file.name||row.mediaType!==file.type||row.blob.size!==Number(file.size)||await (projectStore.observedArtifactDigest?.(row)||globalThis.closedLoopHash.sha256Bytes(row.blob))!==file.sha256)throw new Error(`Returned file ${file.name} (${Number(file.size)} bytes, SHA-256 ${file.sha256}) is missing or changed. Select the original bytes in its named slot. This is only a file action; nothing you entered has to be supplied again.`);}
 }
 async function validateReturnedResponse(retry=true,rawResponseId=null){
   responseActionFailure=null;
@@ -1537,9 +1996,10 @@ async function saveRequiredContinuation(stage){const next=clone(current),continu
 function pendingProposal(){const n=current.activeStage,actions=typeof presentationActions!=='undefined'&&presentationActions,key='operatorLane:'+typeof n+':'+n,lane=actions?actions.get(key)||actions.set(key,{}).get(key):{};if(Object.hasOwn(lane,'pendingProposal'))return lane.pendingProposal;return lane.pendingProposal=safe(current.projectData.responseProposals).filter(x=>x.status==='PENDING_OPERATOR_REVIEW'&&operatorLaneMatches(x,n,{lane})).at(-1);}
 function humanAuthorityConfirmationValues(){const values={};for(const node of [...document.querySelectorAll('[data-human-authority-confirmation]'),...document.querySelectorAll('[data-human-authority-correction]')]){let value;try{value=JSON.parse(node.value);}catch{value=node.value;}if(node.dataset.humanAuthorityCorrection){let original;try{original=JSON.parse(node.dataset.humanAuthorityOriginal);}catch{continue;}if(globalThis.closedLoopHash.stableStringify(value)===globalThis.closedLoopHash.stableStringify(original))continue;}values[node.dataset.humanAuthorityConfirmation||node.dataset.humanAuthorityCorrection]=value;}return values;}
 async function showReplacementReview({impact,next,expectedProjectRevision,acceptance=null}){
- const previousReview=replacementReview;replacementReview={impact:clone(impact),next:clone(next),expectedProjectRevision,...(acceptance?{acceptance:clone(acceptance)}:{})};
+ const previousReview=replacementReview;replacementReview={impact:clone(impact),next:clone(next,globalThis.closedLoopWorkflowEngine?.copyProjectForEditing),expectedProjectRevision,...(acceptance?{acceptance:clone(acceptance)}:{})};
  try{await captureCurrentView();}catch(error){replacementReview=previousReview;throw error;}
- render();const panel=$('#replacement-confirmation');panel?.scrollIntoView({block:'start'});focusAfterAction(panel);return replacementReview;
+ render();const panel=$('#replacement-confirmation');panel?.scrollIntoView({block:'start'});focusAfterAction(panel);
+ announce('Review replacement. Choose Accept replacement or Keep current progress.');return replacementReview;
 }
 async function finishAcceptedProposal(acceptance){
  const {proposalId,rawResponseId,stage,continuationInstructionId}=acceptance;replacementReview=null;
@@ -1759,15 +2219,17 @@ function requestBackupPassword(retry,error,jobId=current.job.JOB_ID){
   if(panel){panel.open=true;const menu=panel.closest('.project-action-menu');if(menu)menu.open=true;}if(button)button.hidden=false;if(help)help.textContent=error.message;if(input){input.value='';focusAfterAction(input,{reason:'RETRY'});}announce(error.message);return true;
 }
 let projectPackageExportInFlight=null;
+// In memory only: projects whose complete export asked for a password in this tab.
+const completeExportNeedsPassword=new Set();
 async function downloadProjectPackage(kind='export',options={}){
   const jobId=options.jobId||current.job.JOB_ID,passphrase=takeBackupPassphrase(),preceding=projectPackageExportInFlight;
-  const request=(async()=>{if(preceding)await preceding.catch(()=>{});const blob=await withStorageActivity((kind==='backup'?'Creating backup · ':'Exporting project · ')+jobId,()=>projectStore.exportPackage(jobId,{passphrase})),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${jobId||'project'}${kind==='backup'?'.backup':''}${blob.type==='application/vnd.closed-loop.encrypted+json'?'.closed-loop.enc.json':'.closed-loop.json.gz'}`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);await recordMobileExport('BACKUP_EXPORTED',blob,a.download);void refreshStorageHealth();await refreshProjectStorage();announce(kind==='backup'?'complete project backup exported':'complete project package exported');render();})();
+  const request=(async()=>{if(preceding)await preceding.catch(()=>{});const blob=await withStorageActivity((kind==='backup'?'Creating backup · ':'Exporting project · ')+jobId,()=>projectStore.exportPackage(jobId,{passphrase})),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=safeDownloadName(`${jobId||'project'}${kind==='backup'?'.backup':''}${blob.type==='application/vnd.closed-loop.encrypted+json'?'.closed-loop.enc.json':'.closed-loop.json.gz'}`);a.click();if(projectStore.exportWasRecorded?.(blob)===false)noteStoreFull(null,{exportUnrecorded:true});setTimeout(()=>URL.revokeObjectURL(a.href),1000);await recordMobileExport('BACKUP_EXPORTED',blob,a.download);void refreshStorageHealth();await refreshProjectStorage();announce(kind==='backup'?'complete project backup exported':'complete project package exported');render();})();
   projectPackageExportInFlight=request;
-  try{return await request;}catch(error){if(!requestBackupPassword(()=>downloadProjectPackage(kind,{jobId}),error,jobId))throw error;}finally{if(projectPackageExportInFlight===request)projectPackageExportInFlight=null;}
+  try{return await request;}catch(error){if(error?.code==='BACKUP_PASSPHRASE_REQUIRED')completeExportNeedsPassword.add(String(jobId));if(!requestBackupPassword(()=>downloadProjectPackage(kind,{jobId}),error,jobId)&&!(passphrase&&globalThis.closedLoopProjectStore?.isStoreFullError?.(error)&&refuseProtectedExportWhenStoreFull(error)))throw error;}finally{if(projectPackageExportInFlight===request)projectPackageExportInFlight=null;}
 }
 async function exportPreDeliveryCheckpoint(){
   try{
-    const jobId=current.job.JOB_ID,revision=current.revision,blob=await projectStore.exportPackage(jobId,{passphrase:takeBackupPassphrase()}),exported=await projectStore.metaGet('lastVerifiedExport:'+jobId),packageSha256=await globalThis.closedLoopHash.sha256Bytes(blob);
+    const jobId=current.job.JOB_ID,revision=current.revision,blob=await projectStore.exportPackage(jobId,{passphrase:takeBackupPassphrase(),requireReceipt:true}),exported=await projectStore.metaGet('lastVerifiedExport:'+jobId),packageSha256=await globalThis.closedLoopHash.sha256Bytes(blob);
     if(current.job.JOB_ID!==jobId||current.revision!==revision||exported?.projectRevision!==revision||exported?.projectSha256!==current.projectSha256)throw new Error('Project changed while preparing the backup. Export the current revision again.');
     const next=clone(current),checkpoint=engine.createPreDeliveryCheckpoint(next,{packageId:'BACKUP-'+packageSha256,packageSha256,projectSha256:exported.projectSha256,projectRevision:revision,artifactManifestSha256:exported.artifactManifestSha256});
     await persistReplacement(next,{expectedProjectRevision:revision});
@@ -1849,7 +2311,7 @@ async function recordCurrentDeliveryEvidence(){
   }catch(error){reportActionFailure(error);}
 }
 // Written without indentation: the exported evidence is pasted into a size-limited manual-run input.
-function downloadJsonFile(filename,value){const blob=new Blob([JSON.stringify(value)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}
+function downloadJsonFile(filename,value){const blob=new Blob([JSON.stringify(value)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=safeDownloadName(filename);a.click();setTimeout(()=>URL.revokeObjectURL(url),0);}
 function parseMobileAcceptanceTargetControl({required=false}={}){const text=String($('#mobile-acceptance-target-json')?.value||'').trim();if(!text){if(required)throw new Error('Import a pinned mobile acceptance target before continuing.');return null;}let target;try{target=JSON.parse(text);}catch{throw new Error('Pinned mobile acceptance target must be valid JSON.');}if(!target||typeof target!=='object'||Array.isArray(target)||!target.challenge||!target.mobileAcceptanceTargetId)throw new Error('Pinned mobile acceptance target must contain challenge and mobileAcceptanceTargetId.');return target;}
 function assertMobileProbeTargetBinding(target,probe){if(!probe||probe.challenge!==target.challenge||probe.targetId!==target.mobileAcceptanceTargetId)throw new Error('Run the application-recorded capability probe for the persisted pinned target first.');for(const field of ['sourceCommit','deploymentManifestDigest','origin','basePath','testProjectId','procedureVersion','deviceModel','iosVersion','safariVersion','safariUserAgent'])if(probe[field]!==target[field])throw new Error(`Persisted mobile capability probe no longer matches the pinned target: ${field}.`);if(globalThis.closedLoopHash.sha256Value(probe.viewport)!==globalThis.closedLoopHash.sha256Value(target.viewport))throw new Error('Persisted mobile capability probe no longer matches the pinned target viewport.');return probe;}
 function sessionBoundMobileAcceptanceTarget({allowUnpersisted=false,requireProbe=false}={}){const visible=parseMobileAcceptanceTargetControl(),stored=acceptanceSession?.target||null;if(!stored){if(allowUnpersisted)return visible||parseMobileAcceptanceTargetControl({required:true});throw new Error('Run the application-recorded capability probe before continuing the mobile acceptance session.');}if(acceptanceSession?.jobId&&String(acceptanceSession.jobId)!==String(current?.job?.JOB_ID||''))throw new Error('The persisted mobile acceptance target belongs to a different project.');if(visible&&globalThis.closedLoopHash.sha256Value(visible)!==globalThis.closedLoopHash.sha256Value(stored))throw new Error('Visible mobile acceptance target does not match the persisted acceptance-session target.');if(requireProbe){assertMobileProbeTargetBinding(stored,acceptanceSession?.probe);assertMobilePreparationBinding(stored);}return stored;}
@@ -1875,6 +2337,8 @@ async function recordMobileValidation(prepared){
 }
 async function recordMobileExport(kind,blob,filename){
   if(!mobileSessionCurrent())return;
+  // The recorded name is the name the download used (downloadBlob applies the same policy).
+  filename=safeDownloadName(filename);
   const sha256=await globalThis.closedLoopHash.sha256Bytes(blob);
   acceptanceSession.exports=[...safe(acceptanceSession.exports),{kind,filename,sha256,byteSize:blob.size,projectRevision:current.revision}];
   try{await saveAcceptanceSession();}catch(error){acceptanceSession.receiptPersistenceError=String(error.message||error);}
@@ -1927,7 +2391,7 @@ async function verifyMobileBuild(target){
   return {buildIdentity:RUNTIME_BUILD_ID,resources:verified};
 }
 async function captureMobileInitialPackage(jobId,initialState){
-  const blob=await projectStore.exportPackage(jobId),bytes=new Uint8Array(await blob.arrayBuffer());
+  const blob=await projectStore.exportPackage(jobId,{requireReceipt:true}),bytes=new Uint8Array(await blob.arrayBuffer());
   const exported=await projectStore.metaGet('lastVerifiedExport:'+jobId);
   if(!initialState||exported?.projectRevision!==initialState.revision||exported?.projectSha256!==initialState.projectSha256)throw new Error('The acceptance project changed before its initial backup was captured. Preserve this project and obtain a new target.');
   if(blob.type!=='application/gzip')throw new Error('The new acceptance project must have a complete unencrypted initial backup.');
@@ -2117,7 +2581,7 @@ function setPromptExpanded(expanded){
  if(collapse)collapse.hidden=!expanded;
  if(!expanded)requestAnimationFrame(()=>{if(sequence!==focusPlacementSequence)return;prompt.parentElement?.querySelector('.prompt-toolbar')?.scrollIntoView({block:'end',inline:'nearest',behavior:'instant'});focusAfterAction(toggle,{reason:'RETURN'});});
 }
-function wire(){wireExternalCapabilityEvidence();paintPendingBackupImport();bindAction('#accept-replacement',confirmReplacement,'Accepting replacement');bindAction('#keep-current-progress',keepCurrentProgress,'Keeping current progress');document.querySelectorAll('[data-mobile-probe-export]').forEach(b=>bindAction(b,()=>exportMobileProbeMember(b.dataset.mobileProbeExport),'Exporting capability file'));document.querySelectorAll('[data-mobile-probe-file]').forEach(input=>bindFileAction(input,files=>selectMobileProbeMember(input.dataset.mobileProbeFile,files),'Verifying selected capability file'));bindAction('#next-export-prompt-file',()=>{if($('#next-export-prompt-file').dataset.operation!==selectedOperation(current.activeStage))throw new Error('The selected operation changed. Export its current stage files again.');return exportStageFiles();});document.querySelectorAll('[data-returned-slot]').forEach(input=>bindFileAction(input,files=>selectReturnedSlotFile(input.dataset.returnedSlot,files[0]),'Storing and checking returned file'));bindAction('#validate-returned-files',validateReturnedResponse);const projectActionsToggle=$('#project-actions-toggle');if(projectActionsToggle){const menu=projectActionsToggle.closest('details');projectActionsToggle.onclick=event=>{event.preventDefault();setProjectActionsOpen(!Boolean(menu?.open));};if(menu)menu.ontoggle=()=>projectActionsToggle.setAttribute('aria-expanded',String(Boolean(menu.open)));}if($('#next-freeze-candidate'))$('#next-freeze-candidate').onclick=()=>$('#freeze-candidate')?.click();bindAction('#calculate-stage18-convergence',async()=>{try{const next=clone(current);engine.recordConvergence(next);await persistReplacement(next);announce('convergence calculated');render();focusAfterAction($('#next-required-action'));}catch(error){reportActionFailure(error);}});bindAction('#calculate-stage19-confirmation',async()=>{try{const next=clone(current);engine.recordUnchangedConfirmation(next);await persistReplacement(next);announce('unchanged confirmation calculated');render();focusAfterAction($('#next-required-action'));}catch(error){reportActionFailure(error);}});bindAction('#next-reserve-run-batch',()=>reserveRunBatch());if($('#next-begin-unchanged-confirmation'))$('#next-begin-unchanged-confirmation').onclick=()=>$('#begin-unchanged-confirmation')?.click();if($('#next-freeze-baseline'))$('#next-freeze-baseline').onclick=()=>$('#freeze-baseline')?.click();bindAction('#freeze-delivery-candidate',freezeDeliveryCandidate);if($('#next-register-production-context'))$('#next-register-production-context').onclick=()=>{const input=$('#fresh-context-id');const box=input?.closest('details');if(box)box.open=true;input?.scrollIntoView({behavior:'smooth',block:'center'});input?.focus();};if($('#next-reserve-product-execution'))$('#next-reserve-product-execution').onclick=()=>$('#reserve-product-execution')?.click();document.querySelectorAll('[data-view]').forEach(b=>bindAction(b,()=>navigateWithinVersion({activeView:b.dataset.view}),'Opening view'));document.querySelectorAll('[data-stage]').forEach(b=>bindAction(b,()=>navigateWithinVersion({activeStage:Number(b.dataset.stage),activeView:'Workflow'}),'Opening stage'));if($('#stage-picker'))$('#stage-picker').onchange=e=>{const activeStage=Number(e.target.value);return runOperatorAction('Opening stage',()=>navigateWithinVersion({activeStage,activeView:'Workflow'}));};if($('#operation-picker'))$('#operation-picker').onchange=e=>{const value=e.target.value;return runOperatorAction('Opening operation',async()=>{await captureCurrentView();operationSelection[current.activeStage]=value;replacementReview=null;handoffNavigationSequence++;handoffReview=null;writeBrowserEntry(historyState.activeId,{...captureView(),drafts:{},scrollX:0,scrollY:0});render();window.scrollTo(0,0);});};if($('#run-slot-picker'))$('#run-slot-picker').onchange=e=>{const value=e.target.value;return runOperatorAction('Opening run',async()=>{await captureCurrentView();runSelection[current.activeStage]=value;replacementReview=null;handoffNavigationSequence++;handoffReview=null;writeBrowserEntry(historyState.activeId,{...captureView(),drafts:{},scrollX:0,scrollY:0});render();window.scrollTo(0,0);});};bindAction('#save-job',saveJob);if($('#delete-project-confirmation'))$('#delete-project-confirmation').oninput=syncDeleteProjectControl;bindAction('#delete-project',deleteCurrentProject);syncDeleteProjectControl();bindAction('#rename-project',renameCurrentProject);bindAction('#duplicate-project',duplicateCurrentProject);bindAction('#archive-project',archiveCurrentProject);bindAction('#backup-project',()=>downloadProjectPackage('backup').catch(error=>reportActionFailure(`Complete backup failed: ${error.message||error}`)));bindAction('#verify-stored-files',verifyStoredFilesNow);bindAction('#run-native-tests',()=>{if(schema.deferredExecutionFamily(Number(current.activeStage),selectedOperation(Number(current.activeStage))))return runNativeDeferredTest();if(!schema.NATIVE_PRODUCT_RESULT_CONTRACTS[Number(current.activeStage)]){announce('native execution blocked for this stage');reportActionFailure('This stage has no registered application-native product operation.');return;}return runNativeProductTests(Number(current.activeStage));});bindAction('#calculate-stage27-release',async()=>{try{if(Number(current.activeStage)!==27)throw new Error('Release calculation belongs only to Stage 27.');const next=clone(current);engine.recordReleaseDetermination(next);await persistReplacement(next);announce('release determination calculated');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('release calculation blocked');reportActionFailure(error);}});bindAction('#build-evidence-chains',async()=>{try{if(Number(current.activeStage)!==29)throw new Error('Evidence-chain construction is available only at Stage 29.');const next=clone(current);engine.calculateEvidenceChains(next);await persistReplacement(next);announce('evidence chains calculated');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('evidence-chain construction blocked');reportActionFailure(error);}});bindAction('#export-pre-delivery-checkpoint',exportPreDeliveryCheckpoint,'Preparing and exporting pre-delivery backup');bindAction('#calculate-stage30-terminal',calculateStage30Terminal);bindAction('#start-mobile-acceptance-project',startMobileAcceptanceProject,'Creating pinned acceptance project');bindFileAction('#mobile-export-check',verifyMobileExportedFile,'Comparing exported file bytes');bindAction('#run-mobile-capability-probe',runMobileCapabilityProbe);bindAction('#record-mobile-acceptance-receipt',recordMobileAcceptanceReceipt);bindAction('#record-mobile-acceptance-measurements',recordMobileAcceptanceMeasurements);bindAction('#copy-mobile-device-facts',copyMobileDeviceFacts,'Copying device facts',{capture:startMobileDeviceFactsCopy});paintMobileDeviceFacts();if($('#mobile-acceptance-target-json'))$('#mobile-acceptance-target-json').oninput=paintMobileDeviceFacts;bindAction('#export-mobile-acceptance-evidence',exportMobileAcceptanceEvidence);bindAction('#export-authorized-artifacts',exportAuthorizedArtifacts);bindAction('#record-delivery-evidence',recordCurrentDeliveryEvidence);bindAction('#record-human-inspection',async()=>{try{const action=currentNextAction(),observation=$('#human-inspection-observation')?.value.trim()||'',evidenceDescription=$('#human-inspection-evidence')?.value.trim()||'';if(action.actionType!=='HUMAN_INSPECTION'||!action.testId)throw new Error('No current human-inspection test is selected.');if(!observation){announce('human inspection observation required');focusAfterAction($('#human-inspection-observation'));return;}const next=clone(current);engine.recordHumanInspectionEvidence(next,{testId:action.testId,observation,evidenceDescription,operatorLabel:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});await persistReplacement(next);announce('human inspection observation recorded');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('human inspection evidence rejected');reportActionFailure(error);}});bindAction('#capture-delivery-intent',async()=>{try{const action=currentNextAction();if(action.actionType!=='CAPTURE_DELIVERY_INTENT')throw new Error('No current delivery-intent capture action is available.');const candidate=engine.currentDeliveryCandidate(current),release=engine.recordsForCurrentScope(current,'releaseRecords').at(-1),identities=engine.recordsForCurrentScope(current,'artifactIdentities'),value={authorized:true,deliveryCandidateSetId:engine.recordId(candidate,'deliveryCandidateSets'),releaseId:engine.recordId(release,'releaseRecords'),artifactIds:identities.map(record=>String(engine.recordValue(record,'ARTIFACT_ID'))).sort(),authorizedFilenames:Object.fromEntries(identities.map(record=>[String(engine.recordValue(record,'ARTIFACT_ID')),String(engine.recordValue(record,'RELEASE_FILENAME'))])),recipientOrClass:$('#delivery-intent-recipient')?.value.trim()||'',destination:$('#delivery-intent-destination')?.value.trim()||'',transferPurpose:$('#delivery-intent-purpose')?.value.trim()||'',transferChannel:$('#delivery-intent-channel')?.value.trim()||'',disclosureClassification:$('#delivery-intent-disclosure')?.value.trim()||'',disclosureAuthorization:true,validityCondition:$('#delivery-intent-validity')?.value.trim()||'',permittedTransferCount:Number($('#delivery-intent-count')?.value||0)};const next=clone(current);engine.captureDeliveryIntent(next,{value,operatorLabel:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});await persistReplacement(next);announce('delivery intent captured');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('delivery intent rejected');reportActionFailure(error);}});bindAction('#download-execution-package',downloadExecutionPackage);document.querySelectorAll('[data-restore-project]').forEach(b=>bindAction(b,()=>restoreArchivedProject(b.dataset.restoreProject)));if($('#clear-response'))$('#clear-response').onclick=clearUnsavedResponse;bindAction('#discard-pending-attempt',discardCurrentAttempt);bindAction('#prepare-replacement-attempt',prepareReplacementAttempt);document.querySelectorAll('[data-jump-provenance]').forEach(b=>b.onclick=()=>{const node=$('#provenance-navigation');if(node?.tagName==='DETAILS')node.open=true;node?.scrollIntoView({behavior:'smooth',block:'start'});node?.focus();});document.querySelectorAll('[data-download-artifact]').forEach(b=>bindAction(b,()=>downloadCanonicalArtifact(b.dataset.downloadArtifact),'Verifying and retrieving artifact'));bindAction('#save-human-stage',saveHumanStageFields);bindAction('#save-human-answers',saveHumanAnswers);bindAction('#confirm-stage-one',confirmStageOne);bindAction('#save-prompt',async()=>{try{await savePromptRecord(current.activeStage);announce('instruction saved');render();}catch(error){reportActionFailure(error);}});if($('#toggle-prompt'))$('#toggle-prompt').onclick=()=>setPromptExpanded(!$('#generated-prompt')?.classList.contains('expanded'));if($('#collapse-prompt'))$('#collapse-prompt').onclick=()=>setPromptExpanded(false);bindAction('#withdraw-stage-input',withdrawCurrentStageInput,'Saving current input correction');bindAction('#open-input-correction',()=>{const panel=$('#stage-input-correction');if(panel)panel.open=true;focusAfterAction($('#withdraw-input-artifact'),{reason:'CORRECTION'});});bindAction('#copy-prompt',copyAuthorizedPrompt);bindAction('#review-handoff',()=>promptExport(()=>{},'review'));bindAction('#authorize-handoff',()=>recordCurrentHandoffAuthorization(true),'Saving sharing authorization',{retainsView:true});bindAction('#revoke-handoff',()=>recordCurrentHandoffAuthorization(false),'Revoking sharing authorization',{retainsView:true});bindAction('#continue-handoff',()=>{if(!handoffReviewMatchesSelection())throw new Error('Review the current operation first.');return resumeHandoff(handoffReview.actionKey);});bindAction('#close-handoff-review',async()=>{handoffReview=null;await captureCurrentView();render();focusAfterAction($('#next-required-action'),{reason:'RETURN'});});bindFileAction('#response-json-file',files=>saveFileSelection('response',files),'Saving selected response file');bindAction('#process-response-file',async()=>prepareStageResponseFile((await readFileSelection('response'))[0]||responseFileSelection[current.activeStage]||$('#response-json-file')?.files?.[0]||null));if($('#stage-output'))$('#stage-output').oninput=()=>{const report=$('#validation-report');if(!report||!report.classList.contains('danger'))return;report.classList.remove('danger');report.classList.add('warn');releaseDetailChildren(report);report.innerHTML='<strong>Fallback replacement not evaluated.</strong><br>The diagnostic fallback text changed after the last rejection. Materialize and validate it to evaluate the replacement. The prior rejection remains preserved in the audit record.';announce('fallback replacement not evaluated');};bindAction('#materialize-response-fallback',prepareStageResponseFallback);bindAction('#accept-proposal',acceptPendingProposal);bindAction('#reject-proposal',()=>rejectPendingProposal(false));bindAction('#prepare-semantic-author-correction',async()=>{
+function wire(){wireExternalCapabilityEvidence();paintPendingBackupImport();bindAction('#accept-replacement',confirmReplacement,'Accepting replacement');bindAction('#keep-current-progress',keepCurrentProgress,'Keeping current progress');document.querySelectorAll('[data-mobile-probe-export]').forEach(b=>bindAction(b,()=>exportMobileProbeMember(b.dataset.mobileProbeExport),'Exporting capability file'));document.querySelectorAll('[data-mobile-probe-file]').forEach(input=>bindFileAction(input,files=>selectMobileProbeMember(input.dataset.mobileProbeFile,files),'Verifying selected capability file'));bindAction('#next-export-prompt-file',()=>{if($('#next-export-prompt-file').dataset.operation!==selectedOperation(current.activeStage))throw new Error('The selected operation changed. Export its current stage files again.');return exportStageFiles();});document.querySelectorAll('[data-returned-slot]').forEach(input=>bindFileAction(input,files=>selectReturnedSlotFile(input.dataset.returnedSlot,files[0]),'Storing and checking returned file'));bindAction('#validate-returned-files',validateReturnedResponse);const projectActionsToggle=$('#project-actions-toggle');if(projectActionsToggle){const menu=projectActionsToggle.closest('details');projectActionsToggle.onclick=event=>{event.preventDefault();setProjectActionsOpen(!Boolean(menu?.open));};if(menu)menu.ontoggle=()=>projectActionsToggle.setAttribute('aria-expanded',String(Boolean(menu.open)));}if($('#next-freeze-candidate'))$('#next-freeze-candidate').onclick=()=>$('#freeze-candidate')?.click();bindAction('#calculate-stage18-convergence',async()=>{try{const next=clone(current);engine.recordConvergence(next);await persistReplacement(next);announce('convergence calculated');render();focusAfterAction($('#next-required-action'));}catch(error){reportActionFailure(error);}});bindAction('#calculate-stage19-confirmation',async()=>{try{const next=clone(current);engine.recordUnchangedConfirmation(next);await persistReplacement(next);announce('unchanged confirmation calculated');render();focusAfterAction($('#next-required-action'));}catch(error){reportActionFailure(error);}});bindAction('#next-reserve-run-batch',()=>reserveRunBatch());if($('#next-begin-unchanged-confirmation'))$('#next-begin-unchanged-confirmation').onclick=()=>$('#begin-unchanged-confirmation')?.click();if($('#next-freeze-baseline'))$('#next-freeze-baseline').onclick=()=>$('#freeze-baseline')?.click();bindAction('#freeze-delivery-candidate',freezeDeliveryCandidate);if($('#next-register-production-context'))$('#next-register-production-context').onclick=()=>{const input=$('#fresh-context-id');const box=input?.closest('details');if(box)box.open=true;input?.scrollIntoView({behavior:'smooth',block:'center'});input?.focus();};if($('#next-reserve-product-execution'))$('#next-reserve-product-execution').onclick=()=>$('#reserve-product-execution')?.click();document.querySelectorAll('[data-view]').forEach(b=>bindAction(b,()=>navigateWithinVersion({activeView:b.dataset.view}),'Opening view',{lookOnly:true}));document.querySelectorAll('[data-stage]').forEach(b=>bindAction(b,()=>navigateWithinVersion({activeStage:Number(b.dataset.stage),activeView:'Workflow'}),'Opening stage',{lookOnly:true}));if($('#stage-picker'))$('#stage-picker').onchange=e=>{const activeStage=Number(e.target.value);e.target.value=String(current.activeStage);return runOperatorAction('Opening stage',()=>navigateWithinVersion({activeStage,activeView:'Workflow'}),{lookOnly:true});};if($('#operation-picker'))$('#operation-picker').onchange=e=>{const value=e.target.value;return runOperatorAction('Opening operation',async()=>{await captureCurrentView();operationSelection[current.activeStage]=value;replacementReview=null;handoffNavigationSequence++;handoffReview=null;writeBrowserEntry(historyState.activeId,{...captureView(),drafts:{},scrollX:0,scrollY:0});render();window.scrollTo(0,0);});};if($('#run-slot-picker'))$('#run-slot-picker').onchange=e=>{const value=e.target.value;return runOperatorAction('Opening run',async()=>{await captureCurrentView();runSelection[current.activeStage]=value;replacementReview=null;handoffNavigationSequence++;handoffReview=null;writeBrowserEntry(historyState.activeId,{...captureView(),drafts:{},scrollX:0,scrollY:0});render();window.scrollTo(0,0);});};bindAction('#save-job',saveJob);if($('#delete-project-confirmation'))$('#delete-project-confirmation').oninput=syncDeleteProjectControl;bindAction('#delete-project',deleteCurrentProject);syncDeleteProjectControl();bindAction('#rename-project',renameCurrentProject);bindAction('#duplicate-project',duplicateCurrentProject);bindAction('#archive-project',archiveCurrentProject);bindAction('#backup-project',()=>downloadProjectPackage('backup').catch(error=>reportActionFailure(`Complete backup failed: ${error.message||error}`)),undefined,{lookOnly:true});bindAction('#verify-stored-files',verifyStoredFilesNow);bindAction('#run-native-tests',()=>{if(schema.deferredExecutionFamily(Number(current.activeStage),selectedOperation(Number(current.activeStage))))return runNativeDeferredTest();if(!schema.NATIVE_PRODUCT_RESULT_CONTRACTS[Number(current.activeStage)]){announce('native execution blocked for this stage');reportActionFailure('This stage has no registered application-native product operation.');return;}return runNativeProductTests(Number(current.activeStage));});bindAction('#calculate-stage27-release',async()=>{try{if(Number(current.activeStage)!==27)throw new Error('Release calculation belongs only to Stage 27.');const next=clone(current);engine.recordReleaseDetermination(next);await persistReplacement(next);announce('release determination calculated');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('release calculation blocked');reportActionFailure(error);}});bindAction('#build-evidence-chains',async()=>{try{if(Number(current.activeStage)!==29)throw new Error('Evidence-chain construction is available only at Stage 29.');const next=clone(current);engine.calculateEvidenceChains(next);await persistReplacement(next);announce('evidence chains calculated');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('evidence-chain construction blocked');reportActionFailure(error);}});bindAction('#export-pre-delivery-checkpoint',exportPreDeliveryCheckpoint,'Preparing and exporting pre-delivery backup');bindAction('#calculate-stage30-terminal',calculateStage30Terminal);bindAction('#start-mobile-acceptance-project',startMobileAcceptanceProject,'Creating pinned acceptance project');bindFileAction('#mobile-export-check',verifyMobileExportedFile,'Comparing exported file bytes');bindAction('#run-mobile-capability-probe',runMobileCapabilityProbe);bindAction('#record-mobile-acceptance-receipt',recordMobileAcceptanceReceipt);bindAction('#record-mobile-acceptance-measurements',recordMobileAcceptanceMeasurements);bindAction('#copy-mobile-device-facts',copyMobileDeviceFacts,'Copying device facts',{capture:startMobileDeviceFactsCopy});paintMobileDeviceFacts();if($('#mobile-acceptance-target-json'))$('#mobile-acceptance-target-json').oninput=paintMobileDeviceFacts;bindAction('#export-mobile-acceptance-evidence',exportMobileAcceptanceEvidence);bindAction('#export-authorized-artifacts',exportAuthorizedArtifacts);bindAction('#record-delivery-evidence',recordCurrentDeliveryEvidence);bindAction('#record-human-inspection',async()=>{try{const action=currentNextAction(),observation=$('#human-inspection-observation')?.value.trim()||'',evidenceDescription=$('#human-inspection-evidence')?.value.trim()||'';if(action.actionType!=='HUMAN_INSPECTION'||!action.testId)throw new Error('No current human-inspection test is selected.');if(!observation){announce('human inspection observation required');focusAfterAction($('#human-inspection-observation'));return;}const next=clone(current);engine.recordHumanInspectionEvidence(next,{testId:action.testId,observation,evidenceDescription,operatorLabel:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});await persistReplacement(next);announce('human inspection observation recorded');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('human inspection evidence rejected');reportActionFailure(error);}});bindAction('#capture-delivery-intent',async()=>{try{const action=currentNextAction();if(action.actionType!=='CAPTURE_DELIVERY_INTENT')throw new Error('No current delivery-intent capture action is available.');const candidate=engine.currentDeliveryCandidate(current),release=engine.recordsForCurrentScope(current,'releaseRecords').at(-1),identities=engine.recordsForCurrentScope(current,'artifactIdentities'),value={authorized:true,deliveryCandidateSetId:engine.recordId(candidate,'deliveryCandidateSets'),releaseId:engine.recordId(release,'releaseRecords'),artifactIds:identities.map(record=>String(engine.recordValue(record,'ARTIFACT_ID'))).sort(),authorizedFilenames:Object.fromEntries(identities.map(record=>[String(engine.recordValue(record,'ARTIFACT_ID')),String(engine.recordValue(record,'RELEASE_FILENAME'))])),recipientOrClass:$('#delivery-intent-recipient')?.value.trim()||'',destination:$('#delivery-intent-destination')?.value.trim()||'',transferPurpose:$('#delivery-intent-purpose')?.value.trim()||'',transferChannel:$('#delivery-intent-channel')?.value.trim()||'',disclosureClassification:$('#delivery-intent-disclosure')?.value.trim()||'',disclosureAuthorization:true,validityCondition:$('#delivery-intent-validity')?.value.trim()||'',permittedTransferCount:Number($('#delivery-intent-count')?.value||0)};const next=clone(current);engine.captureDeliveryIntent(next,{value,operatorLabel:$('#operator-label')?.value.trim()||'HUMAN_OPERATOR'});await persistReplacement(next);announce('delivery intent captured');render();requestAnimationFrame(()=>focusAfterAction($('#next-required-action')));}catch(error){announce('delivery intent rejected');reportActionFailure(error);}});bindAction('#download-execution-package',downloadExecutionPackage);document.querySelectorAll('[data-restore-project]').forEach(b=>bindAction(b,()=>restoreArchivedProject(b.dataset.restoreProject)));if($('#clear-response'))$('#clear-response').onclick=clearUnsavedResponse;bindAction('#discard-pending-attempt',discardCurrentAttempt);bindAction('#prepare-replacement-attempt',prepareReplacementAttempt);document.querySelectorAll('[data-jump-provenance]').forEach(b=>b.onclick=()=>{const node=$('#provenance-navigation');if(node?.tagName==='DETAILS')node.open=true;node?.scrollIntoView({behavior:'smooth',block:'start'});node?.focus();});document.querySelectorAll('[data-download-artifact]').forEach(b=>bindAction(b,()=>downloadCanonicalArtifact(b.dataset.downloadArtifact),'Verifying and retrieving artifact',{lookOnly:true}));document.querySelectorAll('[data-preview-artifact]').forEach(bindPreviewControl);bindAction('#save-human-stage',saveHumanStageFields);bindAction('#save-human-answers',saveHumanAnswers);bindAction('#confirm-stage-one',confirmStageOne);bindAction('#save-prompt',async()=>{try{await savePromptRecord(current.activeStage);announce('instruction saved');render();}catch(error){reportActionFailure(error);}});if($('#toggle-prompt'))$('#toggle-prompt').onclick=()=>setPromptExpanded(!$('#generated-prompt')?.classList.contains('expanded'));if($('#collapse-prompt'))$('#collapse-prompt').onclick=()=>setPromptExpanded(false);bindAction('#withdraw-stage-input',withdrawCurrentStageInput,'Saving current input correction');bindAction('#open-input-correction',()=>{const panel=$('#stage-input-correction');if(panel)panel.open=true;focusAfterAction($('#withdraw-input-artifact'),{reason:'CORRECTION'});});bindAction('#copy-prompt',copyAuthorizedPrompt);bindAction('#review-handoff',()=>promptExport(()=>{},'review'));bindAction('#authorize-handoff',()=>recordCurrentHandoffAuthorization(true),'Saving sharing authorization',{retainsView:true});bindAction('#revoke-handoff',()=>recordCurrentHandoffAuthorization(false),'Revoking sharing authorization',{retainsView:true});bindAction('#continue-handoff',()=>{if(!handoffReviewMatchesSelection())throw new Error('Review the current operation first.');return resumeHandoff(handoffReview.actionKey);});bindAction('#close-handoff-review',async()=>{handoffReview=null;await captureCurrentView();render();focusAfterAction($('#next-required-action'),{reason:'RETURN'});});bindFileAction('#response-json-file',files=>saveFileSelection('response',files),'Saving selected response file');bindAction('#process-response-file',async()=>prepareStageResponseFile((await readFileSelection('response'))[0]||responseFileSelection[current.activeStage]||$('#response-json-file')?.files?.[0]||null));if($('#stage-output'))$('#stage-output').oninput=()=>{const report=$('#validation-report');if(!report||!report.classList.contains('danger'))return;report.classList.remove('danger');report.classList.add('warn');releaseDetailChildren(report);report.innerHTML='<strong>Fallback replacement not evaluated.</strong><br>The diagnostic fallback text changed after the last rejection. Materialize and validate it to evaluate the replacement. The prior rejection remains preserved in the audit record.';announce('fallback replacement not evaluated');};bindAction('#materialize-response-fallback',prepareStageResponseFallback);bindAction('#accept-proposal',acceptPendingProposal);bindAction('#reject-proposal',()=>rejectPendingProposal(false));bindAction('#prepare-semantic-author-correction',async()=>{
  const revision=Number(current.revision||0),next=clone(current),reviewStage=current.activeStage;
  const created=globalThis.closedLoopPromptEngine.prepareSemanticAuthorCorrection(next,reviewStage,{owningTabInstance:TAB_INSTANCE_ID});
  next.activeStage=created.prompt.stage;await persistReplacement(next,{expectedProjectRevision:revision});selectStageContinuation(created.prompt);
@@ -2150,11 +2614,11 @@ async function retainedProjectForBuild(){
   const test=importSeed(await readApplicationResource(`TEST_PROJECT.json?retained=${Date.now()}`,'json','Loading the retained verification project'));
   await projectStore.metaPut('retainedBundleIdentity',{buildIdentity,jobId:test.job.JOB_ID,retainedSpecRevision:test.retainedSpecRevision||null});return test;
 }
-async function load(){core=globalThis.closedLoopCore;schema=globalThis.closedLoopWorkflowSchema;engine=globalThis.closedLoopWorkflowEngine;ingestion=globalThis.closedLoopResponseIngestion;projectStore=globalThis.closedLoopProjectStore;if(!core||!schema||!engine||!ingestion||!projectStore)throw new Error('Closed-loop runtime modules did not load.');await projectStore.ready;await projectStore.beginHistorySession(APPLICATION_SESSION_ID);projectUi=await projectStore.metaGet('projectUi')||{};const savedSelectedProjectId=await projectStore.metaGet('selectedProject');projects=await projectStore.listProjectSummaries();let needsPersist=false,retainedSnapshot=null;if(!(await projectStore.metaGet('retainedProjectSuppressed')))try{let test=await retainedProjectForBuild(),i=projects.findIndex(p=>p.isRetainedTestProject||p.job.JOB_ID===test.job.JOB_ID);if(i>=0){const stored=projects[i];retainedSnapshot=stored;projects.splice(i,1);if(stored.retainedSpecRevision&&stored.retainedSpecRevision===test.retainedSpecRevision)test=stored;else needsPersist=true;}else needsPersist=true;projects.unshift(test);}catch(error){console.error('Bundled retained project could not load',error);}if(!projects.length){projects=[await projectStore.createProject()];needsPersist=false;}const startupUrl=new URL(location.href),linkedProjectId=!history.state?.closedLoopHistory&&!startupUrl.searchParams.get('version')?startupUrl.searchParams.get('project'):null,linkedProject=projects.find(p=>p.job?.JOB_ID===linkedProjectId);current=linkedProject||projects.find(p=>p.job?.JOB_ID===savedSelectedProjectId&&!projectIsArchived(p))||projects.find(p=>!projectIsArchived(p))||projects[0];current=await materializeProject(current,{startup:true});const initiallyActivatedProject=current;await loadAcceptanceSession({fromReload:true});if(needsPersist){const selectedId=current.job.JOB_ID;try{const retained=projects.find(project=>project.isRetainedTestProject);if(retained){const saved=await projectStore.writeProject(retained,{expectedProjectRevision:Number(retainedSnapshot?.revision||0),incrementRevision:Boolean(retainedSnapshot),createOnly:!retainedSnapshot});projects=projects.map(project=>project===retained?saved:project);}else if(projects.length===1){const only=projects[0],saved=await projectStore.writeProject(only,{expectedProjectRevision:0,incrementRevision:false,createOnly:true});projects=[saved];}}catch(error){console.error('Startup support-project persistence failed; continuing without rewriting user projects.',error);if(['STALE_PROJECT_REVISION','PROJECT_ALREADY_EXISTS'].includes(error?.code)){const retained=projects.find(project=>project.isRetainedTestProject),latest=await projectStore.readProject(retained?.job.JOB_ID||selectedId);if(latest)projects=projects.map(project=>project.job.JOB_ID===latest.job.JOB_ID?latest:project);}}current=projects.find(project=>project.job?.JOB_ID===selectedId)||projects.find(project=>!projectIsArchived(project))||projects[0];if(current)try{await projectStore.metaPut('selectedProject',current.job.JOB_ID);}catch(error){console.error('Selected-project metadata could not be persisted during startup.',error);}}if(current!==initiallyActivatedProject)current=await materializeProject(current,{startup:true});unloadInactiveProjects();await refreshProjectStorage();await initializeHistoryNavigation();void refreshStorageHealth();}
+async function load(){core=globalThis.closedLoopCore;schema=globalThis.closedLoopWorkflowSchema;engine=globalThis.closedLoopWorkflowEngine;ingestion=globalThis.closedLoopResponseIngestion;projectStore=globalThis.closedLoopProjectStore;if(!core||!schema||!engine||!ingestion||!projectStore)throw new Error('Closed-loop runtime modules did not load.');await projectStore.ready;let sessionCheckpoints=null,sessionWriteRefused=false;try{sessionCheckpoints=await projectStore.beginHistorySession(APPLICATION_SESSION_ID);}catch(error){keepLookingWhenStoreFull(error,'Saving session history');sessionWriteRefused=true;}projectUi=await projectStore.metaGet('projectUi')||{};const savedSelectedProjectId=await projectStore.metaGet('selectedProject');projects=await projectStore.listProjectSummaries();let needsPersist=false,retainedSnapshot=null;if(!(await projectStore.metaGet('retainedProjectSuppressed')))try{let test=await retainedProjectForBuild(),i=projects.findIndex(p=>p.isRetainedTestProject||p.job.JOB_ID===test.job.JOB_ID);if(i>=0){const stored=projects[i];retainedSnapshot=stored;projects.splice(i,1);if(stored.retainedSpecRevision&&stored.retainedSpecRevision===test.retainedSpecRevision)test=stored;else needsPersist=true;}else needsPersist=true;projects.unshift(test);}catch(error){console.error('Bundled retained project could not load',error);}if(!projects.length){projects=[await projectStore.createProject()];needsPersist=false;}const startupUrl=new URL(location.href),linkedProjectId=!history.state?.closedLoopHistory&&!startupUrl.searchParams.get('version')?startupUrl.searchParams.get('project'):null,linkedProject=projects.find(p=>p.job?.JOB_ID===linkedProjectId);current=linkedProject||projects.find(p=>p.job?.JOB_ID===savedSelectedProjectId&&!projectIsArchived(p))||projects.find(p=>!projectIsArchived(p))||projects[0];current=await materializeProject(current,{startup:true});const initiallyActivatedProject=current;await loadAcceptanceSession({fromReload:true});if(needsPersist){const selectedId=current.job.JOB_ID;try{const retained=projects.find(project=>project.isRetainedTestProject);if(retained){const saved=await projectStore.writeProject(retained,{expectedProjectRevision:Number(retainedSnapshot?.revision||0),incrementRevision:Boolean(retainedSnapshot),createOnly:!retainedSnapshot});projects=projects.map(project=>project===retained?saved:project);}else if(projects.length===1){const only=projects[0],saved=await projectStore.writeProject(only,{expectedProjectRevision:0,incrementRevision:false,createOnly:true});projects=[saved];}}catch(error){console.error('Startup support-project persistence failed; continuing without rewriting user projects.',error);if(['STALE_PROJECT_REVISION','PROJECT_ALREADY_EXISTS'].includes(error?.code)){const retained=projects.find(project=>project.isRetainedTestProject),latest=await projectStore.readProject(retained?.job.JOB_ID||selectedId);if(latest)projects=projects.map(project=>project.job.JOB_ID===latest.job.JOB_ID?latest:project);}}current=projects.find(project=>project.job?.JOB_ID===selectedId)||projects.find(project=>!projectIsArchived(project))||projects[0];if(current)try{await projectStore.metaPut('selectedProject',current.job.JOB_ID);}catch(error){console.error('Selected-project metadata could not be persisted during startup.',error);}}if(current!==initiallyActivatedProject)current=await materializeProject(current,{startup:true});unloadInactiveProjects();await refreshProjectStorage();await initializeHistoryNavigation(sessionCheckpoints,sessionWriteRefused);void refreshStorageHealth();}
 
-$('#project-picker').onchange=e=>{const selected=projects[Number(e.target.value)];return runOperatorAction('Opening project',()=>selectProject(selected));};bindAction('#new-project',addNew,'Creating project');bindAction('#export-project',()=>downloadProjectPackage('export'),'Exporting complete project');bindAction('#header-backup-project',()=>downloadProjectPackage('backup'),'Creating complete backup');$('#import-project').onclick=()=>$('#import-file').click();bindFileAction('#import-file',async files=>{const file=files[0],mobileSelected=await mobileBackupSelection(file);await importProjectPackageFile(file,{mobileSelected});},'Importing and verifying project package');
+$('#project-picker').onchange=e=>{const selected=projects[Number(e.target.value)];return runOperatorAction('Opening project',()=>selectProject(selected));};bindAction('#new-project',addNew,'Creating project');bindAction('#export-project',()=>downloadProjectPackage('export'),'Exporting complete project',{lookOnly:true});bindAction('#header-backup-project',()=>downloadProjectPackage('backup'),'Creating complete backup',{lookOnly:true});$('#import-project').onclick=()=>$('#import-file').click();bindFileAction('#import-file',async files=>{const file=files[0],mobileSelected=await mobileBackupSelection(file);await importProjectPackageFile(file,{mobileSelected});},'Importing and verifying project package');
 bindAction('#resume-backup-import',resumePendingBackupImport,'Restoring selected backup');
-bindAction('#backup-password-continue',()=>{const action=pendingBackupAction;pendingBackupAction=null;const button=$('#backup-password-continue');if(button)button.hidden=true;return action?.();},'Unlocking backup');
+bindAction('#backup-password-continue',()=>{const action=pendingBackupAction;pendingBackupAction=null;const button=$('#backup-password-continue');if(button)button.hidden=true;return action?.();},'Unlocking backup',{lookOnly:true});
 
 globalThis.closedLoopAppReady=false;globalThis.closedLoopAppError=null;
 globalThis.closedLoopStartupGuard?.runtimeLoaded();
@@ -2174,6 +2638,8 @@ const startClosedLoopApp=()=>{
   if(startupTerminal||globalThis.closedLoopStartupGuard?.expired)return Promise.resolve(false);
   clearTimeout(startupCoreTimer);
   const startedAt=operationClock(),startup=$('#app-startup-status'),app=$('#app');
+  // Secure contexts (54 S7): an insecure page still starts, with a plain notice beside the work.
+  if(globalThis.isSecureContext===false){const insecure=$('#insecure-context-notice');if(insecure)insecure.hidden=false;}
   if(startup)startup.hidden=false;app?.setAttribute('aria-busy','true');app?.setAttribute('inert','');
   startupPromise=(async()=>{
     try{await load();if(startupTerminal)return false;startupTerminal=true;globalThis.closedLoopAppReady=true;recordOperationLatency('startup','Loading project',startedAt,'COMPLETED');globalThis.closedLoopStartupGuard?.complete();if(startup)startup.hidden=true;app?.removeAttribute('inert');app?.removeAttribute('aria-busy');return true;}

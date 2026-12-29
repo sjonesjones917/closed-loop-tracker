@@ -1,15 +1,31 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {projectStoreRuntime} from './test-project-store-runtime.mjs';
-const probe=process.argv.includes('--small-bound'),{store,core,engine,copy}=projectStoreRuntime(probe?{fault:{id:'SMALL-RETENTION-BOUND',file:'project-store.js',before:'maxCheckpoints:2048',after:'maxCheckpoints:4'}}:{}),cases=[];
-let p=core.createBlankState('RETENTION-BOUNDARY');engine.ensureShape(p);engine.recalculate(p);p=await store.writeProject(p,{expectedProjectRevision:0});await store.beginHistorySession('RETENTION-SESSION');const start=(await store.historyList(p.job.JOB_ID)).sessions['RETENTION-SESSION'].checkpointId;
+const probe=process.argv.includes('--small-bound'),boundary=probe?4:2048;
+const production=fs.readFileSync('project-store.js','utf8');
+const options=probe?{sourceOverrides:{'project-store.js':production.replace('const HISTORY_ENTRIES_PER_PAGE=64;','const HISTORY_ENTRIES_PER_PAGE=2;')}}:{};
+const {store,core,engine,copy}=projectStoreRuntime(options),cases=[];
+let p=core.createBlankState('RETENTION-BOUNDARY');engine.ensureShape(p);engine.recalculate(p);p=await store.writeProject(p,{expectedProjectRevision:0});
+await store.beginHistorySession('RETENTION-SESSION');
 let history=await store.historyList(p.job.JOB_ID);
-for(let index=history.entries.length;index<store.HISTORY_LIMITS.maxCheckpoints;index++)await store.saveCheckpoint(p.job.JOB_ID,{expectedProjectRevision:p.revision,view:copy({activeView:'Workflow',activeStage:core.STAGES[index%core.STAGES.length].number,drafts:{'#stage-output':{value:'Unaccepted draft '+index}}})});
-history=await store.historyList(p.job.JOB_ID);assert.equal(history.entries.length,store.HISTORY_LIMITS.maxCheckpoints);const before=copy(history);
-await assert.rejects(store.saveCheckpoint(p.job.JOB_ID,{expectedProjectRevision:p.revision,view:copy({activeStage:1,activeView:'Workflow',drafts:{'#stage-output':{value:'Beyond the retained limit'}}})}),error=>error.code==='HISTORY_LIMIT_REACHED');assert.deepEqual(await store.historyList(p.job.JOB_ID),before);assert.deepEqual(await store.readProject(p.job.JOB_ID),p);cases.push({name:'Configured checkpoint limit blocks the next save without discarding any retained point',result:'PASS',checkpoints:history.entries.length});
-p=(await store.restoreCheckpoint(p.job.JOB_ID,start,{expectedProjectRevision:p.revision})).project;assert.equal(p.projectData.acceptedChanges.length,0);cases.push({name:'Session start remains restorable with the complete configured history',result:'PASS'});
-const exported=await store.exportPackage(p.job.JOB_ID),fresh=projectStoreRuntime(probe?{fault:{id:'SMALL-RETENTION-BOUND',file:'project-store.js',before:'maxCheckpoints:2048',after:'maxCheckpoints:4'}}:{});let imported;try{imported=await fresh.store.importPackage(exported);}catch(error){assert.fail('RETENTION_IMPORT_ORACLE: a full retained backup cannot restore: '+error.code);}
-const retained=await fresh.store.historyList(p.job.JOB_ID);assert.equal(retained.entries.length,history.entries.length);assert.equal(retained.sessions['RETENTION-SESSION'].checkpointId,start);assert.deepEqual(copy(imported.projectData),p.projectData);assert.equal((await fresh.store.restoreCheckpoint(p.job.JOB_ID,start,{expectedProjectRevision:imported.revision})).project.job.JOB_ID,p.job.JOB_ID);cases.push({name:'Backup at the checkpoint limit restores every promised entry and its session start',result:'PASS'});
+const start=history.sessions['RETENTION-SESSION'].checkpointId;
+for(let index=history.entries.length;index<=boundary;index++){
+ const view=copy({activeView:'Workflow',activeStage:core.STAGES[index%core.STAGES.length].number,drafts:{'#stage-output':{value:'Unaccepted draft '+index}}});
+ await store.saveCheckpoint(p.job.JOB_ID,{expectedProjectRevision:p.revision,view});
+}
+history=await store.historyList(p.job.JOB_ID);assert.equal(history.entries.length,boundary+1);
+assert.equal((await store.readHistoryPage(p.job.JOB_ID)).readCost,'PAGED_HISTORY_ENTRIES');
+assert.deepEqual(await store.readProject(p.job.JOB_ID),p);
+cases.push({name:'Saving continues past the tested checkpoint boundary with every retained version present',result:'PASS',checkpoints:history.entries.length});
+p=(await store.restoreCheckpoint(p.job.JOB_ID,start,{expectedProjectRevision:p.revision})).project;
+assert.equal(p.projectData.acceptedChanges.length,0);
+cases.push({name:'The initial session remains restorable across History pages',result:'PASS'});
+const exported=await store.exportPackage(p.job.JOB_ID),fresh=projectStoreRuntime(options),imported=await fresh.store.importPackage(exported);
+const retained=await fresh.store.historyList(p.job.JOB_ID);
+assert.deepEqual(copy(retained.entries.map(row=>row.id)),copy(history.entries.map(row=>row.id)));
+assert.equal(retained.sessions['RETENTION-SESSION'].checkpointId,start);assert.deepEqual(copy(imported.projectData),p.projectData);
+assert.equal((await fresh.store.restoreCheckpoint(p.job.JOB_ID,start,{expectedProjectRevision:imported.revision})).project.job.JOB_ID,p.job.JOB_ID);
+cases.push({name:'Backup carries every checkpoint across pages into a fresh store',result:'PASS'});
 // A capture of a view the operator is still in (coalesceView: a scroll stop, a
 // draft change, the start and end of an action) is the current view of the
 // active version and adds no checkpoint. It is one checkpoint to be: the limit
@@ -20,7 +36,6 @@ const retained=await fresh.store.historyList(p.job.JOB_ID);assert.equal(retained
 // capture needs 5 x 544 = 2,720, more than the limit; this workload may use at
 // most two per project change. A quarter of that journey is saved here (136
 // project changes, 544 view captures); the rate it shows is applied to all 544.
-const HEADROOM_LIMIT_MESSAGE='History storage limit reached. The current project and every retained version are preserved. Export a complete backup before continuing in a new project.';
 const headroomSource=fs.readFileSync('project-store.js','utf8'),headroomChecks=['function derivedProjectIntegrityIssues(project,{verifyCachedProjection=true,projectionObservedAt=null,verifyProjection=true}={}){','function assertRecoveryCompatibility(project){'];
 function headroomStore(edits=[]){let source=headroomSource;for(const [before,after] of edits){assert.equal(source.split(before).length-1,1,'VIEW_HEADROOM_ANCHOR_ORACLE: '+before);source=source.replace(before,after);}return source;}
 async function headroomProject(jobId,{fault=null,edits=[]}={}){
@@ -46,7 +61,7 @@ async function headroomProject(jobId,{fault=null,edits=[]}={}){
   holders:async value=>{const held=[];for(const entry of (await list()).entries)if(sha(await stored(entry.id))===sha(value))held.push(entry.id);return held;}};
 }
 async function viewHeadroom({fault=null,cycles=136,capturesPerChange=4,journeyChanges=544}={}){
- const s=await headroomProject('VIEW-HEADROOM',{fault}),{h,jobId}=s,limit=h.store.HISTORY_LIMITS.maxCheckpoints,same=(actual,expected,oracle)=>assert.equal(s.sha(actual),s.sha(expected),oracle);
+ const s=await headroomProject('VIEW-HEADROOM',{fault}),{h,jobId}=s,limit=2048,same=(actual,expected,oracle)=>assert.equal(s.sha(actual),s.sha(expected),oracle);
  // The operator arrives at the place these captures show: the application retains an arrival under its own entry.
  await s.retain(s.view());
  const before=await s.list(),start=await s.start();let last,now,count,captures=0;
@@ -105,8 +120,18 @@ async function viewHeadroom({fault=null,cycles=136,capturesPerChange=4,journeyCh
  now=await s.list();assert.deepEqual(await s.current(unfiled).then(()=>null,refusal),plainRefusal,'VIEW_HEADROOM_FILE_SELECTION_ORACLE: a current view was saved with a file selection a saved view is refused for');assert.deepEqual(await s.list(),now,'VIEW_HEADROOM_FILE_SELECTION_ORACLE');
  // The same check holds for a capture that continues a current view in place: here a stored current view whose file selection has
  // since become unavailable (planted directly in the stored History, then put back).
- const meta=h.rows.get('meta'),historyRow=meta.get('recovery:'+jobId),planted=s.view({fileSelections:unfiled.fileSelections});meta.set('recovery:'+jobId,{...historyRow,value:{...historyRow.value,activeViewOverride:h.copy(planted)}});now=await s.list();
- assert.deepEqual(await s.current(s.view({fileSelections:unfiled.fileSelections}),planted).then(()=>null,refusal),plainRefusal,'VIEW_HEADROOM_FILE_SELECTION_ORACLE: a capture continuing a current view in place was saved with a file selection a saved view is refused for');assert.deepEqual(await s.list(),now,'VIEW_HEADROOM_FILE_SELECTION_ORACLE');meta.set('recovery:'+jobId,historyRow);
+ const key='recovery:'+jobId,originalRows=new Map(h.rows.get('meta')),original=await h.store.metaGet(key);
+ const planted=s.view({fileSelections:unfiled.fileSelections});
+ try{
+  // Seed the logical fault, then let an ordinary no-op checkpoint publish its
+  // authenticated directory. The retained snapshot and its files stay intact.
+  await h.store.metaPut(key,h.copy({...original,activeViewOverride:planted}));
+  await h.store.saveCheckpoint(jobId,{expectedProjectRevision:s.project.revision});
+  if(originalRows.get(key).historyPages)assert.ok(h.rows.get('meta').get(key).historyPages,'VIEW_HEADROOM_FILE_SELECTION_ORACLE: the fixture must retain a paged directory');
+  now=await s.list();same(now.activeViewOverride,planted,'VIEW_HEADROOM_FILE_SELECTION_ORACLE');
+  assert.deepEqual(await s.current(s.view({fileSelections:unfiled.fileSelections}),planted).then(()=>null,refusal),plainRefusal,'VIEW_HEADROOM_FILE_SELECTION_ORACLE: a capture continuing a current view in place was saved with a file selection a saved view is refused for');
+  assert.deepEqual(await s.list(),now,'VIEW_HEADROOM_FILE_SELECTION_ORACLE');
+ }finally{h.rows.set('meta',originalRows);}
  // A new session appends nothing and opens on the current view.
  last=s.view();await s.current(last);count=await s.size();await h.store.beginHistorySession('VIEW-HEADROOM-SECOND-SESSION');now=await s.list();
  assert.equal(now.entries.length,count,'VIEW_HEADROOM_SESSION_ORACLE: a session start consumed a checkpoint');same(await h.store.readHistoryView(jobId),last,'VIEW_HEADROOM_SESSION_ORACLE');assert.equal(now.sessions['VIEW-HEADROOM-SECOND-SESSION'].checkpointId,now.activeId,'VIEW_HEADROOM_SESSION_ORACLE');
@@ -134,25 +159,21 @@ async function viewHeadroom({fault=null,cycles=136,capturesPerChange=4,journeyCh
 // The current view reserves the checkpoint it becomes, so it can always be
 // retained: a full History refuses the capture exactly as it refuses a saved
 // view, a new session never needs a checkpoint, and nothing is discarded.
-async function viewHeadroomAtLimit(fault=null){
- const bound=6,edits=[['maxCheckpoints:2048','maxCheckpoints:'+bound]],refused=error=>error.code==='HISTORY_LIMIT_REACHED'&&error.message===HEADROOM_LIMIT_MESSAGE;
- // A full History.
- const full=await headroomProject('VIEW-HEADROOM-FULL',{fault,edits}),same=(actual,expected,oracle)=>assert.equal(s.sha(actual),s.sha(expected),oracle);for(let index=await full.size();index<bound;index++)await full.retain(full.view());
- let state=await full.list();assert.equal(state.entries.length,bound,'VIEW_HEADROOM_LIMIT_ORACLE');
- await assert.rejects(full.current(full.view()),refused,'VIEW_HEADROOM_LIMIT_ORACLE: a full History accepted a current view it could never retain');assert.deepEqual(await full.list(),state,'VIEW_HEADROOM_LIMIT_ORACLE: a refused capture altered History');
- await full.h.store.beginHistorySession('VIEW-HEADROOM-FULL-SECOND');assert.equal((await full.list()).entries.length,bound,'VIEW_HEADROOM_LIMIT_ORACLE: a session start at the limit needed a checkpoint');
- // One checkpoint left: the current view holds it.
- const s=await headroomProject('VIEW-HEADROOM-LAST',{fault,edits}),{h,jobId}=s,start=await s.start();for(let index=await s.size();index<bound-1;index++)await s.retain(s.view());
- const current=s.view();await s.current(current);state=await s.list();assert.equal(state.entries.length,bound-1,'VIEW_HEADROOM_LIMIT_ORACLE');assert.ok(state.activeViewOverride,'VIEW_HEADROOM_LIMIT_ORACLE');same(await h.store.readHistoryView(jobId),current,'VIEW_HEADROOM_LIMIT_ORACLE');
- // What would need a second checkpoint is refused, and nothing changes.
- await assert.rejects(s.retain(s.view({drafts:{}})),refused,'VIEW_HEADROOM_LIMIT_ORACLE');const next=h.copy(s.project);next.job.JOB_TITLE='Beyond the retained limit';await assert.rejects(h.store.writeProject(next,{expectedProjectRevision:s.project.revision}),refused,'VIEW_HEADROOM_LIMIT_ORACLE');
- assert.deepEqual(await s.list(),state,'VIEW_HEADROOM_LIMIT_ORACLE: a refused save or change altered History');assert.deepEqual(await h.store.readProject(jobId),s.project,'VIEW_HEADROOM_LIMIT_ORACLE');
- // The application still starts, on the current view.
- await h.store.beginHistorySession('VIEW-HEADROOM-LAST-SECOND');assert.equal((await s.list()).entries.length,bound-1,'VIEW_HEADROOM_LIMIT_ORACLE: a session start with a current view needed a checkpoint');same(await h.store.readHistoryView(jobId),current,'VIEW_HEADROOM_LIMIT_ORACLE');
- // Restoration retains the current view in the checkpoint it reserved.
- s.activated((await h.store.restoreCheckpoint(jobId,start,{expectedProjectRevision:s.project.revision})).project);state=await s.list();
- assert.equal(state.entries.length,bound,'VIEW_HEADROOM_LIMIT_ORACLE');same(await s.stored(state.entries.at(-1).id),current,'VIEW_HEADROOM_LIMIT_ORACLE: restoration at the limit dropped the current view');assert.equal(state.activeId,start,'VIEW_HEADROOM_LIMIT_ORACLE');
- return {bound,refusal:'HISTORY_LIMIT_REACHED'};
+async function viewHeadroomAcrossPages(fault=null){
+ const edits=[['const HISTORY_ENTRIES_PER_PAGE=64;','const HISTORY_ENTRIES_PER_PAGE=3;']];
+ const s=await headroomProject('VIEW-HEADROOM-PAGES',{fault,edits}),{h,jobId}=s,start=await s.start();
+ for(let index=await s.size();index<6;index++)await s.retain(s.view());
+ const current=s.view();await s.current(current);
+ const before=await s.list();
+ await h.store.beginHistorySession('VIEW-HEADROOM-NEXT');
+ assert.equal((await s.list()).entries.length,before.entries.length,'A session start consumed an extra checkpoint');
+ assert.equal(s.sha(await h.store.readHistoryView(jobId)),s.sha(current));
+ s.activated((await h.store.restoreCheckpoint(jobId,start,{expectedProjectRevision:s.project.revision})).project);
+ const after=await s.list();
+ assert.equal(after.entries.length,before.entries.length+1,'The pending current view was lost across a page boundary');
+ assert.equal(s.sha(await s.stored(after.entries.at(-1).id)),s.sha(current));
+ assert.equal(after.activeId,start);
+ return {retained:after.entries.length};
 }
 // A current view costs no derived check of the project, and retaining it
 // costs no more than the plain changed-view save it replaces.
@@ -167,27 +188,27 @@ async function viewHeadroomCost(fault=null){
 let viewHeadroomReport=null;
 if(!probe){
  viewHeadroomReport=await viewHeadroom();cases.push({name:'A workload with the profile of the 30-stage journey (four view captures before each project change) uses at most two checkpoints per project change, so the whole journey fits the limit, and a current view is retained before anything supersedes it',result:'PASS',...viewHeadroomReport});
- cases.push({name:'A current view reserves its checkpoint: a full History refuses it, a session start needs none, and restoration at the limit retains it',result:'PASS',...await viewHeadroomAtLimit()});
+ cases.push({name:'A session start preserves the pending view and restoration saves it across a page boundary',result:'PASS',...await viewHeadroomAcrossPages()});
  cases.push({name:'A current view runs no derived check and retaining it costs no more than a plain changed-view save',result:'PASS',...await viewHeadroomCost()});
  // Each implementation fault is detected by its own oracle.
  const KEPT="supersedesViewSha256===pendingViewSha256&&historyViewContinues(pendingView,view,typedDraft)",faults=[
   ['VIEW-COALESCING-DISABLED','if(viewChanged&&viewOnly&&coalesceView&&continuesReplaced&&historyCurrentViewAdmitted(','if(false&&historyCurrentViewAdmitted(',/VIEW_HEADROOM_COALESCED_ORACLE/],
   ['CURRENT-VIEW-SHADOWS-THE-VIEW-IT-RETAINS','coalesceView&&continuesReplaced&&historyCurrentViewAdmitted(','coalesceView&&historyCurrentViewAdmitted(',/VIEW_HEADROOM_DROPPED_DRAFT_ORACLE/],
   ['CURRENT-VIEW-SHADOWS-A-RETAINED-ENTRY','historyViewContinues(replacedView,view,typedDraft));','(replacedView!==pendingView||historyViewContinues(replacedView,view,typedDraft)));',/VIEW_HEADROOM_SHADOWED_ENTRY_ORACLE/],
-  ['CURRENT-VIEW-DROPPED-BY-CHANGE',"  if(!pendingViewKept&&prior&&state.activeViewOverride&&(view||!viewOnly))await append(prior,'Saved view',pendingView);\n",'',/VIEW_HEADROOM_DEPARTING_ORACLE/],
-  ['CURRENT-VIEW-OF-ANOTHER-WRITERS-ENTRY','||supersedesViewSha256!==(state.activeViewOverride?hash.sha256Value(state.activeViewOverride):active.viewSha256))return false;',')return false;',/VIEW_HEADROOM_OWN_ENTRY_ORACLE/],
+  ['CURRENT-VIEW-DROPPED-BY-CHANGE',"  if(!pendingViewKept&&prior&&overriddenViewDigest(state)&&(view||!viewOnly))await append(prior,'Saved view',pendingView);\n",'',/VIEW_HEADROOM_DEPARTING_ORACLE/],
+  ['CURRENT-VIEW-OF-ANOTHER-WRITERS-ENTRY','||supersedesViewSha256!==(overriddenViewDigest(state)||active.viewSha256))return false;',')return false;',/VIEW_HEADROOM_OWN_ENTRY_ORACLE/],
   ['CURRENT-VIEW-OVERWRITTEN-BY-ANOTHER-WRITER',KEPT,'historyViewContinues(pendingView,view,typedDraft)',/VIEW_HEADROOM_OTHER_WRITER_ORACLE/],
   ['CURRENT-VIEW-OVERWRITTEN-BY-A-REWRITTEN-FORM','[...Object.keys(before),...Object.keys(after)].every(unchanged)&&','',/VIEW_HEADROOM_REWRITTEN_FORM_ORACLE/],
   ['CURRENT-VIEW-OVERWRITTEN-WITHOUT-ITS-DRAFT',KEPT,'supersedesViewSha256===pendingViewSha256',/VIEW_HEADROOM_DROPPED_DRAFT_ORACLE/],
-  ['CURRENT-VIEW-DROPPED-BY-FILE-SET','(pendingViewKept?view:pendingView)||historyView(prior)','view||historyView(prior)',/VIEW_HEADROOM_FILE_SET_ORACLE/],
+  ['CURRENT-VIEW-DROPPED-BY-FILE-SET','(pendingViewKept?view:pendingView)||(indexedPending?await previousOverride():null)||historyView(prior)','view||historyView(prior)',/VIEW_HEADROOM_FILE_SET_ORACLE/],
   ['CURRENT-VIEW-DROPPED-BY-IMPORT','retainedView=localState?await prepareCurrentViewRetention(id,localState):null','retainedView=null',/VIEW_HEADROOM_IMPORT_ORACLE/],
   ['CURRENT-VIEW-DROPPED-BY-RESTORATION','retainedView=keptView?null:await prepareCurrentViewRetention(jobId,state),updated=','retainedView=null,updated=',/VIEW_HEADROOM_RESTORE_ORACLE/],
   ['ACTIVE-VERSION-RESTORED-WITHOUT-ITS-CURRENT-VIEW','rebaseHistoryView(next,keptView||saved.view)','rebaseHistoryView(next,saved.view)',/VIEW_HEADROOM_ACTIVE_RESTORE_ORACLE/],
   ['CURRENT-VIEW-FILES-UNCHECKED','assertRecoveryViewFiles(jobId,view,files);fault(','fault(',/VIEW_HEADROOM_FILE_SELECTION_ORACLE/],
   ['CURRENT-VIEW-LEFT-ON-REMOVED-PROJECT','view:options.historyView||historyPendingView(await metaGet(historyKey(jobId)))||null','view:options.historyView||null',/VIEW_HEADROOM_REMOVED_ORACLE/]];
  for(const [id,before,after,oracle] of faults)await assert.rejects(viewHeadroom({fault:{id,file:'project-store.js',before,after},cycles:2}),oracle,'VIEW_HEADROOM_FAULT_ORACLE: '+id+' was not detected by its oracle');
- await assert.rejects(viewHeadroomAtLimit({id:'CURRENT-VIEW-UNRESERVED',file:'project-store.js',before:'state.entries.length+(historyPendingView(state)?1:0)>HISTORY_LIMITS.maxCheckpoints',after:'state.entries.length>HISTORY_LIMITS.maxCheckpoints'}),/VIEW_HEADROOM_LIMIT_ORACLE/,'VIEW_HEADROOM_FAULT_ORACLE: CURRENT-VIEW-UNRESERVED was not detected by its oracle');
+
  await assert.rejects(viewHeadroomCost({id:'CURRENT-VIEW-ROOT-CERTIFICATE-LOST',file:'project-store.js',before:'if(rootPreparation?.read.retainedRoot&&!rootPreparation.candidate)rootPreparation.verifiedContinuation=rootPreparation.read.retainedRoot;',after:''}),/VIEW_HEADROOM_COST_ORACLE/,'VIEW_HEADROOM_FAULT_ORACLE: CURRENT-VIEW-ROOT-CERTIFICATE-LOST was not detected by its oracle');
- cases.push({name:'A checkpoint per view capture, a dropped, overwritten or shadowed current view (by another writer, by an emptied draft, by a rewritten form, over a retained entry), an unreserved one and a lost root certificate are each detected',result:'PASS',faults:[...faults.map(row=>row[0]),'CURRENT-VIEW-UNRESERVED','CURRENT-VIEW-ROOT-CERTIFICATE-LOST']});
+ cases.push({name:'A checkpoint per view capture, a dropped, overwritten or shadowed current view (by another writer, by an emptied draft, by a rewritten form, over a retained entry), and a lost root certificate are each detected',result:'PASS',faults:[...faults.map(row=>row[0]),'CURRENT-VIEW-ROOT-CERTIFICATE-LOST']});
 }
-console.log(JSON.stringify({synthetic:true,environment:'Node VM production persistence and lifecycle transaction adapter',actualBrowser:false,configuredLimits:store.HISTORY_LIMITS,productionCheckpointLimitTested:!probe,testedWorkload:{checkpoints:history.entries.length,compressedProjectBytes:history.compressedProjectBytes,retainedFileBytes:history.retainedFileBytes,backupBytes:exported.size},representativeViewWorkload:viewHeadroomReport,fullByteCapacityTested:false,cases},null,2));
+console.log(JSON.stringify({synthetic:true,environment:'Node VM production persistence and lifecycle transaction adapter',actualBrowser:false,configuredLimits:store.HISTORY_LIMITS,crossedFormerCheckpointLimit:history.entries.length>2048,testedWorkload:{checkpoints:history.entries.length,compressedProjectBytes:history.compressedProjectBytes,retainedFileBytes:history.retainedFileBytes,backupBytes:exported.size},representativeViewWorkload:viewHeadroomReport,fullByteCapacityTested:false,cases},null,2));
