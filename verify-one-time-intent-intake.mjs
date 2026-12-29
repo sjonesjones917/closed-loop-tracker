@@ -1,3 +1,5 @@
+import {projectStoreRuntime} from './test-project-store-runtime.mjs';
+import {createStageOneIngestionFixture,stageOneResponseEnvelope,submitStageOneResponse,acceptStageOneResponse} from './test-ingestion-context-reference.mjs';
 import {createVerifierRuntime} from './verifier-runtime.mjs';
 import {stage02AcceptanceFixture,acceptPrerequisite,recordProposal} from './test-fixtures.mjs';
 import fs from 'node:fs';
@@ -203,6 +205,38 @@ assert(repeatedRequest.test(repeatedMutantPrompt.prompt),'Deliberate repeated-in
 const completeRecords=obligations.items.map((item,index)=>({tempKey:`requirement-${index+1}`,fields:{USER_INPUT_RELATIONSHIP:item.obligationId}}));
 assert(engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords},evidence:[]}}).complete,'Complete Stage 04 obligation accounting did not close.');
 assert(!engine.evaluateObligationAccounting(project,{envelope:{records:{requirements:completeRecords.slice(0,-1)},evidence:[]}}).complete,'Stage 04 accepted a result that forgot a captured obligation.');
+
+// The original supplied bytes enter once at Stage 01. The Stage 04 manifest
+// must distinguish file-derived statements from direct human statements.
+{
+  const r=projectStoreRuntime(),fixture=await createStageOneIngestionFixture(r,{artifactStage:1});
+  const response=stageOneResponseEnvelope(r,fixture.p,fixture.prompt);
+  const submitted=await submitStageOneResponse(r,fixture,response);
+  assert(submitted.result.validation.valid,'The supplied-file intake fixture failed.');
+  const accepted=await acceptStageOneResponse(r,submitted.p,submitted.result.proposal.proposalId);
+  const units=fixture.prompt.contextManifest.intakeCoverageManifest.units.filter(unit=>unit.artifactId===fixture.artifactId);
+  const file=units.find(unit=>unit.kind==='SUPPLIED_MATERIAL');
+  assert(file&&units.some(unit=>unit.kind==='SUPPLIED_MATERIAL_CONTENT'),'The original text file and its content unit must both be present.');
+  const manifest=r.engine.obligationManifest(accepted);
+  for(const unit of units){
+    const item=manifest.items.find(row=>row.provenance.sourceUnitId===unit.unitId);
+    assert(item?.origin==='STAGE01_CAPTURED_SUPPLIED_MATERIAL','File-derived statements must retain their material origin.');
+    assert(item.sourceIdentity===file.artifactId&&item.provenance.artifactSha256===file.artifactSha256,'Stage 04 lost the original artifact identity or byte digest.');
+    assert(item.sourceLocation===unit.sourceLocation&&item.provenance.rawValueSha256===unit.rawValueSha256,'Stage 04 lost a source location or unit value digest.');
+    assert(item.scopeStatus==='CURRENT'&&item.scope.inputVersion===accepted.job.CURRENT_INPUT_VERSION,'Stage 04 lost the current input scope.');
+    const {sourceUnitId,statementKey,inputVersion}=item.provenance;
+    const published={origin:'STAGE01_CAPTURED_HUMAN_AUTHORITY',provenance:{sourceUnitId,statementKey,inputVersion},text:item.text};
+    const expected='OBLIGATION-'+r.runtime.closedLoopHash.sha256Value(r.copy(published)).slice(0,20).toUpperCase();
+    assert(item.obligationId===expected,'Existing obligation references must survive provenance enrichment.');
+  }
+}
+for(const item of stage4Prompt.contextManifest.obligationManifest.items){
+  assert(item.sourceIdentity&&item.sourceLocation&&item.scopeStatus==='CURRENT','Stage 04 omitted a current source binding.');
+  assert(item.canonicalValueSha256===globalThis.closedLoopHash.sha256Value(item.text),'Stage 04 omitted the exact canonical obligation value hash.');
+  assert(item.scope.inputVersion===project.job.CURRENT_INPUT_VERSION,'Stage 04 omitted the current input version.');
+  if(item.origin.startsWith('STAGE03_'))assert(item.scope.sourceSetVersion===project.job.CURRENT_SOURCE_SET_VERSION&&item.scope.researchVersion===project.job.CURRENT_RESEARCH_VERSION,'Stage 04 omitted current source or research versions.');
+  if(item.origin==='STAGE03_CANDIDATE_REQUIREMENT')assert(item.sourceIdentity===sourceOneId&&item.sourceLocation==='Applicable section','Stage 04 lost the candidate source and applicable section.');
+}
 
 console.log(JSON.stringify({
   oneTimeIntentCapture:true,

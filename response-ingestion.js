@@ -268,6 +268,12 @@ function mediaTypeClaimsAgree(declared,selected){
   const claim=value=>{const essence=String(value??'').split(';')[0].trim().toLowerCase();return essence==='application/octet-stream'?'':essence;},left=claim(declared),right=claim(selected);
   return !left||!right||left===right;
 }
+// The primary response has the same device-claim rules as any other slot.
+// Check before duplicate reuse and again during proposal precommit validation.
+function responseMediaTypeAllowed(mediaType){return mediaTypeClaimsAgree('application/json',mediaType);}
+function responseMediaClaimsAgree(raw){
+  return responseMediaTypeAllowed(raw?.responseMediaType)&&responseMediaTypeAllowed(raw?.transport?.mediaType);
+}
 // Extracted ZIP members remain untrusted transport. The existing prompt,
 // response envelope and issued slots establish their exact logical mapping;
 // canonical proposal admission still runs separately after bytes commit.
@@ -363,6 +369,7 @@ function isRecordedResponseRetry(project,record,rawResponseId){
   return Boolean(original&&typeof original.receiptId==='string'&&original.receiptId&&typeof original.validationId==='string'&&original.validationId&&record.receiptId===original.receiptId&&record.validationId===original.validationId&&(record.proposalId??null)===(original.proposalId??null));
 }
 function sameReturnedFileInput(project,record,files){
+  if(!responseMediaClaimsAgree(record))return false;
   const slots=new Set(),artifacts=new Set();
   for(const file of safe(files)){const id=String(file?.artifactId||file?.id||'');if(!file?.attachmentSlotId||slots.has(file.attachmentSlotId)||!id||artifacts.has(id))return false;try{workflow.assertArtifactAllocation(project,id);}catch{return false;}slots.add(file.attachmentSlotId);artifacts.add(id);}
   if(hash.sha256Value(returnedFileInputIdentity(record?.files))!==hash.sha256Value(returnedFileInputIdentity(files)))return false;
@@ -477,6 +484,7 @@ function validateEnvelope(project,envelope,options={}){
 function validateEnvelopeWithDiagnostics(project,envelope,{stage,promptRecord,rawSha256,rawResponseId=null,files=[]}={},issues=[]){
   const canonical=canonicalEnvelopeState(envelope);if(!canonical.valid)return {valid:false,issues:[canonical.issue],errorCount:1,warningCount:0,checkedAt:now(),responseSchema:null,responseType:null,canonicalEnvelopeSha256:null};
   workflow.ensureShape(project);
+  if(rawResponseId&&!responseMediaClaimsAgree(findRaw(project,rawResponseId)))issues.push(issue('RESPONSE_MEDIA_TYPE_MISMATCH','/transport/mediaType','The selected response file reports a conflicting media type. Return the UTF-8 response.json file as application/json. The original bytes are preserved.'));
   for(const detail of responseIdentityTypeIssues(envelope))issues.push(detail);const resourceLimits=schema.responseResourceLimitsForPrompt(promptRecord);
   if(!issues.length)issues.push(...responsePhysicalShapeIssues(envelope,resourceLimits));
   if(!issues.length)responseNestedTypeIssues(envelope,Number(stage),promptRecord,issues);
@@ -1209,7 +1217,7 @@ function prepareCaptured(project,{rawResponseId,promptRecord=null,expectedCommit
   const withEnvelopeDigests=callback=>{let result;hash.withCanonicalDigestScope(envelopeDigestScope,()=>{result=callback();});return result;};
   try{return prepareParsedEnvelope();}finally{hash.disposeCanonicalDigestScope(envelopeDigestScope);}
   function prepareParsedEnvelope(){
-  if(envelope){const envelopeHash=withEnvelopeDigests(()=>hash.canonicalEnvelopeSha256(envelope)),prior=safe(next.projectData.rawResponses).find(r=>r.rawResponseId!==rawRecord.rawResponseId&&!isRecordedResponseRetry(next,r,rawRecord.rawResponseId)&&sameReturnedFileInput(next,r,rawRecord.files)&&r.canonicalEnvelopeSha256===envelopeHash&&Number(r.stage)===stageNumber&&r.promptInstructionId===(prompt.instructionId||prompt.promptId));if(prior){rawRecord.canonicalEnvelopeSha256=envelopeHash;rawRecord.status='DUPLICATE_RESPONSE';rawRecord.duplicateOfRawResponseId=prior.rawResponseId;rawRecord.receiptId=prior.receiptId||null;rawRecord.validationId=prior.validationId||null;rawRecord.proposalId=prior.proposalId||null;workflow.addHistory(next,'DUPLICATE_RESPONSE_RETURNED',{stage:stageNumber,rawResponseId:rawRecord.rawResponseId,duplicateOfRawResponseId:prior.rawResponseId});return {project:next,rawRecord:prior,validation:prior.validationId?findValidation(next,prior.validationId):null,proposal:prior.proposalId?findProposal(next,prior.proposalId):null,receipt:prior.receiptId?findReceipt(next,prior.receiptId):null,disposition:safe(next.projectData.responseDispositions).find(d=>d.rawResponseId===prior.rawResponseId)||null,duplicate:true};}}
+  if(envelope&&responseMediaClaimsAgree(rawRecord)){const envelopeHash=withEnvelopeDigests(()=>hash.canonicalEnvelopeSha256(envelope)),prior=safe(next.projectData.rawResponses).find(r=>r.rawResponseId!==rawRecord.rawResponseId&&!isRecordedResponseRetry(next,r,rawRecord.rawResponseId)&&sameReturnedFileInput(next,r,rawRecord.files)&&r.canonicalEnvelopeSha256===envelopeHash&&Number(r.stage)===stageNumber&&r.promptInstructionId===(prompt.instructionId||prompt.promptId));if(prior){rawRecord.canonicalEnvelopeSha256=envelopeHash;rawRecord.status='DUPLICATE_RESPONSE';rawRecord.duplicateOfRawResponseId=prior.rawResponseId;rawRecord.receiptId=prior.receiptId||null;rawRecord.validationId=prior.validationId||null;rawRecord.proposalId=prior.proposalId||null;workflow.addHistory(next,'DUPLICATE_RESPONSE_RETURNED',{stage:stageNumber,rawResponseId:rawRecord.rawResponseId,duplicateOfRawResponseId:prior.rawResponseId});return {project:next,rawRecord:prior,validation:prior.validationId?findValidation(next,prior.validationId):null,proposal:prior.proposalId?findProposal(next,prior.proposalId):null,receipt:prior.receiptId?findReceipt(next,prior.receiptId):null,disposition:safe(next.projectData.responseDispositions).find(d=>d.rawResponseId===prior.rawResponseId)||null,duplicate:true};}}
   let validation;if(parseError)validation={valid:false,issues:[issue(parseError.code||'MALFORMED_JSON',parseError.path||'/',safeDiagnosticText(parseError.message))],errorCount:1,warningCount:0,checkedAt:now(),responseSchema:null,responseType:null};else validation=withEnvelopeDigests(()=>validateEnvelope(next,envelope,{stage:stageNumber,promptRecord:prompt,rawSha256:rawRecord.sha256,rawResponseId:rawRecord.rawResponseId,files:rawRecord.files}));const validationPrompt=stagedValidationPrompt(next,rawRecord,prompt);if(validationPrompt?.transportBindingRequired){const reservation=advanceReservationToResponseStaged(next,validationPrompt);if(reservation&&upper(workflow.recordValue(reservation,'STATUS'))==='RESPONSE_STAGED'&&!validation.valid&&!validationAwaitsReturnedFiles(validation))workflow.transitionOperationReservation(reservation,'REJECTED');}if(envelope?.__blindAliasRemap){validation.issues.push(issue('BLIND_ALIAS_REMAPPED','/','Application-issued blind review aliases were remapped to their prompt-bound canonical identities for validation; the exact raw response remains preserved unchanged.','WARNING'));validation.warningCount=validation.issues.filter(item=>item.severity==='WARNING').length;}if(envelope?.__parseNormalization){validation.issues.push(issue('JSON_TYPOGRAPHY_NORMALIZED','/','Typographic JSON delimiter quotes were deterministically normalized for parsing; the exact raw response remains preserved unchanged.','WARNING'));validation.warningCount=validation.issues.filter(item=>item.severity==='WARNING').length;}
   if(envelope&&!rawRecord.canonicalEnvelopeSha256)rawRecord.canonicalEnvelopeSha256=withEnvelopeDigests(()=>hash.canonicalEnvelopeSha256(envelope));
   const validationId=workflow.allocateInfrastructureId(next,'VALIDATION','responseValidations'),validationRecord={validationId,rawResponseId:rawRecord.rawResponseId,jobId:next.job.JOB_ID,stage:stageNumber,promptId:prompt.instructionId||prompt.promptId,promptSha256:prompt.bodySha256||prompt.sha256,createdAt:now(),valid:validation.valid,issues:clone(validation.issues),errorCount:validation.errorCount,warningCount:validation.warningCount,responseSchema:validation.responseSchema,responseType:validation.responseType,status:validation.valid?'VALID':'REJECTED',...(rawRecord.transport?.stagingId&&validationPrompt?{attemptPromptId:validationPrompt.instructionId||validationPrompt.promptId}:{})};
@@ -1412,10 +1420,41 @@ function commit(project,proposalId,{operator='HUMAN_OPERATOR',reviewNote='Accept
   const manifestId=workflow.allocateInfrastructureId(next,'EXTRACTION-MANIFEST','extractionManifests');const manifest={manifestId,rawResponseId:proposal.rawResponseId,promptIdentity:{instructionId:proposal.promptId,bodySha256:proposal.bodySha256||proposal.promptSha256,contractSha256:proposal.contractSha256,contextSignature:proposal.contextSignature},contextSignature:proposal.contextSignature,jobId:next.job.JOB_ID,stage,responseSchemaVersion:proposal.responseSchemaVersion,acceptedChangeId:changeId,projectRevision:Number(next.revision||0),commitSequence:history.eventSequence,commitTimestamp:history.deviceTimestamp,entries:proposal.changes.map(entry=>({...clone(entry),rawResponseId:proposal.rawResponseId,promptIdentity:{instructionId:proposal.promptId,bodySha256:proposal.bodySha256||proposal.promptSha256,contractSha256:proposal.contractSha256,contextSignature:proposal.contextSignature},contextSignature:proposal.contextSignature,validationRuleIds:['SCHEMA','IDENTITY','OWNERSHIP','STAGE_SCOPE','VALUE_TYPE','RELATIONSHIP','EVIDENCE','DUPLICATE','PRECONDITION'],validationResults:['SATISFIED'],projectRevision:Number(next.revision||0),commitSequence:history.eventSequence,commitTimestamp:history.deviceTimestamp}))};next.projectData.extractionManifests.push(manifest);acceptedChange.extractionManifestId=manifestId;const d=disposition(next,'ACCEPTED_DATA_CHANGE',{stage,rawResponseId:proposal.rawResponseId,promptId:proposal.promptId,validationId:proposal.validationId,proposalId,receiptId:proposal.receiptId,details:{acceptedChangeId:changeId,manifestId}});if(receipt){receipt.acceptedCanonicalChangeId=changeId;receipt.extractionManifestId=manifestId;receipt.completionState='ACCEPTED_DATA_CHANGE';receipt.nextRequiredVerificationStage=`STAGE ${String(stage).padStart(2,'0')} GATE RECALCULATION`;}finishReservation(next,promptRecordFor(next,{instructionId:proposal.promptId}),'ACCEPTED');if(!schema.SEMANTIC_STAGE_OPERATIONS[stage]?.reviewOperations.includes(proposal.envelope.operation))workflow.registerStageVersion(next,stage,changeId);workflow.recalculate(next);return {project:next,acceptedChange,manifest,disposition:d,receipt,idempotent:false};
 }
 
+// A retained proposal can still be reviewed or rejected after an upstream
+// gate closes. Canonical data acceptance requires current entry permission,
+// including when a readiness lease expires while review is already open.
+function proposalAcceptanceBlock(project,proposal){
+ if(proposal?.responseType!=='DATA_PROPOSAL'||proposalAccepted(proposal))return null;
+ const stage=Number(proposal.stage),entry=workflow.stageEntryState(project,stage);
+ if(!entry.allowed)return entry;
+ if(stage>2){
+  const contracts=workflow.recordsForCurrentScope(project,'sourceSearchContracts').filter(row=>Number(row.stage)===2);
+  if(contracts.length!==1||!workflow.sourceSearchCapabilityState(project,contracts[0]).complete)return {upstreamStage:2,reason:'Stage 02 requires current source-search capability evidence before this proposal can be saved.'};
+ }
+ // Stage 06 also relies on time-limited evidence for mandatory external tests.
+ // Only a test lease outside its time window can require a fresh projection.
+ if(stage>6){
+  const time=Date.parse(now());
+  const expired=workflow.recordsForCurrentScope(project,'environmentManifests').some(row=>{
+   const report=workflow.recordValue(row,'EXTERNAL_CLAIMS');
+   return report?.request?.testId&&!(Date.parse(report.observedAt)<=time&&time<Date.parse(report.validUntil));
+  });
+  if(expired){
+   const current=workflow.selectFreshProjectionComparison(project,p=>workflow.stageEntryState(p,stage));
+   if(!current.allowed)return current;
+  }
+ }
+ return null;
+}
+function assertAcceptanceStageEntry(project,proposal){
+ const block=proposalAcceptanceBlock(project,proposal);
+ if(block)throw Object.assign(new Error(block.reason),{code:'UPSTREAM_STAGE_INCOMPLETE',upstreamStage:block.upstreamStage});
+}
 // Preparing a candidate never changes the active project. Persistence requires
 // confirmation of the complete candidate effect and rechecks the source below.
 function prepareAcceptanceCandidate(project,proposalId,options={}){
  const proposal=findProposal(project,proposalId),impact=acceptanceImpact(project,proposalId);
+ assertAcceptanceStageEntry(project,proposal);
  const result=commit(project,proposalId,{...options,replacementConfirmation:impact});
  const pointerIssues=workflow.jobPointerIntegrityIssues(result.project,{prior:project});if(pointerIssues.length)throw Object.assign(new Error('The projected response has invalid application identities: '+pointerIssues.join(' | ')),{code:'PROJECT_INTEGRITY_FAILED',issues:pointerIssues});
  return {...result,acceptance:{proposalId,proposalSha256:impact.proposalSha256,rawResponseId:proposal.rawResponseId,stage:Number(proposal.stage),impact:clone(impact)}};
@@ -1424,6 +1463,7 @@ function validateAcceptanceCandidate(project,candidate,acceptance){
  const proposal=findProposal(project,acceptance?.proposalId);
  if(!proposal||hash.sha256Value(proposal)!==acceptance.proposalSha256)throw Object.assign(new Error('The response changed. Review the current candidate again.'),{code:'STALE_PROPOSAL'});
  ensureProposalCurrent(project,proposal);
+ assertAcceptanceStageEntry(project,proposal);
  const accepted=findProposal(candidate,proposal.proposalId);
  if(candidate.job?.JOB_ID!==project.job?.JOB_ID||!accepted||!proposalAccepted(accepted)||accepted.rawResponseId!==proposal.rawResponseId)throw Object.assign(new Error('The acceptance candidate does not match the current response.'),{code:'STALE_PROPOSAL'});
  return true;
@@ -1493,7 +1533,7 @@ function answerHumanInput(project,answers,{operator='HUMAN_OPERATOR'}={}){
   const generated=createReplacementPrompt(next,target),generatedPromptIds=[generated.instructionId];workflow.addHistory(next,'HUMAN_INPUT_REQUESTS_ANSWERED',{answerCount:changed.length,inputVersion:version.version,requestIds:changed,generatedPromptIds});workflow.recalculate(next);return {project:next,version,answeredCount:changed.length,generatedPromptIds};
 }
 
-globalThis.closedLoopResponseIngestion=Object.freeze({version:'closed-loop-response-ingestion/6',proposalAccepted,TOP_LEVEL_KEYS,RECORD_KEYS,EVIDENCE_KEYS,QUESTION_KEYS,HUMAN_AUTHORITY_CANDIDATE_KEYS,ATTACHMENT_KEYS,ANSWER_TYPES,operationProvidesReference,strictParse,parsePreservedResponse,scanJsonAmbiguity,validateValue,validateHumanAnswer,validateEnvelope,validationAwaitsReturnedFiles,planProposal,proposalPreconditions,captureRaw,attachmentSlotPlan,returnedSlotFilename,validateInboundResponseArchive,bindAttachmentSlots,prepareCaptured,prepare,recordUndecodableResponseFile,commit,prepareAcceptanceCandidate,validateAcceptanceCandidate,classifyHumanAuthorityCandidates,existingHumanAuthorityAnswer,restoredCandidateBinding,stagedResponseRecoveryStatus,stagedResponseCleanupStatus,acceptanceImpact,assertAcceptanceConfirmation,prepareStageContinuation,recoverInvalidSemanticReviews,correctHumanAuthorityCandidates,reject,abandon,answerHumanInput,findProposal,findReceipt,findRaw,findValidation});
+globalThis.closedLoopResponseIngestion=Object.freeze({version:'closed-loop-response-ingestion/6',proposalAccepted,proposalAcceptanceBlock,TOP_LEVEL_KEYS,RECORD_KEYS,EVIDENCE_KEYS,QUESTION_KEYS,HUMAN_AUTHORITY_CANDIDATE_KEYS,ATTACHMENT_KEYS,ANSWER_TYPES,operationProvidesReference,strictParse,parsePreservedResponse,scanJsonAmbiguity,validateValue,validateHumanAnswer,validateEnvelope,responseMediaTypeAllowed,validationAwaitsReturnedFiles,planProposal,proposalPreconditions,captureRaw,attachmentSlotPlan,returnedSlotFilename,validateInboundResponseArchive,bindAttachmentSlots,prepareCaptured,prepare,recordUndecodableResponseFile,commit,prepareAcceptanceCandidate,validateAcceptanceCandidate,classifyHumanAuthorityCandidates,existingHumanAuthorityAnswer,restoredCandidateBinding,stagedResponseRecoveryStatus,stagedResponseCleanupStatus,acceptanceImpact,assertAcceptanceConfirmation,prepareStageContinuation,recoverInvalidSemanticReviews,correctHumanAuthorityCandidates,reject,abandon,answerHumanInput,findProposal,findReceipt,findRaw,findValidation});
 })();
 ;(()=>{
 'use strict';

@@ -129,7 +129,7 @@ function stage04SerializedFixture(runtime,fixtureRuntime,jobId){
  for(const [id,oracle,before,after] of [
   ['unsaved-preview-labelled-authoritative','PREVIEW_LABEL_ORACLE: no pane is labelled authoritative',"'unsaved preview, not the exported instruction'}</span>","'authoritative instruction preview'}</span>"],
   ['saved-instruction-labelled-unsaved','PREVIEW_LABEL_ORACLE: saved',"${savedPrompt?'saved controlling instruction':","${false?'saved controlling instruction':"],
-  ['local-step-labelled-as-preview','PREVIEW_LABEL_ORACLE: no instruction',"locked||applicationOnlyInteraction?'no instruction is exported for this step':","false?'no instruction is exported for this step':"]
+  ['local-step-labelled-as-preview','PREVIEW_LABEL_ORACLE: no instruction',"responseLocked?'no instruction is exported for this step':","false?'no instruction is exported for this step':"]
  ]){assert.equal(app.split(before).length-1,1,'PREVIEW_LABEL_FAULT_ANCHOR_ORACLE: '+id);assert.throws(()=>previewLabel(app.replace(before,after)),error=>error.code==='ERR_ASSERTION'&&String(error.message).includes(oracle),'PREVIEW_LABEL_INTENDED_FAULT_ORACLE: '+id);}
  console.log(JSON.stringify({caseId:'SELECTED_OPERATION_HANDOFF',synthetic:true,actualBrowser:false,results}));
 }
@@ -328,6 +328,22 @@ verify();
   runtime.pendingProposal=()=>({proposalId:'PENDING'});assert.match(runtime.mode(stage),/Review the proposal/);assert.doesNotMatch(runtime.mode(stage),/already recorded|same rejected/);runtime.pendingProposal=()=>null;
 
  }
+ // Before the application issues a reviewer reference the operator can
+ // export the files directly. There is no manual registration control.
+ {
+  const priorAccepted=runtime.acceptedLaneChanges,priorReviewer=runtime.reviewerOperation;
+  runtime.acceptedLaneChanges=()=>[];runtime.reviewerOperation=()=>true;
+  for(const stage of [5,9]){
+   runtime.current={activeStage:stage,stages:{[stage]:{status:'IN PROGRESS'}},projectData:{generatedPrompts:[],rawResponses:[],responseValidations:[]}};
+   runtime.currentReviewerContext=()=>null;
+   const before=runtime.mode(stage);
+   assert.doesNotMatch(before,/register the new reviewer context/i,'REVIEWER_MANUAL_REGISTRATION_ORACLE: '+stage);
+   assert.match(before,/fresh independent reviewer conversation.*Export the stage files.*reviewer reference automatically/i,'REVIEWER_AUTOMATIC_REFERENCE_ORACLE: '+stage);
+   runtime.currentReviewerContext=()=>({id:'ISSUED'});
+   assert.match(runtime.mode(stage),/One final JSON response file is now required/,'REVIEWER_ISSUED_REFERENCE_ORACLE: '+stage);
+  }
+  runtime.acceptedLaneChanges=priorAccepted;runtime.reviewerOperation=priorReviewer;
+ }
  // Specification 39.5, third mode: a preserved response that waits for its returned files shows that one mode.
  // It does not ask for the response again, whatever was accepted earlier, and also at Stage 01.
  const returnedFilesMode=modeSource=>{
@@ -389,7 +405,7 @@ console.log(JSON.stringify({fileFirstOperatorPath:'PASS',promptFileExport:true,r
   // Use the verifier's production hash owner: lane identity includes canonical
   // values as well as raw text. The independent Node digest remains the oracle.
   const dialogs=[],reports=[];let staged=0,captured=0,downloaded=0,renders=0,inlineReplacements=0;const removedStages=[];
-  const runtime=createVerifierRuntime({...inactiveMobileAcceptance,operatorActionInFlight:null,responseActionFailure:null,closedLoopPromptEngine:{version:saved.promptEngineVersion},current,Blob,Uint8Array,TextDecoder,queueMicrotask,runSelection:{},selectedOperation:()=> 'COMPLETE',safe:value=>Array.isArray(value)?value:[],promptOptions:()=>({operation:'COMPLETE',scope:{}}),currentPromptEngineVersion:()=>saved.promptEngineVersion,pendingProposal:()=>proposal,announce:message=>reports.push(message),render:()=>renders++,detailViews:new Map(),wireDetails:()=>{},document:{createElement:()=>({content:{firstElementChild:{}}})},esc:String,details:()=>'', $:selector=>selector==='#validation-report'?{focus(){},querySelectorAll:()=>[],replaceWith:()=>inlineReplacements++}:{focus(){}},alert:message=>dialogs.push(String(message)),console:{error(){}},downloadRawRecovery:()=>downloaded++,projectStore:{removeStagedResponseFile:async options=>removedStages.push(options),stageResponseFile:async options=>{staged++;return {...options,stagingId:'STAGED',sha256:digest,byteSize:Buffer.byteLength(text)};},readStagedResponseFile:async()=>({bytes:new TextEncoder().encode(text),sha256:digest,stagingId:'STAGED',byteSize:Buffer.byteLength(text)})},ingestion:{strictParse:JSON.parse,captureRaw:()=>{captured++;throw new Error('A reselected pending response must not be captured again.');}},persistReplacement:async()=>{throw new Error('Reselection must not advance canonical revision.');}});
+  const runtime=createVerifierRuntime({...inactiveMobileAcceptance,operatorActionInFlight:null,responseActionFailure:null,closedLoopPromptEngine:{version:saved.promptEngineVersion},current,Blob,Uint8Array,TextDecoder,queueMicrotask,runSelection:{},selectedOperation:()=> 'COMPLETE',safe:value=>Array.isArray(value)?value:[],promptOptions:()=>({operation:'COMPLETE',scope:{}}),currentPromptEngineVersion:()=>saved.promptEngineVersion,pendingProposal:()=>proposal,announce:message=>reports.push(message),render:()=>renders++,detailViews:new Map(),wireDetails:()=>{},document:{createElement:()=>({content:{firstElementChild:{}}})},esc:String,details:()=>'', $:selector=>selector==='#validation-report'?{focus(){},querySelectorAll:()=>[],replaceWith:()=>inlineReplacements++}:{focus(){}},alert:message=>dialogs.push(String(message)),console:{error(){}},downloadRawRecovery:()=>downloaded++,projectStore:{removeStagedResponseFile:async options=>removedStages.push(options),stageResponseFile:async options=>{staged++;return {...options,stagingId:'STAGED',sha256:digest,byteSize:Buffer.byteLength(text)};},readStagedResponseFile:async()=>({bytes:new TextEncoder().encode(text),sha256:digest,stagingId:'STAGED',byteSize:Buffer.byteLength(text)})},ingestion:{strictParse:JSON.parse,responseMediaTypeAllowed:projectStoreRuntime().ingestion.responseMediaTypeAllowed,captureRaw:()=>{captured++;throw new Error('A reselected pending response must not be captured again.');}},persistReplacement:async()=>{throw new Error('Reselection must not advance canonical revision.');}});
   const helpers=app.slice(app.indexOf('function promptMatches'),app.indexOf('function operationMarkup'));
   const handler=app.slice(app.indexOf('async function responseFilePayload('),app.indexOf('async function prepareStageResponseFallback('));
   const failurePolicy=app.slice(app.indexOf('const UNCONFIRMED_ACTION_OUTCOME_MESSAGE='),app.indexOf('function reportActionFailure('));
@@ -407,6 +423,7 @@ console.log(JSON.stringify({fileFirstOperatorPath:'PASS',promptFileExport:true,r
   // The real handler runs inside the shared action lifecycle. Supply its exact
   // pending context so the failure oracle also checks the recorded outcome.
   runtime.operatorActionInFlight={jobId:current.job.JOB_ID,projectSha256:current.projectSha256||null,failed:false,focusReason:'FORWARD'};
+  const stageSelection=runtime.projectStore.stageResponseFile;
   runtime.projectStore.stageResponseFile=async()=>{throw new Error('storage test failure');};
   await runtime.selectResponse(new Blob([text],{type:'application/json'}));
   assert.equal(renders,beforeFailureRenders,'An inline response failure rerendered the form and discarded unsaved operator input.');
@@ -418,6 +435,15 @@ console.log(JSON.stringify({fileFirstOperatorPath:'PASS',promptFileExport:true,r
   assert.equal(dialogs.length,0,'A storage failure must use the existing inline validation area.');
   assert.equal(downloaded,0,'A handled storage failure must not automatically copy/download the accumulated response.');
   assert.equal(current.revision,3);
+  // Equal bytes alone must not reuse a pending proposal across a conflicting media claim.
+  runtime.projectStore.stageResponseFile=stageSelection;
+  runtime.projectStore.readStagedResponseFile=async()=>({bytes:new TextEncoder().encode(text),sha256:digest,stagingId:'CONFLICT',mediaType:'image/png',byteSize:Buffer.byteLength(text)});
+  runtime.ingestion.captureRaw=(_project,{transport})=>{captured++;assert.equal(transport.mediaType,'image/png');throw new Error('CONFLICT_CAPTURE_REACHED');};
+  await runtime.selectResponse(new Blob([text],{type:'image/png'}));
+  assert.equal(captured,1,'A conflicting selection must reach raw preservation.');
+  assert.equal(runtime.responseActionFailure.detail,'CONFLICT_CAPTURE_REACHED');
+  assert.equal(removedStages.length,1,'The conflicting selection was discarded as an identical response.');
+  assert.equal(dialogs.length,0);
   console.log(JSON.stringify({savedAttemptSurvivesUiRevision:true,pendingResponseReselectionIdempotent:true,responseReselectionDialogs:0}));
 }
 

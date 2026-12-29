@@ -148,6 +148,14 @@ async function verifySourceApplicabilityCalculation(){
   for(const time of [expiry,expiry+1]){
     const clock=projectStoreRuntime({storageWorker:false,environment:{Date:class extends Date{constructor(...args){super(...(args.length?args:[time]));}static now(){return time;}}}}),p=clock.copy(complete);
     assert.equal(clock.engine.sourceApplicabilityState(p).determination,'UNDETERMINED','SOURCE_APPLICABILITY_EXPIRY_ORACLE');assert.equal(clock.engine.gate(2,p).complete,false,'SOURCE_APPLICABILITY_EXPIRY_GATE_ORACLE');
+    const action=clock.engine.operationalNextAction(p,2);
+    assert.equal(action.actionType,'REGISTER_SOURCE_SEARCH_CAPABILITY');
+    assert.match(action.heading,/renew.*expired/i);
+    assert(action.explanation.includes('report expired at '+engine.recordValue(env,'EXTERNAL_CLAIMS').validUntil),'SOURCE_APPLICABILITY_EXPIRY_GUIDANCE');
+    assert.match(action.explanation,/fresh independent review/);
+    const changed=clock.copy(p),other=clock.engine.recordsForCurrentScope(changed,'environmentManifests').find(row=>clock.engine.recordId(row,'environmentManifests')===engine.recordId(env,'environmentManifests'));
+    clock.engine.recordValue(other,'EXTERNAL_CLAIMS').reportedBy+=' (changed)';
+    assert.equal(clock.engine.sourceSearchCapabilityState(changed,clock.engine.recordsForCurrentScope(changed,'sourceSearchContracts')[0]).reportExpiredAt,undefined,'Never attribute an expiry to an unbound report.');
   }
   record('expired-readiness',['at-validUntil','after-validUntil'],'Actual retained capability lease under controlled VM clock; no declaration of real external readiness.');
   const repeated=structuredClone(complete);prompts.reserveAndBuildPromptRecord(repeated,2,{operation:'SEARCH_ADEQUACY_REVIEW'});expect(repeated,'NO_APPLICABLE_EXTERNAL_SOURCE','pending repeat independent review');
@@ -897,7 +905,8 @@ const sourceSearchCompletionObservations=[];
   assert.equal(p.stages[2].gate.complete,true,'REVIEW_REQUEST_PROGRESS_ORACLE: a pending repeated review replaced the accepted approval.');
   assert.equal(engine.operationalNextAction(p,2).operation,'SEARCH_ADEQUACY_REVIEW');
 }
-author=acceptStage04DispositionChallenge(runtime,accept(prepare(author,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,author,prompt))));
+const stage04Pending=prepare(author,4,'COMPLETE',prompt=>stage04AcceptanceEnvelope(runtime,author,prompt));
+author=acceptStage04DispositionChallenge(runtime,accept(stage04Pending));
 const propositionId=engine.recordId(engine.recordsForCurrentScope(author,'propositions')[0],'propositions');
 const authorPrepared=prepare(author,5,'COMPLETE',()=>({stageData:{DUPLICATES_REMAINING:'NONE',IMPOSSIBLE_COMBINATIONS:'NONE',UNDEFINED_TERMS:'NONE',CIRCULAR_DEPENDENCIES:'NONE',UNSUPPORTED_REQUIREMENTS:'NONE',APPLICABILITY_UNDETERMINED:'NONE',REQUIREMENTS_WITHOUT_VERIFICATION_PATH:'NONE'},records:{applicabilityRecords:[recordProposal(schema,'applicabilityRecords',{tempKey:'applicability',relationships:{SUBJECT_ID:{recordId:propositionId}},overrides:{PROPOSED_APPLICABILITY:'APPLICABLE',REASONING:'The checklist requirement applies.'}})]}}));
 const resolutionAuthorBase=structuredClone(author);
@@ -988,6 +997,32 @@ function application(project,operation='COMPLETE',{storageFailure=false,stage=5}
     globalThis.ui={persistCandidate:(candidate,mutationConfirmation)=>persistReplacement(candidate,{mutationConfirmation}),beginAcceptance:()=>acceptPendingProposal(),confirmReplacement:()=>confirmReplacement(),pendingConfirmation:()=>replacementReview,accept:async()=>{await acceptPendingProposal();if(replacementReview)await confirmReplacement();},refine:()=>{const select=document.querySelector;document.querySelector=selector=>['#refine-accepted-response','#accepted-refinement-reason','#operator-label'].includes(selector)?select(selector):null;wire();document.querySelector=select;return document.querySelector('#refine-accepted-response').onclick();},restore:async()=>{current=await materializeProject(current);return current;},current:()=>current,prompt:()=>currentPromptRecord(stage),selectedOperation:()=>selectedOperation(stage),proposal:()=>proposalMarkup(stage)};
   })();`,runtime);
   return {ui:runtime.ui,notices,saved:()=>saved};
+}
+{
+  // The same admitted Stage 04 response crosses the source-readiness expiry
+  // while open, then undergoes the same current-clock recalculation as reload.
+  const {project,proposal:{proposalId}}=stage04Pending;
+  const capability=engine.recordsForCurrentScope(project,'externalCapabilities').at(-1),environment=engine.recordsForCurrentScope(project,'environmentManifests').find(row=>engine.recordId(row,'environmentManifests')===engine.recordValue(capability,'ENVIRONMENT_MANIFEST_ID'));
+  const expiry=Date.parse(engine.recordValue(environment,'EXTERNAL_CLAIMS').validUntil);
+  let time=expiry-1;
+  const clock=projectStoreRuntime({storageWorker:false,environment:{Date:class extends Date{constructor(...args){super(...(args.length?args:[time]));}static now(){return time;}}}}),pending=clock.copy(project);
+  const prepareCurrent=()=>clock.ingestion.prepareAcceptanceCandidate(pending,proposalId),candidate=prepareCurrent();
+  const recheck=()=>clock.ingestion.validateAcceptanceCandidate(pending,candidate.project,candidate.acceptance);
+  assert.equal(recheck(),true);
+  assert.match(application(pending,'COMPLETE',{stage:4}).ui.proposal(),/id="accept-proposal">/);
+  time=expiry;
+  const locked=error=>error.code==='UPSTREAM_STAGE_INCOMPLETE'&&error.upstreamStage===2;
+  assert.throws(prepareCurrent,locked,'PENDING_PROPOSAL_EXPIRY_PRECOMMIT_ORACLE');
+  assert.throws(recheck,locked,'PENDING_PROPOSAL_EXPIRY_CONFIRMATION_ORACLE');
+  clock.engine.recalculate(pending);
+  assert.equal(pending.stages[2].status,'BLOCKED');
+  assert.equal(pending.stages[4].status,'NOT STARTED');
+  const {ui,saved}=application(pending,'COMPLETE',{stage:4}),markup=ui.proposal(),before=hash.sha256Value(saved());
+  assert.match(markup,/id="accept-proposal"[^>]* disabled/,'LOCKED_PROPOSAL_ACTION_ORACLE');
+  assert.match(markup,/Stage 02 must be COMPLETE/);
+  assert.match(markup,/id="reject-proposal">/);
+  await assert.rejects(ui.beginAcceptance(),locked,'LOCKED_PROPOSAL_HANDLER_ORACLE');
+  assert.equal(hash.sha256Value(saved()),before,'LOCKED_PROPOSAL_PRESERVATION_ORACLE');
 }
 {
   const blocked=accept(review(['REJECTED'])),first=ingestion.prepareStageContinuation(blocked,{stage:5});

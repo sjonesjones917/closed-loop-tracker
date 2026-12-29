@@ -54,5 +54,46 @@ invalidationCase('changed-product-lineage-field',({setNotes})=>setNotes(lineage=
 invalidationCase('changed-byte-size',({artifact})=>{artifact.fields.BYTE_SIZE=artifact.BYTE_SIZE=Number(artifact.fields.BYTE_SIZE)+1;});
 invalidationCase('changed-filename',({artifact})=>{artifact.fields.FILENAME=artifact.FILENAME='renamed-by-mutation.pdf';});
 invalidationCase('changed-sha256',({artifact})=>{artifact.fields.SHA256=artifact.SHA256='0'.repeat(64);});
+// The operator can repeat the freeze using a new exact selection decision.
+{
+ const p=fixture(),ids=[artifactFixtureId(engine,p,'ART-A'),artifactFixtureId(engine,p,'ART-B')].sort();
+ const freeze=()=>{const selection=decision(p,ids);p.stages[24].status='COMPLETE';return engine.freezeDeliveryCandidate(p,{artifactIds:ids,selectionDecisionId:selection.id});};
+ const first=freeze();
+ assert.equal(engine.deliveryCandidateClosure(p).complete,true);
+ const second=freeze();
+ assert.notEqual(second.id,first.id);
+ assert.equal(first.active,false);
+ const selections=engine.records(p,'humanDecisions').filter(row=>row.fields.PURPOSE==='CANDIDATE_COMPONENT_SELECTION');
+ assert.deepEqual(selections.map(row=>row.id),[second.fields.HUMAN_SELECTION_DECISION_ID],'FROZEN_SET_ONLY_NEW_SELECTION_ORACLE');
+ assert.equal(engine.deliveryCandidateClosure(p).complete,true,'FROZEN_SET_NEW_DECISION_ORACLE');
+}
+// Changing a frozen field without changing the product must also reopen inspection.
+// Refresh the ordinary record hashes so this specifically tests the frozen set.
+{
+ const p=fixture(),ids=[artifactFixtureId(engine,p,'ART-A'),artifactFixtureId(engine,p,'ART-B')].sort(),d=decision(p,ids);
+ const options={artifactIds:ids,selectionDecisionId:engine.recordId(d,'humanDecisions')};
+ p.stages[24].status='COMPLETE';
+ const candidate=engine.freezeDeliveryCandidate(p,options);
+ const replace=(key,value)=>{candidate.fields[key]=candidate[key]=value;engine.refreshRecordHashes(candidate,'deliveryCandidateSets');};
+ for(const [key,changed] of [
+  ['PACKAGE_MEMBERSHIP',ids.map(artifactId=>({artifactId,membership:{package:'other'}}))],
+  ['AUTHORIZED_FILENAMES',[...candidate.fields.AUTHORIZED_FILENAMES].reverse()],
+  ['BYTE_LENGTHS',['2','1']],['SHA256_VALUES',[...candidate.fields.SHA256_VALUES].reverse()],
+  ['ARTIFACT_IDS',[...ids].reverse()],['TRANSFORMATION_RECORD_IDS',[]],['VIEWER_REQUIREMENTS',['OTHER']],
+  ['PRODUCT_LINEAGE',{...candidate.fields.PRODUCT_LINEAGE,productVersion:'PRODUCT-v002'}]
+ ]){
+  const original=candidate.fields[key];replace(key,changed);
+  const stale=engine.deliveryCandidateClosure(p);
+  assert.equal(stale.complete,false,'FROZEN_SET_FIELD_INVALIDATION_ORACLE '+key);
+  assert(stale.reasons.includes(INVALIDATION_REASON),'FROZEN_SET_FIELD_REASON_ORACLE '+key);
+  replace(key,original);assert.equal(engine.deliveryCandidateClosure(p).complete,true,'FROZEN_SET_FIELD_RESTORATION_ORACLE '+key);
+ }
+ const original=candidate.fields.AUTHORIZED_FILENAMES;
+ replace('AUTHORIZED_FILENAMES',[...original].reverse());p.stages[24].status='COMPLETE';
+ const replacement=engine.freezeDeliveryCandidate(p,options);
+ assert.notEqual(replacement.id,candidate.id,'FROZEN_SET_REUSE_ORACLE');
+ assert.deepEqual(replacement.fields.AUTHORIZED_FILENAMES,original,'FROZEN_SET_FILENAME_BINDING_ORACLE');
+ assert.equal(engine.deliveryCandidateClosure(p).complete,true,'FROZEN_SET_REPLACEMENT_ORACLE');
+}
 assert(!/stage===25[^]*registerStageFiles/.test(fs.readFileSync('app-core.js','utf8')),'Stage 25 must use stored product bytes rather than source-file reselection.');
 console.log(JSON.stringify({controllerStage:'26',applicationStage:'25',deliveryCandidateFreeze:'PASS',isolatedDisposableProjects:true,mutationSensitive:true,intentionalInvalidFixturesRejected:['missing-human-selection','incomplete-artifact-set','decision-bound-to-wrong-artifact-set'],deliveryCandidateInvalidationCases:invalidationCases,deliveryCandidateFrozenFieldCases:frozenFieldCases}));
