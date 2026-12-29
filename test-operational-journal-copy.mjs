@@ -93,19 +93,23 @@ export async function verifyCanonicalReadProof(options={}){
 // check. Its decoder independently rejects bad bytes even if this earlier
 // preparer hash is omitted. Exercise this exact private owner separately;
 // this is a Node function boundary, never a corrupt-command admission claim.
-async function verifyRetainedPartHashOwner(source,r,fixture,caseId){
+async function verifyRetainedPartHashOwner(sourceOverrides,fixture,caseId){
+ const source=sourceOverrides['project-store.js'];
  const begin='  async function retainValue(sha256,blob){',end='\n  const unusableRoots=',start=source.indexOf(begin),finish=source.indexOf(end,start);
  assert(start>=0&&finish>start&&source.indexOf(begin,start+1)<0,'PRIVATE_RETAINED_HASH_SOURCE_BOUNDARY_ORACLE');
- const body=source.slice(start,finish),historyKeyLine=source.match(/^const historyKey=.*;$/m)?.[0],historyFileKeyLine=source.match(/^const historyFileKey=.*;$/m)?.[0],storageErrorLine=source.match(/^const storageError=.*;$/m)?.[0];
- assert(historyKeyLine&&historyFileKeyLine&&storageErrorLine,'PRIVATE_RETAINED_HASH_DEPENDENCY_SOURCE_ORACLE');
- const create=new Function('hash','Blob','state','newFiles','retainedFiles','metaGet','verifiedValues','jobId',historyKeyLine+'\n'+historyFileKeyLine+'\n'+storageErrorLine+'\n'+body+'\nreturn retainValue;');
+ // Run the exact body inside a separate copy of the store so loadScopedFiles
+ // and the other private dependencies resolve in their production closure.
+ const body=source.slice(start,finish),anchor='globalThis.closedLoopProjectStore=Object.freeze({STORAGE_IO_TIMEOUT_MS';
+ assert.equal(source.split(anchor).length,2,'PRIVATE_RETAINED_HASH_DEPENDENCY_SOURCE_ORACLE');
+ const expose='globalThis.__createRetainedHashOwner=(state,newFiles,retainedFiles,metaGet,verifiedValues,jobId)=>{\n'+body+'\nreturn retainValue;\n};\n';
+ const r=projectStoreRuntime({sourceOverrides:{...sourceOverrides,'project-store.js':source.replace(anchor,()=>expose+anchor)}}),create=r.runtime.__createRetainedHashOwner;
  assert.equal(fixture.originalBlob.size,fixture.byteSize,'PRIVATE_RETAINED_HASH_VALID_SIZE_ORACLE');assert.equal(await r.runtime.closedLoopHash.sha256Bytes(fixture.originalBlob),fixture.sha256,'PRIVATE_RETAINED_HASH_VALID_DIGEST_ORACLE');
  const controls=[];
  for(const name of ['valid','missing-blob','wrong-size','same-size-corrupt']){
   const row={sha256:fixture.sha256,...(name==='missing-blob'?{}:{blob:name==='valid'?fixture.originalBlob:name==='wrong-size'?new Blob(['X']):fixture.corruptBlob})};
   if(name==='wrong-size')assert.notEqual(row.blob.size,fixture.byteSize,'PRIVATE_RETAINED_HASH_WRONG_SIZE_PREREQUISITE');
   if(name==='same-size-corrupt'){assert.equal(row.blob.size,fixture.byteSize);assert.notEqual(await r.runtime.closedLoopHash.sha256Bytes(row.blob),fixture.sha256);}
-  const state={files:{[fixture.sha256]:{byteSize:fixture.byteSize}}},values=new Set(),read=async key=>{assert.equal(key,'recovery:'+fixture.jobId+':bytes:'+fixture.sha256);return row;},owner=create(r.runtime.closedLoopHash,Blob,state,[],[],read,values,fixture.jobId);
+  const state={files:{[fixture.sha256]:{byteSize:fixture.byteSize}}},values=new Set(),read=async key=>{assert.equal(key,'recovery:'+fixture.jobId+':bytes:'+fixture.sha256);return row;},owner=create(state,[],[],read,values,fixture.jobId);
   if(name==='valid'){await owner(fixture.sha256,null);assert.equal(values.has(fixture.sha256),true);controls.push({caseId:name,result:'PASS',accepted:true});}
   else{await assert.rejects(()=>owner(fixture.sha256,null),error=>error.code==='HISTORY_FILE_INTEGRITY_FAILED','PRIVATE_READ_REJECTION_ORACLE '+caseId+' private retainValue '+name);assert.equal(values.size,0);controls.push({caseId:name,result:'PASS',error:'HISTORY_FILE_INTEGRITY_FAILED'});}
  }
@@ -159,7 +163,7 @@ async function verifyPrivateReadProof({sourceOverrides={},fault=null,caseFilter=
    results.push({caseId:command+':'+scenario,result:'PASS',exactRawBytes:true,changedViewRetained:true,...(command==='canonical'?{retainedPromptContextBytes:true}:{}),...(scenario==='equivalent-alias-topology'?{aliasTopologyChanged:true}:{})});
   }else{
    await assert.rejects(execute,error=>error.code===code,'PRIVATE_READ_REJECTION_ORACLE '+command+':'+scenario);assert.equal(injected,true,'PRIVATE_READ_INJECTION_REACHED_ORACLE');assert.deepEqual(r.rows,expectedStorage,'PRIVATE_READ_NO_OVERWRITE_ORACLE '+command+':'+scenario);
-   if(scenario==='corrupt-retained-project-part')retainedHashOwners.push(await verifyRetainedPartHashOwner(sourceOverrides['project-store.js'],r,retainedPartFixture,command+':'+scenario));
+   if(scenario==='corrupt-retained-project-part')retainedHashOwners.push(await verifyRetainedPartHashOwner(sourceOverrides,retainedPartFixture,command+':'+scenario));
    results.push({caseId:command+':'+scenario,result:'PASS',error:code,injected:true,failedWritePreservedState:true});
   }
  }

@@ -24,7 +24,7 @@ for(const [width,height] of [[320,568],[1280,800]]){
      engine.registerArtifactBytes(p,{artifactId,filename:'product.txt',mediaType:'text/plain',byteSize:blob.size,sha256,lineage:{productId:product.id}});
     }
     const saved=await store.writeProject(p,{expectedProjectRevision:0,createOnly:true,incrementRevision:false});
-    const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.set('project',saved.job.JOB_ID);url.searchParams.set('stage',String(p.activeStage));return {url:url.href,testId:test.id,jobId:p.job.JOB_ID};
+    const url=new URL(location.href);url.searchParams.delete('version');url.searchParams.set('project',saved.job.JOB_ID);url.searchParams.set('stage',String(p.activeStage));url.searchParams.set('view',p.activeView);return {url:url.href,testId:test.id,jobId:p.job.JOB_ID};
    })()`);
    await browser.openUrl(fixture.url);
    if(mode==='EXTERNAL_SYSTEM'){
