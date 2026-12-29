@@ -3659,13 +3659,13 @@ const projection7VersionActivationCaseIds=['registered-legacy6-valid-control','l
 const activationRuntimeSources=Object.freeze({
   'workbook.js': '2ef4433c1bb2ee60ff4225eea8804cdb39d522dddd1042fc3dbbe76c624f7e96',
   'hash.js': 'af0389e73a71fffceb91c9f1cc7d4e4b60462aa8c102cdf9d47105c0b95e95d1',
-  'workflow-schema.js': '1a0a9f1adfb720c2ecc8c472d3fbdc3749f8803087e681fdf4612cc3ca437b46',
+  'workflow-schema.js': '9c9334a12efe49c6d2ef98b33f0784a20946a9ca688bd2218fbb0cdb88464246',
   'test-runtime.js': '2bfbf39f532c442f96e36b66c67ab17b76318ead16240b5048136c7236abca13',
   'workflow-engine.js': '1e8eea5497227d8e108e6c0dc35356f5b1f22559611ca4d62c02d730ea313439',
   'prompt-engine.js': '59050a5579a89f85aa722ee544a071d0f99688da463eb150413bb7fd3a7bca59',
   'response-ingestion.js': '30e494575da97e375f3baf2b078e272918a0ca9eff7749e71c235560e39be52b',
   'project-store.js': '9ca22e76a261afcb57cf713dd5df070514d453dea9f73fd8b4eb4a68ffac4d60',
-  'app-core.js': 'acc9217311b4e8d134ffbf2e838ea6ce9db65864fb68217f066f5e0e1b6a10b0'
+  'app-core.js': 'bd48682823cbf4599d662049f7536c2f34806a93b7e8fe426d8973f938fc9102'
 });
 const projection7VersionActivationBoundary='Exact registered /6 declaration and schema-valid negative /6 receipt fixture, followed by actual isolated Map-store read activation to /16 and exact wrong-version/digest-tamper rejection with quarantined row preservation. This controlled historical producer does not establish equivalence or re-execute the superseded Stage 19 algorithm. No Stage 19 journey, native storage, browser, external evidence or favorable gate claim.';
 const completeProjection7VersionActivation=(rows,report)=>{
