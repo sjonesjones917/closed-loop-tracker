@@ -34,6 +34,17 @@ async function measure(count){
   }
   await h.store.saveCheckpoint(id,{...options,view:view(count)});
   const raw=h.rows.get('meta').get(key);assert.equal(raw.value.entries,null);assert.equal(raw.value.sessions,null);assert.equal(raw.value.files,null);
+  // Inspect the migrated index before measuring the next save. This
+  // catches a full initial leaf even when random checkpoint IDs happen
+  // to land in other buckets on this particular run.
+  const prefix='historyIndex:v1:'+id.length+':'+id+':';
+  let leafCount=0;
+  for(const [name,row] of h.rows.get('meta')){
+    if(!name.startsWith(prefix)||!row.value.leaf||name.length>=prefix.length+64)continue;
+    leafCount++;
+    assert.ok(row.value.items.length<=24,'History bulk load did not reserve room for append: '+row.value.items.length);
+  }
+  assert.ok(leafCount>0,'No History index leaves inspected');
   const open=h.runtime.openStorageTransaction,stats={entryReads:0,indexReads:0,entryWrites:0,indexWrites:0,maxNodeBytes:0,rootBytes:0};
   h.runtime.openStorageTransaction=async(names,mode)=>{
     const tx=await open(names,mode),objectStore=tx.objectStore.bind(tx);
@@ -65,7 +76,7 @@ async function measure(count){
   assert.equal(editStats.entryWrites,1);
   assert.ok(editStats.indexReads<110&&editStats.indexWrites<36,'Project edit index cost: '+JSON.stringify(editStats));
   assert.ok(stats.entryReads<=6,'An ordinary save read '+stats.entryReads+' entry pages at '+count);
-  assert.equal(stats.entryWrites,1);assert.ok(stats.indexReads<110,'Index read cost: '+JSON.stringify(stats));assert.ok(stats.indexWrites<30);
+  assert.equal(stats.entryWrites,1);assert.ok(stats.indexReads<110,'Index read cost: '+JSON.stringify(stats));assert.ok(stats.indexWrites<30,'Ordinary save index cost: '+JSON.stringify(stats));
   assert.ok(stats.rootBytes<2500);assert.ok(stats.maxNodeBytes<16500);
   const restored=await h.store.metaGet(key);
   assert.equal(restored.entries.length,count+3);assert.equal(restored.entries.at(-2).id,checkpoint);

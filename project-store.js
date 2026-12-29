@@ -4390,11 +4390,15 @@ function historyTrie(prefix,root=null){
     node.items.sort((left,right)=>left[0]<right[0]?-1:left[0]>right[0]?1:0);
     records.set(path,node);changed.add(path);return digest(node);
   }
-  function build(path,items){
-    if(items.length<=32||path.length===64)return save(path,{leaf:true,items});
+  // Reserve space for the checkpoint, view, page, and session keys when
+  // bulk loading History. A full leaf can otherwise fan out into sixteen
+  // writes on the very next ordinary save. Existing 32-key leaves remain
+  // readable, and incremental inserts retain the same split threshold.
+  function build(path,items,leafLimit=32){
+    if(items.length<=leafLimit||path.length===64)return save(path,{leaf:true,items});
     const groups=new Map();
     for(const item of items){const nibble=indexKeyPath(item[0])[path.length];if(!groups.has(nibble))groups.set(nibble,[]);groups.get(nibble).push(item);}
-    return save(path,{leaf:false,items:Array.from(groups,([nibble,batch])=>[nibble,build(path+nibble,batch)])});
+    return save(path,{leaf:false,items:Array.from(groups,([nibble,batch])=>[nibble,build(path+nibble,batch,leafLimit)])});
   }
   function put(key,value){
     const address=indexKeyPath(key);
@@ -4434,7 +4438,7 @@ function historyTrie(prefix,root=null){
     }
     if(root)await descend('',root);
   }
-  return {get,put,erase,walk,before,records,changed,root:()=>root,build(items){root=items.length?build('',items):null;},
+  return {get,put,erase,walk,before,records,changed,root:()=>root,build(items){root=items.length?build('',items,24):null;},
     async recheck(meta){
       for(const path of new Set([...before.keys(),...changed])){const expected=before.get(path),key=prefix+path,row=await request(meta.get(key));
         if(expected?row?.key!==key||digest(row.value)!==expected:row!==undefined&&row!==null)throw invalidHistoryPages();}
